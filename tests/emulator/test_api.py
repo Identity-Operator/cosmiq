@@ -209,14 +209,14 @@ def test_every_observable_at_once() -> None:
         diagonal([0.0, 1.0, 1.0, 2.0], name="count"),
     ]
     result = DENSE.run(program()(), observables=observables)
-    e = result.expectations
+    e = {name: value.detach() for name, value in result.expectations.items()}
     assert set(e) == {"density", "correlation", "probabilities", "projector", "count"}
     p = e["probabilities"][0]
     assert float(p.sum()) == pytest.approx(1.0, abs=1e-12)
     assert float(e["projector"][0]) == pytest.approx(float(p[0] + p[3]))
     assert float(e["count"][0]) == pytest.approx(float(e["density"].sum()))
     assert float(e["correlation"][0, 0, 1]) == pytest.approx(float(p[3]))
-    assert result.probabilities() is e["probabilities"]
+    assert result.probabilities() is result.expectations["probabilities"]
 
 
 # --- state and probabilities ------------------------------------------------------------------
@@ -283,7 +283,7 @@ def test_forward_returns_the_observable_for_sequential() -> None:
     value = model(X)
     assert value.shape == (2, 2)
     value.sum().backward()
-    assert prog.params["omega"].grad is not None
+    assert prog.get_parameter("params.omega").grad is not None
     with pytest.raises(FormatError, match="no observable for forward"):
         DENSE(prog())
     assert "observable='density'" in repr(model[1])

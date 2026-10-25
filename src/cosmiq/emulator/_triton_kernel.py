@@ -15,15 +15,19 @@ over (shared phases are loaded once for the whole group).
 """
 
 import importlib
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import torch
 
 triton: Any = importlib.import_module("triton")
 tl: Any = importlib.import_module("triton.language")
 
-constexpr = int
-"""What Triton reads in the string annotations: any annotation containing "constexpr"."""
+if TYPE_CHECKING:
+    constexpr = int
+else:
+    constexpr = tl.constexpr
+"""The annotation that makes Triton treat an argument as a compile-time constant. It must be
+the real `tl.constexpr`: the interpreter (TRITON_INTERPRET=1) doesn't read string annotations."""
 
 
 def _split_pass(
@@ -36,13 +40,13 @@ def _split_pass(
     atoms: Any,
     per: Any,
     phase_stride: Any,
-    S: "constexpr",  # noqa: N803
-    K: "constexpr",  # noqa: N803
-    C: "constexpr",  # noqa: N803
-    T: "constexpr",  # noqa: N803
-    PRE: "constexpr",  # noqa: N803
-    POST: "constexpr",  # noqa: N803
-    SHARED: "constexpr",  # noqa: N803
+    S: constexpr,  # noqa: N803
+    K: constexpr,  # noqa: N803
+    C: constexpr,  # noqa: N803
+    T: constexpr,  # noqa: N803
+    PRE: constexpr,  # noqa: N803
+    POST: constexpr,  # noqa: N803
+    SHARED: constexpr,  # noqa: N803
 ) -> None:
     pid = tl.program_id(0).to(tl.int64)
     b0 = tl.program_id(1) * per
