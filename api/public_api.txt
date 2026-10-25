@@ -1,0 +1,3 @@
+# The public API of cosmiq (tools/api_snapshot.py). Regenerate with --update.
+cosmiq.CosmiqDeprecationWarning
+cosmiq.__version__

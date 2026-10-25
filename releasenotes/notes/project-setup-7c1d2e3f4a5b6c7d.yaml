@@ -1,0 +1,8 @@
+---
+prelude: >
+  The first development snapshot of cosmiq: the package skeleton and the project's
+  release, deprecation and contribution rules. It has no quantum features yet.
+features:
+  - |
+    ``cosmiq.CosmiqDeprecationWarning``, the warning every deprecated cosmiq name
+    raises. It is a ``FutureWarning``, so users see it by default.

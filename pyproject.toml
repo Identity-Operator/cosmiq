@@ -1,0 +1,75 @@
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[project]
+name = "cosmiq"
+version = "0.1.0.dev0"
+description = "Hybrid quantum-classical algorithms on neutral atoms, CPUs and GPUs."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "Identity Operator" }]
+keywords = ["quantum", "neutral atoms", "rydberg", "hybrid", "quantum machine learning", "pytorch"]
+classifiers = [
+  "Development Status :: 2 - Pre-Alpha",
+  "Intended Audience :: Science/Research",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering :: Physics",
+  "Typing :: Typed",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://identityoperator.com"
+
+[dependency-groups]
+dev = [
+  "pytest>=8.3",
+  "pytest-cov>=6.0",
+  "pytest-socket>=0.7",
+  "ruff>=0.8",
+  "mypy>=1.13",
+  "reno>=4.1",
+  "build>=1.2",
+  "twine>=6.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cosmiq"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests", "tools"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "PT", "S", "N"]
+# S101: asserts are how pytest tests work. S603/S607: the repository checks call git.
+per-file-ignores = { "tests/**" = ["S101"], "tools/**" = ["S603", "S607"] }
+
+[tool.mypy]
+strict = true
+python_version = "3.11"
+files = ["src", "tests", "tools"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+# Unit tests never touch the network, and every warning is an error.
+addopts = "--disable-socket --allow-unix-socket -ra"
+filterwarnings = ["error"]
+
+[tool.coverage.run]
+source = ["cosmiq"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false
+fail_under = 100
+exclude_also = ["if TYPE_CHECKING:", "@overload"]

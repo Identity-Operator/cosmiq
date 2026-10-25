@@ -1,0 +1,13 @@
+---
+# Release notes are written with reno (https://docs.openstack.org/reno/): one YAML file per
+# change, created with `reno new <slug>`, in the sections below.
+encoding: utf8
+default_branch: main
+sections:
+  - [prelude, Prelude]
+  - [features, New features]
+  - [upgrade, Upgrade notes]
+  - [deprecations, Deprecations]
+  - [fixes, Bug fixes]
+  - [security, Security]
+  - [other, Other notes]

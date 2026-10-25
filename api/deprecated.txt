@@ -1,0 +1,6 @@
+# Public names that are deprecated, one per line (tools/check_api_removals.py):
+#
+#   cosmiq.module.name since=<version it was deprecated in> removal=<version it goes in>
+#
+# A name may leave api/public_api.txt only once its line is here, `since` is an earlier
+# release than the one being built, and `removal` has been reached.
