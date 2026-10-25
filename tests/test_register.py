@@ -70,11 +70,11 @@ def test_structural_checks(positions: Any, message: str) -> None:
 
 def test_positions_with_gradients_are_refused() -> None:
     with pytest.raises(FormatError, match=r"\[RD\]"):
-        Register(torch.zeros(1, 2, requires_grad=True))  # type: ignore[arg-type]
+        Register(torch.zeros(1, 2, requires_grad=True))
 
 
 def test_a_plain_tensor_of_positions_is_accepted() -> None:
-    register = Register(torch.tensor([[0.0, 0.0], [6.0, 0.0]]))  # type: ignore[arg-type]
+    register = Register(torch.tensor([[0.0, 0.0], [6.0, 0.0]]))
     assert register.positions.tolist() == [[0.0, 0.0], [6.0, 0.0]]
 
 

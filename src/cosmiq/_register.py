@@ -16,8 +16,8 @@ import torch
 from cosmiq._errors import FormatError
 
 _Floats = npt.NDArray[np.float64]
-Positions = Sequence[Sequence[float]] | npt.NDArray[np.floating[Any]]
-"""(x, y) pairs in µm: nested sequences, or an [N, 2] float array."""
+Positions = Sequence[Sequence[float]] | npt.NDArray[np.floating[Any]] | torch.Tensor
+"""(x, y) pairs in µm: nested sequences, an [N, 2] float array, or an [N, 2] tensor."""
 
 
 class Register:

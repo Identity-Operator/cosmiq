@@ -1,5 +1,7 @@
 """cosmiq: hybrid quantum-classical algorithms on neutral atoms, CPUs and GPUs."""
 
+from typing import TYPE_CHECKING
+
 from cosmiq._deprecation import CosmiqDeprecationWarning
 from cosmiq._drives import Drive, GlobalDrive, LocalDetuning
 from cosmiq._errors import CapabilityError, ConstraintError, CosmiqError, FormatError, Violation
@@ -11,6 +13,14 @@ from cosmiq._waveforms import Waveform, constant, pad_to, pwc, pwl, sampled
 
 _LAZY = ("devices", "export", "formats", "results", "units", "conventions")
 """Subpackages loaded on first use (`cq.formats.dumps(...)`), so `import cosmiq` stays cheap."""
+
+if TYPE_CHECKING:  # so type checkers see the real modules behind `cq.formats` and the rest
+    from cosmiq import conventions as conventions
+    from cosmiq import devices as devices
+    from cosmiq import export as export
+    from cosmiq import formats as formats
+    from cosmiq import results as results
+    from cosmiq import units as units
 
 
 def __getattr__(name: str) -> object:
