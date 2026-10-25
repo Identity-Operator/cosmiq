@@ -2,8 +2,9 @@
 
 Every cosmiq object means the same physics, written once on this page. The machine-readable
 form is `cosmiq.conventions.CONVENTIONS`, and documents and results record its `version`, so a
-reader always knows what the signs and bits mean. Any change below bumps that version, and is
-a breaking change.
+reader always knows what the signs and bits mean. Changing any meaning below bumps that
+version, and is a breaking change. A new field that adds a meaning and changes none, such as
+the state order, keeps it.
 
 This is conventions version **1**.
 
@@ -124,6 +125,13 @@ always present.
   | 0     | ground                      |
   | 1     | Rydberg                     |
   | 2     | lost (the atom wasn't seen) |
+
+- **State order** (`CONVENTIONS.state_order`, decision D32): a state vector or a probability
+  vector over N atoms has 2^N entries, and entry b is the basis state with
+  b = Σᵢ sᵢ·2^(N−1−i), where sᵢ = 0 for g and 1 for r. Atom 0 is the most significant bit,
+  so the entries read like their bitstrings, atom 0 first: for two atoms the order is gg,
+  gr, rg, rr. Pulser's state vectors use the basis order [r, g], so its index for the same
+  state is 2^N − 1 − b.
 
 ## Time
 

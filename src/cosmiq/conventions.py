@@ -12,13 +12,16 @@ __all__ = ["CONVENTIONS", "Conventions"]
 @dataclass(frozen=True)
 class Conventions:
     version: str
-    """Bumped on any change below, which is always a breaking change."""
+    """Bumped when a meaning below changes, which is always a breaking change. Adding a
+    field that gives a new meaning, and changes none, keeps the version."""
     hamiltonian: str
     """H/ħ in rad/µs, as LaTeX."""
     phase_sign: str
     local_detuning_sign: str
     bit_meaning: tuple[tuple[int, str], ...]
     atom_order: str
+    state_order: str
+    """How a state vector or probability vector is indexed (D32)."""
     units: tuple[tuple[str, str], ...]
 
 
@@ -35,6 +38,10 @@ CONVENTIONS = Conventions(
     local_detuning_sign="-(Delta + c_i * delta) n_i, with delta <= 0 and c_i in [0, 1]",
     bit_meaning=((0, "ground"), (1, "rydberg"), (2, "lost")),
     atom_order="register order, atom 0 first",
+    state_order=(
+        "index b = sum_i s_i * 2**(N - 1 - i), s_i = 0 for g and 1 for r:"
+        " atom 0 is the most significant bit"
+    ),
     units=(
         ("time", "us"),
         ("distance", "um"),

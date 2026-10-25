@@ -54,6 +54,9 @@ upstream = [
   "amazon-braket-schemas>=1.21",
   "amazon-braket-default-simulator>=1.26",
   "scipy>=1.11",
+  # The Stage 2 cross-check against Pulser's own simulator (D34): Apache-2.0 and BSD-3.
+  "pulser-simulation>=1.9,<1.11",
+  "qutip>=5",
   # The Braket simulator's numba: 0.62+ needs an llvmlite with no Intel-Mac wheel.
   "numba<0.62; sys_platform == 'darwin' and platform_machine == 'x86_64'",
 ]
@@ -91,6 +94,7 @@ pythonpath = ["."]
 # Unit tests never touch the network, and every warning is an error.
 addopts = "--disable-socket --allow-unix-socket -ra"
 filterwarnings = ["error"]
+markers = ["gpu: needs CUDA; skipped without it, run on the GPU box (docs/dev/stage-2.md)"]
 
 [tool.coverage.run]
 source = ["cosmiq"]

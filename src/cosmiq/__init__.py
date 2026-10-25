@@ -12,12 +12,13 @@ from cosmiq._version import __version__
 from cosmiq._waveforms import Waveform, constant, pad_to, pwc, pwl, sampled
 from cosmiq._wire import ChannelData, ScheduleData
 
-_LAZY = ("devices", "export", "formats", "results", "units", "conventions")
+_LAZY = ("devices", "emulator", "export", "formats", "results", "units", "conventions")
 """Subpackages loaded on first use (`cq.formats.dumps(...)`), so `import cosmiq` stays cheap."""
 
 if TYPE_CHECKING:  # so type checkers see the real modules behind `cq.formats` and the rest
     from cosmiq import conventions as conventions
     from cosmiq import devices as devices
+    from cosmiq import emulator as emulator
     from cosmiq import export as export
     from cosmiq import formats as formats
     from cosmiq import results as results
