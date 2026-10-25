@@ -11,6 +11,7 @@ from cosmiq.emulator._precision import (
     dtype_name,
     finest_tol,
     real_dtype,
+    rounding_error,
     row_dots,
     row_norms,
     storage_dtype,
@@ -55,3 +56,11 @@ def test_norms_and_dots_are_float64_in_both_dtypes(monkeypatch: pytest.MonkeyPat
     assert torch.allclose(row_norms(a64), row_norms(a64.to(C128)), rtol=1e-15)
     assert row_dots(a64, b64).dtype == C128
     assert torch.allclose(row_dots(a64, b64), row_dots(a64.to(C128), b64.to(C128)), rtol=1e-14)
+
+
+def test_the_rounding_model_is_linear_in_the_steps() -> None:
+    eps = torch.finfo(torch.float32).eps
+    assert rounding_error(9, 1000, C64) == pytest.approx(0.5 * 3 * eps * 1000)
+    assert rounding_error(9, 2000, C64) == pytest.approx(2 * rounding_error(9, 1000, C64))
+    assert rounding_error(9, 1000, C64, kappa=0.0625) == pytest.approx(0.0625 * 3 * eps * 1000)
+    assert rounding_error(9, 1000, C128) < 1e-12

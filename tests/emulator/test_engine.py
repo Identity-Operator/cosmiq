@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from cosmiq._errors import FormatError
-from cosmiq.emulator import _engine, _memory, _split, _triton
+from cosmiq.emulator import _engine, _memory, _precision, _split, _triton
 from cosmiq.emulator._contracts import EngineOptions, Problem
 from cosmiq.emulator._engine import evolve, memory_estimate
 
@@ -281,3 +281,87 @@ def test_the_cuda_peak_memory_probe(monkeypatch: pytest.MonkeyPatch) -> None:
     _engine._reset_peak(torch.device("cpu"))
     assert _engine._peak(torch.device("cpu")) is None
     assert calls == ["reset"]
+
+
+def long_run(atoms: int = 2, cells: int = 3000) -> Problem:
+    """Thousands of 1 ns cells at small N: complex64's rounding outgrows its truncation."""
+    g = torch.Generator().manual_seed(11)
+    grid = torch.stack([5.5 * torch.arange(atoms, dtype=F64), torch.zeros(atoms, dtype=F64)], 1)
+    return Problem(
+        dt=0.001,
+        omega=4 + 8 * torch.rand(1, cells, atoms, generator=g, dtype=F64),
+        phase=torch.rand(1, cells, generator=g, dtype=F64),
+        detuning=20 * torch.rand(1, cells, atoms, generator=g, dtype=F64) - 10,
+        positions=grid[None],
+        c6=C6,
+    )
+
+
+def cuda_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """precision="auto" picks complex64, as on CUDA."""
+    real = _precision.storage_dtype
+    monkeypatch.setattr(
+        _engine,
+        "storage_dtype",
+        lambda precision, device: C64 if precision == "auto" else real(precision, device),
+    )
+
+
+# split: 3,000 cells; krylov (a Python loop per cell): 300 cells and a tighter tol.
+RUNS = {"split": (3000, 1e-4), "krylov": (300, 2e-6)}
+
+
+@pytest.mark.parametrize("method", ["split", "krylov"])
+def test_a_long_single_run_reports_its_rounding(method: str) -> None:
+    cells, tol = RUNS[method]
+    p = long_run(cells=cells)
+    exact = evolve(p, EngineOptions(method="dense")).state
+    single = evolve(p, EngineOptions(method=method, precision="single", tol=tol))  # type: ignore[arg-type]
+    info = single.info
+    assert info.dtype == "complex64"
+    assert info.error_estimate is not None
+    actual = float((single.state.to(C128) - exact).norm())
+    assert actual <= 1.1 * info.error_estimate
+    assert info.error_estimate > tol  # explicit single: kept, and said so
+    assert any(
+        n.startswith("complex64's rounding over") and "using double" not in n for n in info.notes
+    )
+
+
+@pytest.mark.parametrize("method", ["split", "krylov"])
+def test_auto_moves_to_double_when_single_cannot_meet_tol(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    cuda_policy(monkeypatch)
+    cells, tol = RUNS[method]
+    p = long_run(cells=cells)
+    evolution = evolve(p, EngineOptions(method=method, tol=tol))  # type: ignore[arg-type]
+    info = evolution.info
+    assert info.dtype == "complex128"
+    assert evolution.state.dtype == C128
+    assert any(n.endswith("; using double") for n in info.notes)
+    assert info.error_estimate is not None
+    assert info.error_estimate <= tol
+    exact = evolve(p, EngineOptions(method="dense")).state
+    assert float((evolution.state - exact).norm()) <= tol
+
+
+@pytest.mark.parametrize("method", ["split", "krylov"])
+def test_auto_keeps_single_when_double_does_not_fit(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    cuda_policy(monkeypatch)
+    cells, tol = RUNS[method]
+    p = long_run(cells=cells)
+    single = _engine._need(p, method, "torch-kron" if method == "split" else "", C64, False)
+    info = evolve(p, EngineOptions(method=method, tol=tol, max_memory=single + 1)).info  # type: ignore[arg-type]
+    assert info.dtype == "complex64"
+    assert not any("using double" in n for n in info.notes)
+    assert any(n.startswith("complex64's rounding over") for n in info.notes)
+
+
+def test_a_short_single_run_meets_tol_without_notes() -> None:
+    info = evolve(chain(3, cells=20), EngineOptions(precision="single")).info
+    assert info.error_estimate is not None
+    assert info.error_estimate <= 1e-4
+    assert not any("rounding" in n for n in info.notes)

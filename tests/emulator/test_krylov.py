@@ -8,6 +8,7 @@ from cosmiq.emulator._contracts import Problem
 from cosmiq.emulator._dense import evolve_dense
 from cosmiq.emulator._hamiltonian import interaction_diagonal
 from cosmiq.emulator._krylov import evolve_krylov
+from cosmiq.emulator._precision import KRYLOV_ROUNDING, rounding_error
 
 F64, C64, C128 = torch.float64, torch.complex64, torch.complex128
 C6 = 5420158.53
@@ -97,3 +98,16 @@ def test_lanczos_gives_up_past_m_max(monkeypatch: pytest.MonkeyPatch) -> None:
     psi = torch.zeros(1, 8, dtype=C128)
     psi[0, 0] = 1.0
     assert _krylov.lanczos(_krylov._Hamiltonian(diag, flip), psi, 0.004, 1e-14) is None
+
+
+def test_the_estimate_carries_the_rounding_over_every_exponential() -> None:
+    # No drive and a basis state: every cell's Lanczos stops at once with no truncation, so
+    # the estimate is the rounding term alone.
+    initial = torch.zeros(1, 8, dtype=C128)
+    initial[0, 3] = 1.0
+    p = chain(3, 50, 1, seed=7, initial=initial)
+    with torch.no_grad():
+        p.omega.zero_()
+    for dtype in (C64, C128):
+        _, error = krylov(p, dtype, 1e-4)
+        assert error == pytest.approx(rounding_error(3, 50, dtype, KRYLOV_ROUNDING), rel=1e-3)

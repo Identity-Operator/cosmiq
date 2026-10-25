@@ -120,9 +120,15 @@ def synthetic(scale: float, calls: list[int]) -> Callable[[int], torch.Tensor]:
 
 
 def choose(
-    scale: float, tol: float, calls: list[int], bound: tuple[float, float, float] = (1.0, 1.0, 0.0)
+    scale: float,
+    tol: float,
+    calls: list[int],
+    bound: tuple[float, float, float] = (1.0, 1.0, 0.0),
+    rounding: float = 1e-30,
 ) -> Choice:
-    return choose_n_sub(bound=bound, dt=0.004, tol=tol, run=synthetic(scale, calls))
+    return choose_n_sub(
+        bound=bound, dt=0.004, tol=tol, rounding=rounding, run=synthetic(scale, calls)
+    )
 
 
 def test_the_probe_sizes_n_sub_to_tol_on_every_call() -> None:
@@ -137,6 +143,34 @@ def test_the_probe_sizes_n_sub_to_tol_on_every_call() -> None:
     again = choose(1.1e-4, 1e-8, calls)  # nothing is remembered: the same work, the same answer
     assert calls == [1, 2, 1, 2]
     assert (again.n_sub, again.error) == (first.n_sub, first.error)
+
+
+def test_rounding_moves_n_sub_up_to_meet_tol() -> None:
+    # Truncation alone needs 11 (1.1e-4/11² < tol); with 1e-8 of rounding a substep, 11
+    # misses, and 12 is the smallest that meets it.
+    choice = choose(1.1e-4, 1e-6, [], rounding=1e-8)
+    assert choice.meets
+    assert choice.n_sub == 12
+    assert choice.error == pytest.approx(1.1e-4 / 144 + 12e-8)
+
+
+def test_when_rounding_wins_the_smallest_estimate_is_chosen() -> None:
+    # 1e-4/n² + 1e-8·n is smallest near (2e-4/1e-8)^(1/3) ≈ 27.1, at 4.07e-7: above tol.
+    choice = choose(1e-4, 1e-7, [], rounding=1e-8)
+    assert not choice.meets
+    assert choice.n_sub == 27
+    assert choice.error == pytest.approx(1e-4 / 27**2 + 27e-8)
+    assert choice.error > 1e-7
+    exact = choose(0.0, 1e-7, [], rounding=1e-6)  # nothing to truncate: one substep
+    assert (exact.n_sub, exact.meets) == (1, False)
+    assert exact.error == pytest.approx(1e-6)
+
+
+def test_the_rounding_rate_is_the_precision_model() -> None:
+    assert _split.rounding_rate(4, 3000, C64) == pytest.approx(
+        0.5 * 2 * torch.finfo(torch.float32).eps * 3000
+    )
+    assert _split.rounding_rate(4, 3000, C128) < 1e-11
 
 
 def test_the_probe_pair_is_reused_when_it_is_the_answer() -> None:
@@ -170,7 +204,7 @@ def test_an_unreachable_tol_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
         return torch.full((1, 1), float(n), dtype=C128)
 
     with pytest.raises(FormatError, match="loosen tol"):
-        choose_n_sub(bound=(1.0, 1.0, 0.0), dt=0.004, tol=1e-6, run=stuck)
+        choose_n_sub(bound=(1.0, 1.0, 0.0), dt=0.004, tol=1e-6, rounding=1e-30, run=stuck)
 
 
 def drive(seed: int, *, cells: int, scale: float, spacing: float, jitter: float) -> Problem:

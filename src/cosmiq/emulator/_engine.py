@@ -23,10 +23,13 @@ from cosmiq.emulator._precision import (
 
 ASSUMED_N_SUB = 16
 """memory_estimate's n_sub: the real one comes from the error control on the problem."""
-N_SUB_MAX = {"cpu": 64, "cuda": 64}
+N_SUB_MAX = {"cpu": 512, "cuda": 64}
 """`method="auto"` without gradients: above this many substeps per cell, `krylov` instead
-of `split`. Per device class; the lead calibrates it from the benchmark."""
+of `split`. Per device class. CPU (Intel i7, torch 2.2, N = 6-14, 4-6 µm): a Krylov cell
+costs as much as 100-1700 split substeps, while split needed only 18-96, so split wins
+throughout and Krylov is kept for extreme interactions. CUDA: set by the GPU session."""
 
+C128 = torch.complex128
 _METHODS = ("auto", "split", "krylov", "dense")
 _BACKENDS = ("auto", "torch-ref", "torch-kron", "triton")
 _PRECISIONS = ("auto", "single", "double")
@@ -81,7 +84,7 @@ def evolve(problem: Problem, options: EngineOptions | None = None) -> Evolution:
         info = _info("dense", None, torch.complex128, start, device, notes)
         return Evolution(state, info)
     if options.method == "krylov":
-        return _krylov(problem, dtype, tol, budget, start, notes)
+        return _krylov(problem, options, dtype, tol, budget, start, notes)
     return _split_or_krylov(problem, options, dtype, tol, grad, budget, start, notes)
 
 
@@ -158,16 +161,26 @@ def _split_or_krylov(
 
     local = local_field(problem.positions, problem.c6)
     bound = _split.drive_bound(omega, detuning, local)
-    choice = _split.choose_n_sub(bound=bound, dt=problem.dt, tol=tol, run=run)
+    rounding = _split.rounding_rate(atoms, problem.n_cells, dtype)
+    choice = _split.choose_n_sub(bound=bound, dt=problem.dt, tol=tol, rounding=rounding, run=run)
     notes.append(f"n_sub estimated: probe pair at {choice.probe} and {2 * choice.probe}")
     n_sub = choice.n_sub
+    if not choice.meets:
+        why = _above(dtype, n_sub * problem.n_cells, "steps", choice.error, tol)
+        if (
+            _to_double(options, dtype)
+            and _need(problem, "split", estimator.name, C128, grad) <= budget
+        ):
+            notes.append(f"{why}; using double")
+            return _split_or_krylov(problem, options, C128, tol, grad, budget, start, notes)
+        notes.append(why)
     if options.method == "auto":
         limit = N_SUB_MAX.get(device.type, N_SUB_MAX["cpu"])
         if grad:
             notes.append("method auto: split, since inputs require grad (n_sub uncapped)")
         elif n_sub > limit and _need(problem, "krylov", "", dtype, False) <= budget:
             notes.append(f"method auto: krylov, since split needs n_sub {n_sub} > {limit}")
-            return _krylov(problem, dtype, tol, budget, start, notes, v)
+            return _krylov(problem, options, dtype, tol, budget, start, notes, v)
         elif n_sub > limit:
             notes.append(
                 f"method auto: split with n_sub {n_sub} > {limit}, since krylov's"
@@ -236,6 +249,7 @@ def _split_or_krylov(
 
 def _krylov(
     problem: Problem,
+    options: EngineOptions,
     dtype: torch.dtype,
     tol: float,
     budget: int,
@@ -248,9 +262,27 @@ def _krylov(
         v = interaction_diagonal(problem.positions, problem.c6)
     with torch.no_grad():
         state, error = evolve_krylov(problem, v, dtype, tol)
+    if error > tol:
+        why = _above(dtype, problem.n_cells, "cells", error, tol)
+        if _to_double(options, dtype) and _need(problem, "krylov", "", C128, False) <= budget:
+            notes.append(f"{why}; using double")
+            return _krylov(problem, options, C128, tol, budget, start, notes, v)
+        notes.append(why)
     info = _info("krylov", None, dtype, start, problem.omega.device, notes)
     info.error_estimate = error
     return Evolution(state, info)
+
+
+def _to_double(options: EngineOptions, dtype: torch.dtype) -> bool:
+    """`precision="auto"` chose complex64, so it may move to complex128 to meet tol."""
+    return options.precision == "auto" and dtype == torch.complex64
+
+
+def _above(dtype: torch.dtype, count: int, unit: str, error: float, tol: float) -> str:
+    return (
+        f"{dtype_name(dtype)}'s rounding over {count} {unit} keeps the error estimate"
+        f" ({error:.1e}) above tol ({tol:.0e})"
+    )
 
 
 def _info(

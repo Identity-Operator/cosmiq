@@ -29,7 +29,7 @@ import torch
 from cosmiq._errors import FormatError
 from cosmiq.emulator import _kron
 from cosmiq.emulator._hamiltonian import phase_factor
-from cosmiq.emulator._precision import row_norms
+from cosmiq.emulator._precision import rounding_error, row_norms
 
 BLOCK = 32
 """Cells whose factors are built in one batched op."""
@@ -365,12 +365,20 @@ def integrate(
 class Choice:
     n_sub: int
     error: float
-    """This run's estimate at n_sub."""
+    """This run's estimate at n_sub: truncation plus rounding."""
     seconds: float
     state: torch.Tensor | None
     """ψ(T) at n_sub when the probe already computed it."""
     probe: int
     """The n of the probe pair the estimate came from."""
+    meets: bool
+    """False when no n_sub brings the estimate within tol (rounding grows with the steps)."""
+
+
+def rounding_rate(atoms: int, n_cells: int, dtype: torch.dtype) -> float:
+    """The rounding term per substep of every cell: a run of n_sub substeps carries
+    rounding_rate·n_sub (`_precision.rounding_error`)."""
+    return rounding_error(atoms, n_cells, dtype)
 
 
 def choose_n_sub(
@@ -378,12 +386,14 @@ def choose_n_sub(
     bound: tuple[float, float, float],
     dt: float,
     tol: float,
+    rounding: float,
     run: Callable[[int], torch.Tensor],
 ) -> Choice:
-    """The smallest n_sub that meets `tol`, and its error estimate, from a probe pair run on
-    this very problem. `run(n)` gives ψ(T) at n substeps; `bound` is max|Ω|, max|Δᵢ| and the
-    largest local field (rad/µs). Nothing is remembered between calls, so the answer depends
-    only on the problem and `tol`."""
+    """The smallest n_sub whose estimate, truncation a/n² plus rounding·n, meets `tol`, from a
+    probe pair run on this very problem; or, when none does, the n_sub with the smallest
+    estimate. `run(n)` gives ψ(T) at n substeps; `bound` is max|Ω|, max|Δᵢ| and the largest
+    local field (rad/µs). Nothing is remembered between calls, so the answer depends only on
+    the problem, `tol` and the dtype."""
     start = time.perf_counter()
     n = max(1, math.ceil(dt * max(bound) / PROBE_ANGLE))
     while True:
@@ -393,6 +403,23 @@ def choose_n_sub(
         if error <= ASYMPTOTIC or best <= n or 4 * n > N_SUB_LIMIT:
             break
         n *= 4
+    a = error * n**2
+
+    def total(m: int) -> float:
+        return a / m**2 + rounding * m
+
+    # total is convex in n: its minimum is near (2a/rounding)^(1/3), and it falls before it.
+    low = math.floor((2 * a / rounding) ** (1 / 3)) if a > 0 else 1
+    floor_n = min((max(1, low), low + 1), key=total)
+    meets = total(floor_n) <= tol
+    if not meets:
+        best = floor_n
+    elif total(best) > tol:
+        lo, hi = best, floor_n  # total(lo) > tol >= total(hi)
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            lo, hi = (mid, hi) if total(mid) > tol else (lo, mid)
+        best = hi
     if best > N_SUB_LIMIT:
         raise FormatError(
             f"tol={tol:g} needs about {best} substeps per cell (the estimate is {error:.2e} at"
@@ -400,7 +427,7 @@ def choose_n_sub(
         )
     state = coarse if best == n else fine if best == 2 * n else None
     seconds = time.perf_counter() - start
-    return Choice(best, error * (n / best) ** 2, seconds, state, n)
+    return Choice(best, total(best), seconds, state, n, meets)
 
 
 def drive_bound(

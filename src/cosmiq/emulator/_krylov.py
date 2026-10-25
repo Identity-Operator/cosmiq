@@ -13,7 +13,13 @@ from cosmiq.emulator._contracts import Problem
 from cosmiq.emulator._dense import initial_state
 from cosmiq.emulator._hamiltonian import bit_sum
 from cosmiq.emulator._memory import KRYLOV_M_MAX
-from cosmiq.emulator._precision import real_dtype, row_dots, row_norms
+from cosmiq.emulator._precision import (
+    KRYLOV_ROUNDING,
+    real_dtype,
+    rounding_error,
+    row_dots,
+    row_norms,
+)
 
 M_MAX = KRYLOV_M_MAX
 MAX_PIECES = 1 << 16
@@ -22,12 +28,13 @@ MAX_PIECES = 1 << 16
 def evolve_krylov(
     problem: Problem, v: torch.Tensor, dtype: torch.dtype, tol: float
 ) -> tuple[torch.Tensor, float]:
-    """ψ(T) [B, D] and the summed error estimate. Runs without autograd."""
+    """ψ(T) [B, D] and its error estimate: the cells' Lanczos estimates summed, plus the
+    rounding over every exponential. Runs without autograd."""
     batch, cells, atoms = problem.batch_size, problem.n_cells, problem.n_atoms
     psi = initial_state(problem, dtype).detach().clone()
     diag = torch.empty(batch, 1 << atoms, dtype=real_dtype(dtype), device=psi.device)
     share = tol / cells
-    pieces, total = 1, 0.0
+    pieces, total, exponentials = 1, 0.0, 0
     for k in range(cells):
         bit_sum(-problem.detuning[:, k].detach().to(diag.dtype), diag).add_(v)
         omega = problem.omega[:, k].detach()
@@ -46,10 +53,10 @@ def evolve_krylov(
             if pieces >= MAX_PIECES:
                 raise RuntimeError(f"krylov couldn't resolve cell {k} in {MAX_PIECES} pieces")
             pieces *= 2
-        psi, total = out, total + error
+        psi, total, exponentials = out, total + error, exponentials + pieces
         if pieces > 1 and 3 * used <= M_MAX:
             pieces //= 2
-    return psi, total
+    return psi, total + rounding_error(atoms, exponentials, dtype, KRYLOV_ROUNDING)
 
 
 class _Hamiltonian:

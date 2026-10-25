@@ -6,12 +6,21 @@ matrices. "auto" is complex128 on the CPU and complex64 on CUDA. MPS has no comp
 it's refused.
 """
 
+import math
+
 import torch
 
 from cosmiq._errors import FormatError
 
 CHUNK = 1 << 18
 """Amplitudes per chunk when a complex64 array is widened to complex128 for a reduction."""
+ROUNDING = 0.5
+"""κ in `split`'s rounding term κ·√N·eps·steps. A state's rounding grows linearly with the
+steps, since the cast operators' rounding is coherent from step to step: split in complex64
+against complex128 at equal n_sub gave κ ≤ 0.21·√N (N = 2-12, smooth and random drives,
+300-48,000 steps), so this is a 2x margin."""
+KRYLOV_ROUNDING = 0.0625
+"""The same for `krylov`, per exponential: ≤ 0.031·√N measured (N = 4, 6; 300-3,000 cells)."""
 
 
 def storage_dtype(precision: str, device: torch.device) -> torch.dtype:
@@ -49,6 +58,11 @@ def certificate_limit(dtype: torch.dtype) -> float:
 def finest_tol(dtype: torch.dtype) -> float:
     """The smallest `tol` the dtype can resolve: ten times its machine epsilon."""
     return 10.0 * torch.finfo(real_dtype(dtype)).eps
+
+
+def rounding_error(atoms: int, steps: int, dtype: torch.dtype, kappa: float = ROUNDING) -> float:
+    """The state's rounding after `steps` steps (or Krylov exponentials) in `dtype`."""
+    return kappa * math.sqrt(atoms) * torch.finfo(real_dtype(dtype)).eps * steps
 
 
 def row_norms(x: torch.Tensor) -> torch.Tensor:

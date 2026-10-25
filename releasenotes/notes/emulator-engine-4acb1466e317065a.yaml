@@ -12,11 +12,12 @@ features:
   - |
     ``split`` controls its own error: (4/3)·‖ψ_n − ψ_2n‖₂ at the end of the run, against
     ``tol`` (1e-6 in complex128, 1e-4 in complex64). On every call, a probe pair on the
-    problem itself sizes the number of substeps to ``tol``, and the report gives that run's
-    estimate and the time it took. Nothing is cached, so a result depends only on the
-    problem and the options, never on what ran before. ``method="auto"`` uses ``split``, and
-    switches to ``krylov`` only for runs without gradients that would need too many
-    substeps.
+    problem itself measures the truncation. The estimate adds the state's rounding, which
+    grows linearly with the number of steps (most visibly in complex64), and the number of
+    substeps is the smallest whose total meets ``tol``. When none does, it's the one with the
+    smallest total. Nothing is cached, so a result depends only on the problem and the
+    options. ``method="auto"`` uses ``split``, and switches to ``krylov`` only for runs
+    without gradients that would need too many substeps.
   - |
     Exact gradients through ``split`` by the reversible adjoint: one autograd Function per
     run keeps only ψ(T), rebuilds the states on the way back, and returns the cotangents
@@ -26,9 +27,11 @@ features:
     which ``gradient="checkpoint"`` also forces.
   - |
     A precision policy and a memory model: complex128 on the CPU, complex64 storage with
-    float64 phases, norms and reductions on CUDA, MPS refused. The engine estimates the
-    memory a batch needs and refuses one that can't fit (by default 80% of the free CUDA
-    memory, or half of the RAM).
+    float64 phases, norms and reductions on CUDA, MPS refused. When complex64's rounding
+    would keep the estimate above ``tol``, ``precision="auto"`` runs in complex128 instead;
+    an explicit ``precision="single"`` keeps complex64 and says so in the report. The
+    engine estimates the memory a batch needs and refuses one that can't fit (by default 80%
+    of the free CUDA memory, or half of the RAM).
   - |
     An optional fused Triton kernel for the split step on CUDA. It's used only after a
     one-time self-test against ``torch-kron``, and, for ``backend="auto"``, only at sizes
