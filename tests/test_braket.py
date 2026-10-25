@@ -183,16 +183,35 @@ def test_rows_and_arguments() -> None:
     rows = with_channel(rows, amplitude(values=[[0.0, 1.0, 1.0, 0.0], [0.0, 2.0, 2.0, 0.0]]))
     (drive,) = to_braket_ahs(rows, batch_index=1)["hamiltonian"]["drivingFields"]
     assert _series(drive["amplitude"])[1] == [0.0, 2e6, 2e6, 0.0]
-    with pytest.raises(IndexError, match=r"outside 0\.\.1"):
-        to_braket_ahs(rows, batch_index=2)
+    numpy_index = np.int64(1)  # numpy integers work too
+    assert to_braket_ahs(rows, batch_index=numpy_index) == to_braket_ahs(rows, batch_index=1)  # type: ignore[arg-type]
+    for outside in (2, -1):
+        with pytest.raises(FormatError, match=r"outside 0\.\.1"):
+            to_braket_ahs(rows, batch_index=outside)
+    for wrong in ("0", 1.0, True):
+        with pytest.raises(TypeError, match="batch_index must be an int"):
+            to_braket_ahs(rows, batch_index=wrong)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="exports a Schedule or a ScheduleData, not str"):
+        to_braket_ahs("schedule")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="spec must be a DeviceSpec or None, not str"):
+        to_braket_ahs(rows, spec="cosmiq-ref-1")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="'rewrite' or 'direct'"):
         to_braket_ahs(rows, local_detuning="flip")  # type: ignore[arg-type]
 
 
 def test_what_braket_cant_take() -> None:
+    # A hand-built ScheduleData gets the structural checks a Schedule keeps (E-M1).
     pwc_amplitude = channel("amplitude", [0.0, 0.5, 1.0], [0.0, 0.0], kind="pwc")
-    with pytest.raises(CapabilityError, match="amplitude as pwl, not pwc"):
+    with pytest.raises(FormatError, match=r"\[R16\] the amplitude channel must be pwl"):
         to_braket_ahs(with_channel(schedule(), pwc_amplitude))
+    with pytest.raises(FormatError, match=r"amplitude: \[RT\] .* must increase strictly"):
+        to_braket_ahs(with_channel(schedule(), amplitude(times=[0.0, 0.9, 0.1, 1.0])))
+    with pytest.raises(FormatError, match=r"amplitude: \[RT\] .* must start at 0"):
+        to_braket_ahs(with_channel(schedule(), amplitude(times=[0.05, 0.1, 0.9, 1.0])))
+    with pytest.raises(FormatError, match="'q0' is used twice"):
+        to_braket_ahs(schedule(labels=["q0", "q0"]))
+    with pytest.raises(FormatError, match="both at"):
+        to_braket_ahs(schedule(positions=[[0.0, 0.0], [0.0, 0.0]]))
     with pytest.raises(FormatError, match="finite"):
         to_braket_ahs(with_channel(schedule(), amplitude(values=[0.0, math.nan, 1.0, 0.0])))
     with pytest.raises(FormatError, match="R15"):

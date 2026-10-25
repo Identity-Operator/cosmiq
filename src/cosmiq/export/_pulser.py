@@ -64,7 +64,9 @@ def _waveform(times: list[int], values: Floats, start: int, stop: int) -> dict[s
 
 
 def to_pulser(schedule: Schedule | ScheduleData, *, batch_index: int = 0) -> str:
-    """One batch row as a Pulser sequence (Pulser has no batch axis)."""
+    """One batch row as a Pulser sequence (Pulser has no batch axis). Raises FormatError
+    for a malformed schedule or a batch_index outside it, and TypeError for an argument of
+    the wrong type."""
     one = row(schedule, batch_index, "Pulser")
     amplitude = _nanoseconds(one.amplitude, "amplitude")
     detuning = _nanoseconds(one.detuning, "detuning")

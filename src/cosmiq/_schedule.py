@@ -18,17 +18,10 @@ import torch
 from cosmiq._drives import Drive, GlobalDrive
 from cosmiq._errors import FormatError
 from cosmiq._register import Register
-from cosmiq._waveforms import Waveform, check_times, finite, pwc
+from cosmiq._structure import common_end, validate
+from cosmiq._waveforms import Waveform, finite, pwc
 from cosmiq._wire import CHANNEL_ORDER, ChannelData, ChannelName, ScheduleData
 from cosmiq.units import format_frequency
-
-KINDS: dict[ChannelName, Literal["pwl", "pwc"]] = {
-    "amplitude": "pwl",
-    "detuning": "pwl",
-    "phase": "pwc",
-    "local_detuning": "pwl",
-}
-"""Each channel's waveform class (R16)."""
 
 DT_TOLERANCE = 1e-9
 """µs: how far a duration may be from a whole number of sampling steps."""
@@ -101,7 +94,7 @@ class Schedule:
                     f"the local detuning has {len(local.weights)} weights for "
                     f"{len(register)} atoms; give one weight per atom"
                 )
-        duration = _common_end({name: w.times[-1] for name, w in waveforms.items()})
+        duration = common_end({name: w.times[-1] for name, w in waveforms.items()})
         for name, waveform in waveforms.items():
             if waveform.times[-1] != duration:
                 times = (*waveform.times[:-1], duration)
@@ -153,36 +146,21 @@ class Schedule:
     def from_data(cls, data: ScheduleData) -> "Schedule":
         """Back to tensors (no gradients), e.g. after formats.loads.
 
-        Runs the same structural checks as `from_drive` (RD, RF, RT, R15, R16, shapes) and
-        raises FormatError, so every Schedule keeps the same invariants."""
-        if not isinstance(data, ScheduleData):
-            raise FormatError(f"expected ScheduleData, got {type(data).__name__}")
-        register = Register(data.positions, data.labels)
-        batch = data.batch_size
-        if isinstance(batch, bool) or not isinstance(batch, int) or batch < 1:
-            raise FormatError(f"the batch size must be a whole number >= 1, got {batch!r}")
-        expected = {"amplitude", "detuning", "phase"}
-        if data.local_weights is not None:
-            expected.add("local_detuning")
-        if set(data.channels) != expected:
-            raise FormatError(
-                f"a schedule with{'' if data.local_weights is not None else 'out'} local "
-                f"weights has the channels {sorted(expected)}, got {sorted(data.channels)}"
-            )
+        Runs the same structural checks as `from_drive` (RD, RF, RT, R15, R16, shapes;
+        cosmiq._structure) and raises FormatError, so every Schedule keeps the same
+        invariants."""
+        clean = validate(data)
         channels = {
-            name: _channel_from_data(name, data.channels[name], batch)
-            for name in CHANNEL_ORDER
-            if name in data.channels
+            name: Channel(
+                name, c.kind, c.times, torch.tensor(c.values, dtype=torch.float64), c.free
+            )
+            for name, c in clean.channels.items()
         }
-        end = _common_end({name: c.times[-1] for name, c in channels.items()})
-        for name, channel in channels.items():
-            if channel.times[-1] != end:
-                times = check_times((*channel.times[:-1], end), channel.kind, name)
-                channels[name] = dataclasses.replace(channel, times=times)
         weights = None
-        if data.local_weights is not None:
-            weights = _weights_from_data(data.local_weights, len(register))
-        return cls(register, channels, weights, data.device, batch)
+        if clean.local_weights is not None:
+            weights = tuple(float(c) for c in clean.local_weights)
+        register = Register(clean.positions, clean.labels)
+        return cls(register, channels, weights, clean.device, clean.batch_size)
 
     def with_values(self, values: dict[ChannelName, torch.Tensor]) -> "Schedule":
         """The same schedule with new channel values (used by discretize, which must keep
@@ -344,20 +322,6 @@ def _sample_channel(channel: Channel, midpoints: npt.NDArray[np.float64]) -> tor
     return start + (end - start) * torch.as_tensor(weight, dtype=torch.float64, device=device)
 
 
-def _common_end(ends: dict[ChannelName, float]) -> float:
-    """R15: the channels' common end time. Ends within DT_TOLERANCE of each other are float
-    noise (39 * 0.1 is 3.9000000000000004), not physics; they meet at the one written most
-    briefly. Raises FormatError otherwise."""
-    if max(ends.values()) - min(ends.values()) > DT_TOLERANCE:
-        listed = ", ".join(f"{name} at {end!r} µs" for name, end in ends.items())
-        latest = max(ends.values())
-        raise FormatError(
-            f"[R15] every channel must end at the same time; they end: {listed}. Fix: extend "
-            f"the shorter ones with cq.pad_to(waveform, {latest!r})"
-        )
-    return min(ends.values(), key=lambda end: len(repr(end)))
-
-
 def _common_device(waveforms: Iterable[Waveform]) -> torch.device:
     for waveform in waveforms:
         for value in waveform.values:
@@ -388,41 +352,6 @@ def _check_finite(values: torch.Tensor, name: str) -> None:
         raise FormatError(
             f"[RF] {name} value {k} (batch row {b}) is {float(values[b, k].detach())}"
         )
-
-
-def _channel_from_data(name: ChannelName, data: ChannelData, batch: int) -> Channel:
-    if not isinstance(data, ChannelData) or data.name != name:
-        raise FormatError(f"the {name} channel is malformed")
-    if data.kind != KINDS[name]:
-        raise FormatError(f"[R16] the {name} channel must be {KINDS[name]}, got {data.kind!r}")
-    times = check_times(data.times, data.kind, name)
-    count = len(times) if data.kind == "pwl" else len(times) - 1
-    try:
-        values = np.array(data.values, dtype=np.float64)
-    except (TypeError, ValueError) as error:
-        raise FormatError(f"{name} values are not numbers ({error})") from None
-    if values.shape != (batch, count):
-        raise FormatError(
-            f"{name} values must have shape {(batch, count)} (batch, values), got {values.shape}"
-        )
-    free = tuple(data.free)
-    if len(free) != count or not all(isinstance(f, bool) for f in free):
-        raise FormatError(f"{name} needs {count} booleans in `free`, got {free!r}")
-    tensor = torch.tensor(values, dtype=torch.float64)
-    _check_finite(tensor, name)
-    return Channel(name, data.kind, times, tensor, free)
-
-
-def _weights_from_data(weights: object, atoms: int) -> tuple[float, ...]:
-    try:
-        array = np.array(weights, dtype=np.float64)
-    except (TypeError, ValueError) as error:
-        raise FormatError(f"local weights are not numbers ({error})") from None
-    if array.shape != (atoms,):
-        raise FormatError(f"local weights must have shape ({atoms},), got {array.shape}")
-    if not np.isfinite(array).all():
-        raise FormatError("[RF] local weights must be finite")
-    return tuple(float(c) for c in array)
 
 
 def _cell(name: ChannelName, value: float) -> str:

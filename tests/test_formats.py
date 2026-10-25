@@ -16,7 +16,7 @@ import torch
 
 from cosmiq import Drive, FormatError, GlobalDrive, Register, Schedule, formats, pwc, pwl
 from cosmiq._wire import ScheduleData
-from cosmiq.devices import DeviceSpec, available, discretize, get
+from cosmiq.devices import DeviceSpec, available, check, discretize, get
 from cosmiq.formats import _canonical, _models
 from reference._schedules import amplitude, batched, channel, detuning, schedule, with_channel
 
@@ -174,13 +174,44 @@ def _mutated(change: Any) -> str:
         (lambda d: d["skeleton"]["register"]["labels"].pop(), "one label per position"),
         (lambda d: d["rows"][0].pop(), "every row must have 2 values"),
         (lambda d: d["rows"][0].__setitem__(0, "1.5"), "valid number"),
-        (lambda d: d["skeleton"]["channels"][0]["times"].pop(), "needs 4 times"),
+        (lambda d: d["skeleton"]["channels"][0]["times"].pop(), "must have shape (2, 3)"),
         (lambda d: d["skeleton"]["register"]["positions"][0].append(0.0), "at most 2 items"),
+        # The structural checks a Schedule keeps (E-M1), with the digest recomputed.
+        (lambda d: d["skeleton"]["register"].update(labels=["q0", "q0"]), "'q0' is used twice"),
+        (
+            lambda d: d["skeleton"]["register"].update(positions=[[0.0, 0.0], [0.0, 0.0]]),
+            "atoms q0 and q1 are both at (0.0, 0.0) µm",
+        ),
+        (
+            lambda d: d["skeleton"]["channels"][0].update(times=[0.0, 0.9, 0.1, 1.0]),
+            "amplitude: [RT] breakpoint times must increase strictly",
+        ),
+        (
+            lambda d: d["skeleton"]["channels"][0].update(times=[0.05, 0.1, 0.9, 1.0]),
+            "amplitude: [RT] breakpoint times must start at 0",
+        ),
+        (
+            lambda d: d["skeleton"]["channels"][1].update(times=[0.0, 2.0]),
+            "[R15] every channel must end at the same time",
+        ),
+        (
+            lambda d: d["skeleton"]["channels"][0].update(kind="pwc"),
+            "[R16] the amplitude channel must be pwl, got 'pwc'",
+        ),
     ],
 )
 def test_loads_rejects_bad_documents(change: Any, message: str) -> None:
     with pytest.raises(FormatError, match=re.escape(message)):
         formats.loads(_mutated(change))
+
+
+def test_loads_leaves_device_rules_to_the_check() -> None:
+    # Weights outside [0, 1] are a device rule (R18), not a structural one.
+    doc = _doc(schedule(weights=[1.0, 0.5]))
+    doc["skeleton"]["local_weights"] = [2.0, -1.0]
+    data = formats.loads(_redigest(doc))
+    assert isinstance(data, ScheduleData)
+    assert {v.rule for v in check(data, get("cosmiq-ref-1"))} == {"R18"}
 
 
 def test_unknown_envelope_fields_are_ignored() -> None:
@@ -219,8 +250,12 @@ def test_dumps_refuses_what_it_cant_write() -> None:
         formats.dumps(varying)
     with pytest.raises(FormatError, match="finite"):
         formats.dumps(with_channel(schedule(), amplitude(values=[0.0, math.nan, 1.0, 0.0])))
-    with pytest.raises(FormatError, match="position and local weight must be finite"):
+    with pytest.raises(FormatError, match=r"\[RF\] atom q0 has a non-finite position"):
         formats.dumps(schedule(positions=[[math.inf, 0.0], [6.0, 0.0]]))
+    with pytest.raises(FormatError, match=r"\[RT\] breakpoint times must increase"):
+        formats.dumps(with_channel(schedule(), amplitude(times=[0.0, 0.9, 0.1, 1.0])))
+    with pytest.raises(FormatError, match="'q1' is used twice"):
+        formats.digest(schedule(labels=["q1", "q1"]))
     too_long = with_channel(
         schedule(), channel("detuning", np.linspace(0, 1, 10_002).tolist(), [0.0] * 10_002)
     )

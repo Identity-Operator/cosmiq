@@ -1,13 +1,14 @@
 """What both exporters need: one batch row of a schedule, with its structure checked."""
 
+import numbers
 from dataclasses import dataclass
 
 import numpy as np
 
-from cosmiq._errors import CapabilityError, FormatError
+from cosmiq._errors import FormatError
 from cosmiq._schedule import Schedule
-from cosmiq._wire import ChannelName, Floats, ScheduleData
-from cosmiq.devices._check import TIME_TOL, validate_structure
+from cosmiq._structure import validate
+from cosmiq._wire import Floats, ScheduleData
 
 
 @dataclass(frozen=True)
@@ -33,52 +34,38 @@ class Row:
     weights: Floats | None
 
 
-_KINDS: dict[ChannelName, str] = {
-    "amplitude": "pwl",
-    "detuning": "pwl",
-    "phase": "pwc",
-    "local_detuning": "pwl",
-}
-
-
 def row(schedule: Schedule | ScheduleData, batch_index: int, target: str) -> Row:
-    """The batch row `batch_index`, checked for what every exporter needs (R16, R15, RF)."""
-    data = schedule.to_data() if isinstance(schedule, Schedule) else schedule
-    validate_structure(data)
-    if not 0 <= batch_index < data.batch_size:
-        raise IndexError(f"batch_index {batch_index} is outside 0..{data.batch_size - 1}")
-    series: dict[ChannelName, Series] = {}
-    for name, channel in data.channels.items():
-        if channel.kind != _KINDS[name]:
-            raise CapabilityError(
-                f"{target} needs {name} as {_KINDS[name]}, not {channel.kind} (R16)"
-            )
-        times = np.asarray(channel.times, dtype=np.float64)
-        values = np.asarray(channel.values, dtype=np.float64)[batch_index]
-        if not (np.isfinite(times).all() and np.isfinite(values).all()):
-            raise FormatError(f"{name}: every time and value must be finite (RF)")
-        series[name] = Series(times, values)
-    end = float(series["amplitude"].times[-1])
-    for name, item in series.items():
-        if abs(item.times[-1] - end) > TIME_TOL:
-            raise FormatError(f"{name} ends at {item.times[-1]:.10g} µs, not {end:.10g} µs (R15)")
-        item.times[-1] = end
-    positions = np.asarray(data.positions, dtype=np.float64)
-    if positions.shape[1] != 2 or not np.isfinite(positions).all():
-        raise FormatError("positions must be finite [x, y] pairs (RD, RF)")
-    weights = None
-    if data.local_weights is not None:
-        weights = np.asarray(data.local_weights, dtype=np.float64)
-        if not np.isfinite(weights).all():
-            raise FormatError("local weights must be finite (RF)")
+    """The batch row `batch_index`, after the structural checks (cosmiq._structure: RD, RF,
+    RT, R15, R16, labels, distinct atoms). Raises TypeError for a wrong argument type, and
+    FormatError for a malformed schedule or a batch_index outside it."""
+    if isinstance(schedule, Schedule):
+        data = schedule.to_data()
+    elif isinstance(schedule, ScheduleData):
+        data = schedule
+    else:
+        raise TypeError(
+            f"{target} exports a Schedule or a ScheduleData, not {type(schedule).__name__}"
+        )
+    if isinstance(batch_index, bool) or not isinstance(batch_index, numbers.Integral):
+        raise TypeError(f"batch_index must be an int, not {type(batch_index).__name__}")
+    clean = validate(data)
+    if not 0 <= batch_index < clean.batch_size:
+        raise FormatError(
+            f"batch_index {batch_index} is outside 0..{clean.batch_size - 1}, the schedule's "
+            f"batch rows"
+        )
+    series = {
+        name: Series(np.asarray(channel.times, dtype=np.float64), channel.values[batch_index])
+        for name, channel in clean.channels.items()
+    }
     return Row(
-        data=data,
-        positions=positions,
-        labels=data.labels,
-        end=end,
+        data=clean,
+        positions=clean.positions,
+        labels=clean.labels,
+        end=clean.duration,
         amplitude=series["amplitude"],
         detuning=series["detuning"],
         phase=series["phase"],
         local=series.get("local_detuning"),
-        weights=weights,
+        weights=clean.local_weights,
     )

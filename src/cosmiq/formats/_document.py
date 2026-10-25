@@ -5,9 +5,9 @@ from typing import Any
 import numpy as np
 
 from cosmiq._errors import FormatError
+from cosmiq._structure import validate
 from cosmiq._wire import CHANNEL_ORDER, ChannelData, ChannelName, ScheduleData
 from cosmiq.conventions import CONVENTIONS
-from cosmiq.devices._check import validate_structure
 from cosmiq.formats import _canonical
 from cosmiq.formats._models import MAX_ROW_VALUES, SCHEDULE_FORMAT, Jacobian, ScheduleDocument
 
@@ -35,23 +35,17 @@ def _device(device_id: str | None) -> dict[str, Any] | None:
 
 
 def skeleton(data: ScheduleData) -> dict[str, Any]:
-    """The skeleton as plain JSON values (see _models.Skeleton)."""
-    validate_structure(data)
-    positions = np.asarray(data.positions, dtype=np.float64)
-    weights = None if data.local_weights is None else np.asarray(data.local_weights, np.float64)
-    if not np.isfinite(positions).all() or (weights is not None and not np.isfinite(weights).all()):
-        raise FormatError("every position and local weight must be finite (RF)")
+    """The skeleton as plain JSON values (see _models.Skeleton), after the structural checks
+    (cosmiq._structure: what `loads` checks too)."""
+    data = validate(data)
     channels = []
     for name in CHANNEL_ORDER:
         if name not in data.channels:
             continue
         channel = data.channels[name]
-        values = np.asarray(channel.values, dtype=np.float64)
-        if not np.isfinite(values).all() or not np.isfinite(channel.times).all():
-            raise FormatError(f"{name}: every time and value must be finite (RF)")
         fixed: list[float | None] = []
         for k, free in enumerate(channel.free):
-            column = values[:, k]
+            column = channel.values[:, k]
             if free:
                 fixed.append(None)
             elif (column == column[0]).all():
@@ -69,12 +63,12 @@ def skeleton(data: ScheduleData) -> dict[str, Any]:
     return {
         "conventions": CONVENTIONS.version,
         "register": {
-            "positions": positions.tolist(),
+            "positions": data.positions.tolist(),
             "labels": list(data.labels),
         },
         "device": _device(data.device),
         "channels": channels,
-        "local_weights": None if weights is None else weights.tolist(),
+        "local_weights": None if data.local_weights is None else data.local_weights.tolist(),
         "slots": [f"{name}.v[{k}]" for name, k in slot_index(data)],
     }
 
@@ -107,7 +101,9 @@ def document(data: ScheduleData, jacobian: dict[str, Any] | None = None) -> dict
 
 
 def from_document(doc: ScheduleDocument) -> ScheduleData:
-    """Back to ScheduleData, with every cross-field rule the model can't express."""
+    """Back to ScheduleData, with every cross-field rule the model can't express and the
+    structural checks a Schedule keeps (cosmiq._structure: RD, RF, RT, R15, R16, labels,
+    distinct atoms). Device limits are left to cosmiq.devices.check."""
     shape = doc.skeleton
     if shape.conventions != CONVENTIONS.version:
         raise FormatError(
@@ -160,7 +156,7 @@ def from_document(doc: ScheduleDocument) -> ScheduleData:
         device=None if shape.device is None else shape.device.id,
         batch_size=len(doc.rows),
     )
-    validate_structure(data)
+    validate(data)
     return data
 
 

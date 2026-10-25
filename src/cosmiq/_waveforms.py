@@ -18,6 +18,7 @@ from typing import Literal
 import torch
 
 from cosmiq._errors import FormatError
+from cosmiq._structure import check_times
 
 Value = float | torch.Tensor
 """A breakpoint value: a float, a 0-d tensor, or a [B] tensor."""
@@ -136,33 +137,6 @@ def pad_to(waveform: Waveform, t: float, value: Value | None = None) -> Waveform
     if value is None:
         return Waveform("pwc", (*waveform.times[:-1], end), waveform.values)
     return Waveform("pwc", times, (*waveform.values, value))
-
-
-def check_times(times: Sequence[float], kind: str, where: str = "") -> tuple[float, ...]:
-    """RT for one channel: at least two fixed, finite times, from 0, strictly increasing.
-    Shared with Schedule.from_data. Returns them as a tuple of floats."""
-    prefix = f"{where}: " if where else ""
-    what = "breakpoint times" if kind == "pwl" else "segment edges"
-    out: list[float] = []
-    for k, t in enumerate(times):
-        if isinstance(t, bool) or not isinstance(t, numbers.Real):
-            raise FormatError(
-                f"{prefix}[RT] {what} are fixed numbers of µs, got {type(t).__name__} at t[{k}]"
-            )
-        out.append(float(t))
-        if not math.isfinite(out[-1]):
-            raise FormatError(f"{prefix}[RF] t[{k}] is {out[-1]}")
-    if len(out) < 2:
-        raise FormatError(f"{prefix}[RT] a {kind} waveform needs at least two {what}")
-    if out[0] != 0.0:
-        raise FormatError(f"{prefix}[RT] {what} must start at 0, got {out[0]} µs")
-    for k in range(1, len(out)):
-        if not out[k] > out[k - 1]:
-            raise FormatError(
-                f"{prefix}[RT] {what} must increase strictly: t[{k - 1}] = {out[k - 1]} µs, "
-                f"t[{k}] = {out[k]} µs"
-            )
-    return tuple(out)
 
 
 def check_value(value: object, where: str) -> Value:

@@ -14,6 +14,7 @@ import numpy.typing as npt
 import torch
 
 from cosmiq._errors import FormatError
+from cosmiq._structure import default_labels, point, register
 
 _Floats = npt.NDArray[np.float64]
 Positions = Sequence[Sequence[float]] | npt.NDArray[np.floating[Any]] | torch.Tensor
@@ -30,8 +31,8 @@ class Register:
 
     def __init__(self, positions: Positions, labels: Sequence[str] | None = None) -> None:
         """Structural checks only: 2D (RD), finite (RF), N >= 1, unique labels, no two atoms
-        at the same point. Device limits (count, field of view, spacing) are checked when a
-        program is targeted, not here. Raises FormatError."""
+        at the same point (cosmiq._structure). Device limits (count, field of view, spacing)
+        are checked when a program is targeted, not here. Raises FormatError."""
         if isinstance(positions, torch.Tensor):
             # Explicitly, not through np.array: older torch's __array__ warns under NumPy 2.
             if positions.requires_grad:
@@ -40,24 +41,7 @@ class Register:
                     "(trainable positions aren't supported)"
                 )
             positions = positions.detach().cpu().numpy()
-        try:
-            array = np.array(positions, dtype=np.float64)
-        except (TypeError, ValueError, RuntimeError) as error:
-            raise FormatError(
-                f"[RD] positions must be a list of (x, y) pairs of numbers, in µm ({error})"
-            ) from None
-        if array.size == 0:
-            raise FormatError("a register needs at least one atom")
-        if array.ndim != 2 or array.shape[1] != 2:
-            raise FormatError(
-                f"[RD] positions must be (x, y) pairs, shape [N, 2]; got shape {array.shape}"
-            )
-        names = _labels(labels, len(array))
-        finite = np.isfinite(array).all(axis=1)
-        if not finite.all():
-            i = int(np.flatnonzero(~finite)[0])
-            raise FormatError(f"[RF] atom {names[i]} has a non-finite position {_pair(array[i])}")
-        _check_distinct(array, names)
+        array, names = register(positions, labels)
         array = array + 0.0  # turns -0.0 into 0.0, so equal registers hash alike
         array.setflags(write=False)
         object.__setattr__(self, "_positions", array)
@@ -163,8 +147,8 @@ class Register:
         return hash((self._labels, self._positions.tobytes()))
 
     def __repr__(self) -> str:
-        pairs = ", ".join(_pair(p) for p in self._positions)
-        default = self._labels == _default_labels(len(self))
+        pairs = ", ".join(point(p) for p in self._positions)
+        default = self._labels == default_labels(len(self))
         tail = "" if default else f", labels={self._labels!r}"
         return f"Register([{pairs}]{tail})"
 
@@ -186,44 +170,6 @@ class Register:
         return cls(data["positions"], data.get("labels"))
 
 
-def _default_labels(n: int) -> tuple[str, ...]:
-    return tuple(f"q{i}" for i in range(n))
-
-
-def _labels(labels: Sequence[str] | None, n: int) -> tuple[str, ...]:
-    if labels is None:
-        return _default_labels(n)
-    if isinstance(labels, str):
-        raise FormatError("labels must be a sequence of strings, not one string")
-    names = tuple(labels)
-    if len(names) != n:
-        raise FormatError(f"{len(names)} labels for {n} atoms")
-    for name in names:
-        if not isinstance(name, str) or not name:
-            raise FormatError(f"labels must be non-empty strings, got {name!r}")
-    seen: set[str] = set()
-    for name in names:
-        if name in seen:
-            raise FormatError(f"the label {name!r} is used twice")
-        seen.add(name)
-    return names
-
-
-def _check_distinct(array: _Floats, names: tuple[str, ...]) -> None:
-    order = np.lexsort((array[:, 1], array[:, 0]))
-    ordered = array[order]
-    same = np.flatnonzero((ordered[1:] == ordered[:-1]).all(axis=1))
-    if same.size:
-        first, second = sorted((int(order[same[0]]), int(order[same[0] + 1])))
-        raise FormatError(
-            f"atoms {names[first]} and {names[second]} are both at {_pair(array[first])} µm"
-        )
-
-
 def _check_count(n: int, name: str) -> None:
     if isinstance(n, bool) or not isinstance(n, numbers.Integral) or n < 1:
         raise FormatError(f"{name} must be a whole number >= 1, got {n!r}")
-
-
-def _pair(point: _Floats) -> str:
-    return f"({float(point[0])!r}, {float(point[1])!r})"

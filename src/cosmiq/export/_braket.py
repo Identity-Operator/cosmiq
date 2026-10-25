@@ -66,9 +66,14 @@ def to_braket_ahs(
     """A dict that braket.ir.ahs.Program.parse_obj accepts. Raises ConstraintError when the
     rewrite leaves the global detuning limits of `spec`. Without `spec`, the schedule's
     device is used when it's a bundled one (cosmiq.devices.get); an untargeted schedule, or
-    one for a device that isn't bundled, isn't re-checked: pass its spec."""
+    one for a device that isn't bundled, isn't re-checked: pass its spec.
+
+    Raises FormatError for a malformed schedule or a batch_index outside it, and TypeError
+    for an argument of the wrong type."""
     if local_detuning not in ("rewrite", "direct"):
         raise ValueError(f"local_detuning must be 'rewrite' or 'direct', not {local_detuning!r}")
+    if spec is not None and not isinstance(spec, DeviceSpec):
+        raise TypeError(f"spec must be a DeviceSpec or None, not {type(spec).__name__}")
     one = row(schedule, batch_index, "Braket's AHS")
     phase_values = np.append(one.phase.values, one.phase.values[-1])
     detuning_times, detuning_values = one.detuning.times, one.detuning.values
