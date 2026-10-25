@@ -79,6 +79,10 @@ class Waveform:
             else:
                 columns.append(torch.full((batch,), v, dtype=dtype, device=device))
         out = torch.stack(columns, dim=1)
+        # bool() waits for the GPU, once per channel. It stays (Stage 2 decision): a NaN must
+        # raise here, naming its channel, not train silently; a targeted forward copies every
+        # channel to the CPU anyway (discretize's report, the check), and the emulator's
+        # Problem checks its inputs the same way, so this adds no wait a run doesn't have.
         finite = torch.isfinite(out.detach())
         if not bool(finite.all()):
             b, k = (int(i) for i in (~finite).nonzero()[0])

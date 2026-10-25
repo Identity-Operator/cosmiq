@@ -61,19 +61,22 @@
     },
     "Calibration": {
       "additionalProperties": false,
+      "description": "A timestamped snapshot of a device's noise. Each key of `values` has a fixed unit and\nrange (cosmiq.emulator.NoiseModel.KEYS lists them); anything else is refused when the\nspec loads.",
       "properties": {
         "id": {
           "title": "Id",
           "type": "string"
         },
         "valid_from": {
-          "description": "ISO 8601 UTC",
+          "description": "ISO 8601, with a time zone; read and written in UTC",
+          "format": "date-time",
           "title": "Valid From",
           "type": "string"
         },
         "valid_until": {
           "anyOf": [
             {
+              "format": "date-time",
               "type": "string"
             },
             {
@@ -81,6 +84,7 @@
             }
           ],
           "default": null,
+          "description": "ISO 8601, like valid_from",
           "title": "Valid Until"
         },
         "values": {

@@ -3,6 +3,7 @@ intended."""
 
 import json
 import math
+from datetime import UTC, datetime
 from importlib import resources
 from typing import Any
 
@@ -44,7 +45,7 @@ def test_the_three_reference_devices_are_bundled() -> None:
         assert spec.ref == f"{name}@1.0.0"
         assert DISCLAIMER in spec.device.description
         assert spec.calibration.id.startswith(f"{name}/")
-        assert spec.calibration.valid_from == "2026-10-25T00:00:00Z"
+        assert spec.calibration.valid_from == datetime(2026, 10, 25, tzinfo=UTC)
 
 
 def test_get_names_the_available_devices() -> None:

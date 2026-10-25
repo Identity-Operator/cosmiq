@@ -3,11 +3,25 @@
 Hard limits (capabilities) plus a timestamped calibration snapshot. Units are cosmiq's:
 µm, µs, rad/µs, rad, rad/µs², rad·µm⁶/µs. A Violation names the limit it hit by the dotted
 path of the field here, for example "analog.rydberg_global.amplitude.max".
+
+The calibration's keys are a fixed vocabulary (`CALIBRATION_KEYS`), each with its unit and
+range, checked when a spec loads: a typo in a key would otherwise mean "no noise of that
+kind", silently.
 """
 
+import difflib
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 
 
 class _Model(BaseModel):
@@ -117,6 +131,67 @@ class AnalogCapabilities(_Model):
     rydberg_local: LocalDetuningLimits | None = None
 
 
+@dataclass(frozen=True)
+class CalibrationKey:
+    """What a calibration value means: its unit and its range, [low, high]."""
+
+    unit: str
+    low: float
+    high: float | None
+    """None: no upper bound."""
+    meaning: str
+    low_open: bool = False
+    """True when `low` itself is excluded (a waist or a lifetime of 0 means nothing)."""
+
+
+def _probability(meaning: str) -> CalibrationKey:
+    return CalibrationKey("probability", 0.0, 1.0, meaning)
+
+
+def _sigma(unit: str, meaning: str) -> CalibrationKey:
+    return CalibrationKey(unit, 0.0, None, meaning)
+
+
+CALIBRATION_KEYS: dict[str, CalibrationKey] = {
+    "filling.vacancy_probability": _probability("an empty trap before the sequence"),
+    "spam.preparation_error": _probability("an atom not prepared in the ground state"),
+    "spam.false_positive": _probability("a ground atom read as Rydberg"),
+    "spam.false_negative": _probability("a Rydberg atom read as ground"),
+    "loss.sequence_probability": _probability("an atom lost during the sequence, per shot"),
+    "coherence.t1_rydberg": CalibrationKey(
+        "us", 0.0, None, "T1 of the Rydberg state", low_open=True
+    ),
+    "coherence.dephasing_rate": _sigma("1/us", "the residual dephasing rate, 1/T2"),
+    "thermal.doppler_sigma": _sigma("rad/us", "the rms Doppler detuning, per atom"),
+    "thermal.position_sigma": _sigma("um", "the rms error of each position coordinate"),
+    "laser.amplitude_sigma": _sigma(
+        "relative", "the rms error of the Rabi frequency, shot to shot"
+    ),
+    "laser.waist": CalibrationKey(
+        "um", 0.0, None, "the global beam's waist, for the amplitude profile", low_open=True
+    ),
+    "laser.detuning_sigma": _sigma("rad/us", "the rms error of the global detuning, shot to shot"),
+    "laser.detuning_offset_sigma": _sigma(
+        "rad/us", "the rms calibration offset of the global detuning"
+    ),
+    "local.crosstalk": CalibrationKey(
+        "relative", 0.0, 1.0, "the fraction of the local detuning that spills onto a neighbour"
+    ),
+    "local.weight_sigma": _sigma("relative", "the rms error of the local weights"),
+    "ramp.rabi_correction_50ns": CalibrationKey(
+        "factor", 0.0, 1.0, "the Rabi frequency reached in a 50 ns ramp", low_open=True
+    ),
+    "ramp.rabi_correction_75ns": CalibrationKey(
+        "factor", 0.0, 1.0, "the Rabi frequency reached in a 75 ns ramp", low_open=True
+    ),
+    "ramp.rabi_correction_100ns": CalibrationKey(
+        "factor", 0.0, 1.0, "the Rabi frequency reached in a 100 ns ramp", low_open=True
+    ),
+}
+"""Every calibration value a device spec may carry, by key. The emulator's noise model
+(cosmiq.emulator.NoiseModel) reads them; Stage 2 leaves `coherence.*` and `ramp.*` unused."""
+
+
 class CalibrationValue(_Model):
     value: float
     unit: str
@@ -125,11 +200,73 @@ class CalibrationValue(_Model):
     source: str | None = None
 
 
+def _instant(value: object) -> object:
+    """An ISO 8601 string or a datetime, as a datetime in UTC (time zone required)."""
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            raise ValueError(
+                f"{value!r} is not an ISO 8601 date and time; write it like 2026-10-25T00:00:00Z"
+            ) from None
+    if not isinstance(value, datetime):
+        raise ValueError(
+            f"expected an ISO 8601 date and time, like 2026-10-25T00:00:00Z, not "
+            f"{type(value).__name__}"
+        )
+    if value.utcoffset() is None:
+        raise ValueError(f"{value.isoformat()} has no time zone; end it with Z (UTC)")
+    return value.astimezone(UTC)
+
+
 class Calibration(_Model):
+    """A timestamped snapshot of a device's noise. Each key of `values` has a fixed unit and
+    range (cosmiq.emulator.NoiseModel.KEYS lists them); anything else is refused when the
+    spec loads."""
+
     id: str
-    valid_from: str = Field(description="ISO 8601 UTC")
-    valid_until: str | None = None
+    valid_from: datetime = Field(description="ISO 8601, with a time zone; read and written in UTC")
+    valid_until: datetime | None = Field(default=None, description="ISO 8601, like valid_from")
     values: dict[str, CalibrationValue] = Field(default_factory=dict)
+
+    @field_validator("valid_from", "valid_until", mode="before")
+    @classmethod
+    def _parse_instant(cls, value: object) -> object:
+        # Strict models take a datetime only as a Python datetime, so a JSON string (or one
+        # in a dict, as formats.loads passes it) is parsed here, before that check.
+        return None if value is None else _instant(value)
+
+    @field_serializer("valid_from", "valid_until", when_used="json")
+    def _write_instant(self, value: datetime | None) -> str | None:
+        """UTC, with a Z: the bundled files' spelling, so a round trip keeps their bytes."""
+        if value is None:
+            return None
+        return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+    @model_validator(mode="after")
+    def _known_values(self) -> Self:
+        if self.valid_until is not None and not self.valid_until > self.valid_from:
+            raise ValueError("valid_until must be after valid_from")
+        for key, entry in self.values.items():
+            known = CALIBRATION_KEYS.get(key)
+            if known is None:
+                close = difflib.get_close_matches(key, CALIBRATION_KEYS, n=1)
+                hint = f"did you mean {close[0]!r}?" if close else "see NoiseModel.KEYS"
+                raise ValueError(f"unknown calibration key {key!r}; {hint}")
+            if entry.unit != known.unit:
+                raise ValueError(
+                    f"calibration value {key!r} is in {entry.unit!r}, but cosmiq reads it in "
+                    f"{known.unit!r}; fix: convert it to {known.unit!r}"
+                )
+            low_ok = entry.value > known.low if known.low_open else entry.value >= known.low
+            if not low_ok or (known.high is not None and entry.value > known.high):
+                high = "∞)" if known.high is None else f"{known.high:g}]"
+                low = f"({known.low:g}" if known.low_open else f"[{known.low:g}"
+                raise ValueError(
+                    f"calibration value {key!r} is {entry.value!r}, outside {low}, {high} "
+                    f"{known.unit}"
+                )
+        return self
 
 
 class DeviceSpec(_Model):

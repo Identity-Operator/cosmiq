@@ -1,0 +1,13 @@
+---
+upgrade:
+  - |
+    A device spec's calibration keys are a fixed vocabulary, each with its unit and range
+    (``cosmiq.emulator.NoiseModel.KEYS`` lists them). A spec with
+    an unknown key (``"spam.false_postive"``), a value in another unit, or a value out of
+    range no longer loads; the error names the key, and suggests the nearest known one.
+  - |
+    ``Calibration.valid_from`` and ``valid_until`` are timezone-aware ``datetime`` objects
+    in UTC, parsed from ISO 8601 text (a time zone is required), and written back as
+    ``2026-10-25T00:00:00Z``, so a device document round-trips byte for byte. The committed
+    ``schemas/device-1.json`` marks them ``date-time``. ``valid_until`` must be after
+    ``valid_from``.

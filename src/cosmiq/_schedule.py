@@ -164,9 +164,10 @@ class Schedule:
         return cls(register, channels, weights, clean.device, clean.batch_size)
 
     def _with_values(self, values: dict[ChannelName, torch.Tensor]) -> "Schedule":
-        """The same schedule with new channel values, keeping the autograd graph (for
-        straight-through-rounded tensors). Private: it keeps `device` but checks no device
-        limit, so its result must be checked again before anyone trusts it.
+        """The same schedule with new channel values, keeping the autograd graph (the
+        emulator's `vjp` puts leaf slot tensors into a loaded document this way). Private: it
+        keeps `device` but checks no device limit, so its result must be checked again before
+        anyone trusts it.
 
         Each tensor must have its channel's shape [B, K]; it is cast to float64 (keeping the
         graph) and checked for finiteness (RF)."""
@@ -257,7 +258,10 @@ class Samples:
 def sample(
     schedule: Schedule, dt: float | None = None, rule: Literal["midpoint"] = "midpoint"
 ) -> Samples:
-    """Raises FormatError unless the duration is a whole number of `dt` (within 1e-9 µs).
+    """Raises FormatError unless the duration and every breakpoint (and PWC edge) are whole
+    numbers of `dt` (within 1e-9 µs): a cell can't hold a breakpoint inside it, so a ramp that
+    starts or ends there would be sampled wrong. The error names the first breakpoint off
+    the grid.
 
     `dt=None` means the clock period of the schedule's device, a bundled device looked up by
     id; an untargeted schedule needs an explicit `dt`.
@@ -279,6 +283,18 @@ def sample(
             f"the duration {duration} µs is not a whole number of dt = {step} µs; choose a dt "
             "that divides it (the device clock period always does after targeting)"
         )
+    for name, channel in schedule.channels.items():
+        times = np.asarray(channel.times, dtype=np.float64)
+        off = np.abs(times - np.rint(times / step) * step) > DT_TOLERANCE
+        if off.any():
+            k = int(np.flatnonzero(off)[0])
+            what = "breakpoint" if channel.kind == "pwl" else "segment edge"
+            raise FormatError(
+                f"{name} {what} {k} (t = {channel.times[k]!r} µs) is off the dt = {step} µs "
+                f"grid, so the cell around it would be sampled wrong; fix: put the breakpoints "
+                f"on multiples of dt, or choose a dt that divides them (the device clock does "
+                f"after targeting)"
+            )
     device = schedule.channels["amplitude"].values.device
     midpoints = (np.arange(count, dtype=np.float64) + 0.5) * step
     local = schedule.channels.get("local_detuning")

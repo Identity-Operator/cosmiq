@@ -259,9 +259,12 @@ def test_value_violations_say_where_and_how_much() -> None:
     assert violation.value == 15.708
     assert violation.limit == OMEGA_MAX
     assert violation.unit == "rad/µs"
-    assert "15.708 rad/µs (2π·2.500 MHz) (exactly 15.708)" in violation.message
-    assert "maximum 15.708 rad/µs (2π·2.500 MHz) (exactly 15.707963267948966)" in violation.message
-    assert "15.707 rad/µs" in str(violation.fix)
+    # The MHz parts get the digits that tell the value from the limit (2.500 would hide it).
+    assert "15.708 rad/µs (2π·2.50001 MHz) (exactly 15.708)" in violation.message
+    assert "maximum 15.708 rad/µs (2π·2.50000 MHz) (exactly 15.707963267948966)" in (
+        violation.message
+    )
+    assert "at most 15.707 rad/µs (2π·2.4998 MHz)" in str(violation.fix)
 
 
 def test_pwc_violations_carry_the_segment_window() -> None:
@@ -324,6 +327,23 @@ def test_a_segment_that_rounding_shortens() -> None:
     assert len(found) == 1
     assert found[0].caused_by_rounding
     assert found[0].value == pytest.approx(0.048)
+
+
+def test_breakpoints_that_rounding_merges_say_how_to_avoid_it() -> None:
+    # 0.5 and 0.502 µs are 125 and 125.5 clock periods: both round to 0.5.
+    before = with_channel(
+        schedule(), amplitude([0.0, 0.1, 0.5, 0.502, 1.0], [0.0, 5.0, 5.0, 4.0, 0.0])
+    )
+    after = with_channel(
+        schedule(), amplitude([0.0, 0.1, 0.5, 0.5, 1.0], [0.0, 5.0, 5.0, 4.0, 0.0])
+    )
+    (merged,) = [v for v in check(after, REF, rounded_from=before) if v.rule == "RT"]
+    assert merged.caused_by_rounding
+    assert merged.fix == (
+        "breakpoint times must increase strictly: keep them at least one clock period "
+        "(0.004 µs) apart, so that rounding onto the clock can't make two meet, and the "
+        "minimum segment (0.052 µs) apart for R13"
+    )
 
 
 def test_a_violation_present_before_rounding_is_not_blamed_on_it() -> None:

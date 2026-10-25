@@ -275,6 +275,9 @@ def test_a_lost_atom_raises_unless_folded() -> None:
     labels = np.array([[GROUND, LOST], [LOST, GROUND]], dtype=np.uint8)
     with pytest.raises(CapabilityError, match=r"2 atoms were lost .* shot 0, atom 1"):
         shots_to_braket_bits(Shots(labels))
+    one = np.array([[GROUND, LOST], [GROUND, GROUND]], dtype=np.uint8)
+    with pytest.raises(CapabilityError, match=r"^1 atom was lost .* shot 0, atom 1"):
+        shots_to_braket_bits(Shots(one))
     folded = shots_to_braket_bits(Shots(labels), loss="fold")
     assert folded["post_sequence"] == [[1, 0], [0, 1]]  # lost reads as Rydberg
     with pytest.raises(ValueError, match="'error' or 'fold'"):
