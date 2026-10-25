@@ -1,6 +1,8 @@
 # Every push and pull request: format, lint, types, tests on three Pythons and two OSes with
-# per-file coverage, the public-API snapshot, release notes and the package build. Pull
-# requests also run the DCO sign-off, API-removal and release-note checks (CONTRIBUTING.md).
+# per-file coverage, the public-API snapshot, release notes and the package build; the
+# minimum supported versions; Code Studio's exact pins; and our exports checked by the
+# upstreams' own schemas and simulators. Pull requests also run the DCO sign-off,
+# API-removal and release-note checks (CONTRIBUTING.md).
 name: CI
 
 on:
@@ -15,13 +17,16 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  UV_NO_SYNC: "1"
+
 jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: uv sync --python 3.12
+      - run: ci/setup.sh 3.12
       - run: uv run ruff format --check .
       - run: uv run ruff check .
       - run: uv run mypy
@@ -36,9 +41,51 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: uv sync --python ${{ matrix.python }}
+      - run: ci/setup.sh ${{ matrix.python }}
       - run: uv run pytest --cov --cov-report=term --cov-report=json
       - run: uv run python -m tools.check_coverage coverage.json
+
+  # The oldest versions pyproject.toml allows on Linux. (Intel macOS, with torch 2.2, can't be
+  # tested on hosted runners; the founders' machine covers it.)
+  minimum-versions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv venv --python 3.11 .venv-min
+      - run: >-
+          uv pip install --python .venv-min/bin/python
+          --index-url https://download.pytorch.org/whl/cpu "torch==2.5.*"
+      - run: >-
+          uv pip install --python .venv-min/bin/python
+          "numpy==1.24.*" "pydantic==2.8.*" pytest pytest-socket -e .
+      - run: .venv-min/bin/python -m pytest -p no:cacheprovider
+
+  # Code Studio's run image: Python 3.12 with its pinned torch, pydantic, PennyLane, Pulser.
+  code-studio:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv venv --python 3.12 .venv-cs
+      - run: >-
+          uv pip install --python .venv-cs/bin/python
+          --index-url https://download.pytorch.org/whl/cpu "torch==2.8.0"
+      - run: >-
+          uv pip install --python .venv-cs/bin/python -c ci/code-studio-constraints.txt
+          torch pydantic pennylane pulser pytest pytest-socket -e .
+      - run: .venv-cs/bin/python -m pytest -p no:cacheprovider
+
+  # Our Pulser and Braket exports, checked with those projects' own schemas and simulators.
+  upstream:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: ci/setup.sh 3.12 --group upstream
+      - run: uv run pytest tests_upstream
+        env:
+          COSMIQ_REQUIRE_UPSTREAM: "1"
 
   api:
     runs-on: ubuntu-latest
@@ -47,7 +94,7 @@ jobs:
         with:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@v5
-      - run: uv sync --python 3.12
+      - run: ci/setup.sh 3.12
       - run: uv run python -m tools.api_snapshot
       - if: github.event_name == 'pull_request'
         run: uv run python -m tools.check_api_removals origin/${{ github.base_ref }}
@@ -59,7 +106,7 @@ jobs:
         with:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@v5
-      - run: uv sync --python 3.12
+      - run: ci/setup.sh 3.12
       - run: uv run reno lint
       - if: >-
           github.event_name == 'pull_request' &&
@@ -82,6 +129,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: uv sync --python 3.12
+      - run: ci/setup.sh 3.12
       - run: uv run python -m build --outdir dist
       - run: uv run twine check --strict dist/*

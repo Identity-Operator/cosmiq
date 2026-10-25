@@ -1,0 +1,11 @@
+---
+features:
+  - |
+    ``cosmiq.formats``: the versioned JSON formats ``cosmiq.schedule/1`` (a skeleton of
+    fixed structure and values, a slot table of the free values, one row of slot values
+    per batch entry, and an optional Jacobian of the slots with respect to named
+    parameters) and ``cosmiq.device/1``. ``dumps`` writes canonical JSON (RFC 8785 style,
+    so other languages get the same bytes), ``loads`` reads either format and rejects
+    unknown physics fields, NaN, oversized documents and digest mismatches, ``digest``
+    hashes the skeleton, and ``schema`` returns the JSON Schemas, which are also committed
+    under ``schemas/``.

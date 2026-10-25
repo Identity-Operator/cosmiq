@@ -1,0 +1,493 @@
+{
+  "$defs": {
+    "AmplitudeLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "max": {
+          "description": "rad/µs; the minimum is 0 (R7)",
+          "exclusiveMinimum": 0,
+          "title": "Max",
+          "type": "number"
+        },
+        "resolution": {
+          "description": "rad/µs",
+          "exclusiveMinimum": 0,
+          "title": "Resolution",
+          "type": "number"
+        },
+        "slew_max": {
+          "description": "rad/µs²",
+          "exclusiveMinimum": 0,
+          "title": "Slew Max",
+          "type": "number"
+        },
+        "start_end_zero": {
+          "default": true,
+          "title": "Start End Zero",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "max",
+        "resolution",
+        "slew_max"
+      ],
+      "title": "AmplitudeLimits",
+      "type": "object"
+    },
+    "AnalogCapabilities": {
+      "additionalProperties": false,
+      "properties": {
+        "rydberg_global": {
+          "$ref": "#/$defs/GlobalDriveLimits"
+        },
+        "rydberg_local": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalDetuningLimits"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "rydberg_global"
+      ],
+      "title": "AnalogCapabilities",
+      "type": "object"
+    },
+    "Calibration": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "valid_from": {
+          "description": "ISO 8601 UTC",
+          "title": "Valid From",
+          "type": "string"
+        },
+        "valid_until": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Valid Until"
+        },
+        "values": {
+          "additionalProperties": {
+            "$ref": "#/$defs/CalibrationValue"
+          },
+          "title": "Values",
+          "type": "object"
+        }
+      },
+      "required": [
+        "id",
+        "valid_from"
+      ],
+      "title": "Calibration",
+      "type": "object"
+    },
+    "CalibrationValue": {
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        },
+        "stderr": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stderr"
+        },
+        "unit": {
+          "title": "Unit",
+          "type": "string"
+        },
+        "value": {
+          "title": "Value",
+          "type": "number"
+        },
+        "worst": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Worst"
+        }
+      },
+      "required": [
+        "value",
+        "unit"
+      ],
+      "title": "CalibrationValue",
+      "type": "object"
+    },
+    "DetuningLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "max": {
+          "description": "rad/µs",
+          "title": "Max",
+          "type": "number"
+        },
+        "min": {
+          "description": "rad/µs",
+          "title": "Min",
+          "type": "number"
+        },
+        "resolution": {
+          "description": "rad/µs",
+          "exclusiveMinimum": 0,
+          "title": "Resolution",
+          "type": "number"
+        },
+        "slew_max": {
+          "description": "rad/µs²",
+          "exclusiveMinimum": 0,
+          "title": "Slew Max",
+          "type": "number"
+        }
+      },
+      "required": [
+        "min",
+        "max",
+        "resolution",
+        "slew_max"
+      ],
+      "title": "DetuningLimits",
+      "type": "object"
+    },
+    "DeviceInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "capabilities_version": {
+          "pattern": "^\\d+\\.\\d+\\.\\d+$",
+          "title": "Capabilities Version",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "virtual",
+            "hardware"
+          ],
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "capabilities_version",
+        "description"
+      ],
+      "title": "DeviceInfo",
+      "type": "object"
+    },
+    "Geometry": {
+      "additionalProperties": false,
+      "properties": {
+        "dimensions": {
+          "const": 2,
+          "default": 2,
+          "title": "Dimensions",
+          "type": "integer"
+        },
+        "half_height": {
+          "description": "µm; the field of view is |y| <= half_height",
+          "exclusiveMinimum": 0,
+          "title": "Half Height",
+          "type": "number"
+        },
+        "half_width": {
+          "description": "µm; the field of view is |x| <= half_width",
+          "exclusiveMinimum": 0,
+          "title": "Half Width",
+          "type": "number"
+        },
+        "max_atoms": {
+          "minimum": 1,
+          "title": "Max Atoms",
+          "type": "integer"
+        },
+        "min_spacing": {
+          "description": "µm",
+          "exclusiveMinimum": 0,
+          "title": "Min Spacing",
+          "type": "number"
+        },
+        "position_resolution": {
+          "description": "µm",
+          "exclusiveMinimum": 0,
+          "title": "Position Resolution",
+          "type": "number"
+        },
+        "requires_layout": {
+          "default": false,
+          "title": "Requires Layout",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "max_atoms",
+        "half_width",
+        "half_height",
+        "min_spacing",
+        "position_resolution"
+      ],
+      "title": "Geometry",
+      "type": "object"
+    },
+    "GlobalDriveLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "amplitude": {
+          "$ref": "#/$defs/AmplitudeLimits"
+        },
+        "detuning": {
+          "$ref": "#/$defs/DetuningLimits"
+        },
+        "phase": {
+          "$ref": "#/$defs/PhaseLimits"
+        }
+      },
+      "required": [
+        "amplitude",
+        "detuning",
+        "phase"
+      ],
+      "title": "GlobalDriveLimits",
+      "type": "object"
+    },
+    "LocalDetuningLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "max": {
+          "default": 0.0,
+          "description": "rad/µs",
+          "maximum": 0,
+          "title": "Max",
+          "type": "number"
+        },
+        "max_sites": {
+          "minimum": 1,
+          "title": "Max Sites",
+          "type": "integer"
+        },
+        "min": {
+          "description": "rad/µs; local detuning is δ <= 0 (notes: plan §3)",
+          "maximum": 0,
+          "title": "Min",
+          "type": "number"
+        },
+        "min_spacing": {
+          "description": "µm, between addressed sites",
+          "exclusiveMinimum": 0,
+          "title": "Min Spacing",
+          "type": "number"
+        },
+        "resolution": {
+          "description": "rad/µs",
+          "exclusiveMinimum": 0,
+          "title": "Resolution",
+          "type": "number"
+        },
+        "slew_max": {
+          "description": "rad/µs²",
+          "exclusiveMinimum": 0,
+          "title": "Slew Max",
+          "type": "number"
+        },
+        "weight_resolution": {
+          "exclusiveMinimum": 0,
+          "title": "Weight Resolution",
+          "type": "number"
+        }
+      },
+      "required": [
+        "min",
+        "resolution",
+        "slew_max",
+        "weight_resolution",
+        "max_sites",
+        "min_spacing"
+      ],
+      "title": "LocalDetuningLimits",
+      "type": "object"
+    },
+    "PhaseLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "max": {
+          "description": "rad",
+          "title": "Max",
+          "type": "number"
+        },
+        "min": {
+          "description": "rad",
+          "title": "Min",
+          "type": "number"
+        },
+        "resolution": {
+          "description": "rad",
+          "exclusiveMinimum": 0,
+          "title": "Resolution",
+          "type": "number"
+        }
+      },
+      "required": [
+        "min",
+        "max",
+        "resolution"
+      ],
+      "title": "PhaseLimits",
+      "type": "object"
+    },
+    "Species": {
+      "additionalProperties": false,
+      "properties": {
+        "atom": {
+          "title": "Atom",
+          "type": "string"
+        },
+        "c6": {
+          "description": "rad·µm⁶/µs",
+          "exclusiveMinimum": 0,
+          "title": "C6",
+          "type": "number"
+        },
+        "c6_source": {
+          "title": "C6 Source",
+          "type": "string"
+        },
+        "rydberg_state": {
+          "title": "Rydberg State",
+          "type": "string"
+        }
+      },
+      "required": [
+        "atom",
+        "rydberg_state",
+        "c6",
+        "c6_source"
+      ],
+      "title": "Species",
+      "type": "object"
+    },
+    "Timing": {
+      "additionalProperties": false,
+      "properties": {
+        "clock_period": {
+          "description": "µs",
+          "exclusiveMinimum": 0,
+          "title": "Clock Period",
+          "type": "number"
+        },
+        "max_duration": {
+          "description": "µs",
+          "exclusiveMinimum": 0,
+          "title": "Max Duration",
+          "type": "number"
+        },
+        "min_segment": {
+          "description": "µs; a multiple of clock_period",
+          "exclusiveMinimum": 0,
+          "title": "Min Segment",
+          "type": "number"
+        }
+      },
+      "required": [
+        "clock_period",
+        "min_segment",
+        "max_duration"
+      ],
+      "title": "Timing",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A device's limits and calibration. Load the bundled ones with `cosmiq.devices.get`.",
+  "properties": {
+    "analog": {
+      "$ref": "#/$defs/AnalogCapabilities"
+    },
+    "calibration": {
+      "$ref": "#/$defs/Calibration"
+    },
+    "device": {
+      "$ref": "#/$defs/DeviceInfo"
+    },
+    "geometry": {
+      "$ref": "#/$defs/Geometry"
+    },
+    "provenance": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "field path -> where its value comes from (D5: no verbatim vendor numbers)",
+      "title": "Provenance",
+      "type": "object"
+    },
+    "spec_format": {
+      "const": "cosmiq.device/1",
+      "default": "cosmiq.device/1",
+      "title": "Spec Format",
+      "type": "string"
+    },
+    "species": {
+      "$ref": "#/$defs/Species"
+    },
+    "timing": {
+      "$ref": "#/$defs/Timing"
+    }
+  },
+  "required": [
+    "device",
+    "species",
+    "geometry",
+    "timing",
+    "analog",
+    "calibration"
+  ],
+  "title": "DeviceSpec",
+  "type": "object"
+}

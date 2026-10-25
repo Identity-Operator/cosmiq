@@ -1,0 +1,36 @@
+---
+features:
+  - |
+    ``cosmiq.AnalogProgram``: a neutral-atom program as a ``torch.nn.Module``.
+    Subclasses implement ``drive(self, *inputs)``; ``forward(*inputs)`` returns
+    the ``Schedule``, so ``program(x)``, ``nn.Sequential``,
+    ``torch.func.functional_call`` and forward hooks all work, and the batch axis
+    comes from the inputs. ``to_target(device, strict=False)`` binds a device
+    (``program.target`` holds its ``DeviceSpec``), rounds the register onto the
+    device's position grid and checks it at once, and runs a trial evaluation
+    when ``drive()`` takes no inputs. On any error it leaves the program as it
+    was. A targeted
+    program discretises every evaluation onto the device's grid, checks it, and
+    raises ``ConstraintError`` listing the violations. The rules that depend only
+    on the register and the times are checked once per skeleton, so repeated
+    evaluations check only the values. ``AnalogProgram.report`` is the
+    ``DiscretizationReport`` of the last schedule a targeted evaluation returned.
+  - |
+    Violations of value rules name the parameters and inputs behind the bad
+    value, found with ``torch.autograd.grad`` on the error path only. A slew
+    (R10) names the sources of both ends of its segment. Without an
+    autograd graph (``no_grad``, ``inference_mode``, frozen parameters,
+    ``functional_call`` with plain tensors) they read "unknown (evaluated without
+    autograd)".
+  - |
+    ``cosmiq.program(register, drive_fn, parameters)``, the functional form,
+    registers its parameters in an ``nn.ParameterDict`` named ``params`` (floats
+    become float64 parameters).
+  - |
+    ``cosmiq.bounded`` and ``cosmiq.Bounded``: a value kept inside its limits by
+    a sigmoid (or a softplus, with one limit). A ``"device"`` limit is read from
+    the target's spec at ``field`` when the program is targeted, and moved onto
+    the device's grid (the largest multiple of the resolution inside a maximum,
+    the smallest inside a minimum), so rounding can't push the value over.
+    Retargeting keeps the current value, and the limits are saved in
+    ``state_dict``.

@@ -1,0 +1,23 @@
+---
+features:
+  - |
+    ``cosmiq.Schedule``: a program evaluated to float64 tensors, shaped [B, K] per
+    channel with B >= 1 always. ``Schedule.from_drive`` evaluates a drive with the
+    structural checks (channels end together, R15; waveform classes, R16; finite
+    values, RF), broadcasting batch size 1 to the others. ``to_data()`` and
+    ``from_data()`` convert to and from the torch-free form that the device
+    check, the formats and the exporters read. ``print(schedule)`` shows the
+    register and every breakpoint in rad/µs and MHz.
+  - |
+    ``cosmiq.sample`` and ``Schedule.sample(dt)`` put a schedule on a uniform grid
+    with the midpoint rule: PWL channels are interpolated at each cell's
+    midpoint, PWC channels take their segment's exact value. Without ``dt``, a
+    targeted schedule is sampled on its device's clock period. The result,
+    ``cosmiq.Samples``, is differentiable in the schedule values.
+other:
+  - |
+    Channel ends that differ only by float noise (at most 1e-9 µs, as in
+    39 × 0.1 = 3.9000000000000004) count as equal, and are stored as one value.
+    Schedules, channels and samples compare by identity, since tensors have no
+    single truth value. ``Schedule.channels`` is read-only: the exporters and
+    formats trust a schedule that a targeted forward returned.

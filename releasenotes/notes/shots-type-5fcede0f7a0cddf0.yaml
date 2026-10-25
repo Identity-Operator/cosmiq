@@ -1,0 +1,6 @@
+---
+features:
+  - |
+    ``cosmiq.results.Shots``: measured shots as uint8 labels (0 ground, 1 Rydberg, 2 lost)
+    with optional pre- and post-sequence occupancy images, validated on construction, and
+    ``Shots.rydberg_density``. Their JSON format arrives in a later release.

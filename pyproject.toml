@@ -22,7 +22,16 @@ classifiers = [
   "Topic :: Scientific/Engineering :: Physics",
   "Typing :: Typed",
 ]
-dependencies = []
+# torch: PyTorch's last Intel-Mac wheels are 2.2.x (built against NumPy 1), so Intel macOS
+# (Python <= 3.12, where those wheels exist) gets that line; everywhere else 2.5+, the first with wheels for every Python we support.
+# Code Studio runs torch 2.8.0 and pydantic 2.11.4 (notes: code-studio.md), inside both ranges.
+dependencies = [
+  "torch>=2.2,<2.3; sys_platform == 'darwin' and platform_machine == 'x86_64' and python_version < '3.13'",
+  "torch>=2.5; sys_platform != 'darwin' or platform_machine != 'x86_64' or python_version >= '3.13'",
+  "numpy>=1.24,<2; sys_platform == 'darwin' and platform_machine == 'x86_64' and python_version < '3.13'",
+  "numpy>=1.24; sys_platform != 'darwin' or platform_machine != 'x86_64' or python_version >= '3.13'",
+  "pydantic>=2.8,<3",
+]
 
 [project.urls]
 Homepage = "https://identityoperator.com"
@@ -38,6 +47,25 @@ dev = [
   "build>=1.2",
   "twine>=6.0",
 ]
+# Test-only: validate our exports with the upstreams' own schemas and simulators (CI job
+# "upstream"). Apache-2.0 / BSD (D5). Not installed by default: `uv sync --group upstream`.
+upstream = [
+  "pulser-core>=1.9,<1.11",
+  "amazon-braket-schemas>=1.21",
+  "amazon-braket-default-simulator>=1.26",
+  "scipy>=1.11",
+  # The Braket simulator's numba: 0.62+ needs an llvmlite with no Intel-Mac wheel.
+  "numba<0.62; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+]
+
+[tool.uv]
+# The lock must stay installable on the founders' Intel Mac (Python 3.12 there: torch 2.2
+# has no 3.13 wheels) as well as on Linux and Apple-silicon machines.
+required-environments = [
+  "sys_platform == 'darwin' and platform_machine == 'x86_64' and python_version < '3.13'",
+  "sys_platform == 'darwin' and platform_machine == 'arm64'",
+  "sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/cosmiq"]
@@ -50,7 +78,7 @@ src = ["src", "tests", "tools"]
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "PT", "S", "N"]
 # S101: asserts are how pytest tests work. S603/S607: the repository checks call git.
-per-file-ignores = { "tests/**" = ["S101"], "tools/**" = ["S603", "S607"] }
+per-file-ignores = { "tests/**" = ["S101"], "tests_upstream/**" = ["S101"], "tools/**" = ["S603", "S607"] }
 
 [tool.mypy]
 strict = true
