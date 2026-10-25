@@ -2,7 +2,7 @@
 Samples: those numbers on a time grid, for the emulator and the exporters (WP4, agent A).
 
 Values are float64 tensors shaped [B, K] per channel, B >= 1 always. `to_data()` gives the
-torch-free ScheduleData (cosmiq._wire) that the device check, formats and exporters use.
+torch-free cosmiq.ScheduleData that the device check, formats and exporters use.
 """
 
 import dataclasses
@@ -47,9 +47,10 @@ class Schedule:
     """A program evaluated to numbers. The "amplitude", "detuning" and "phase" channels are
     always present; "local_detuning" is there exactly when `local_weights` is not None.
 
-    `channels` is a read-only mapping. The exporters and formats trust a schedule that a
-    targeted forward() returned, and don't check it again: use `with_values` for new values,
-    and don't change its tensors in place.
+    `channels` is a read-only mapping. The exporters and formats check a schedule's
+    structure, but not its device limits again: they trust that a targeted forward() checked
+    them. So don't change its tensors in place. For new values, evaluate the program again,
+    or build a schedule with `from_data` and check it with `cosmiq.devices.check`.
 
     Schedules compare by identity: their values are tensors, which have no single truth
     value. Compare `to_data()` arrays, or channel values with `torch.equal`."""
@@ -162,9 +163,10 @@ class Schedule:
         register = Register(clean.positions, clean.labels)
         return cls(register, channels, weights, clean.device, clean.batch_size)
 
-    def with_values(self, values: dict[ChannelName, torch.Tensor]) -> "Schedule":
-        """The same schedule with new channel values (used by discretize, which must keep
-        the autograd graph: it passes straight-through-rounded tensors).
+    def _with_values(self, values: dict[ChannelName, torch.Tensor]) -> "Schedule":
+        """The same schedule with new channel values, keeping the autograd graph (for
+        straight-through-rounded tensors). Private: it keeps `device` but checks no device
+        limit, so its result must be checked again before anyone trusts it.
 
         Each tensor must have its channel's shape [B, K]; it is cast to float64 (keeping the
         graph) and checked for finiteness (RF)."""

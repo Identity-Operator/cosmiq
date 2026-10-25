@@ -21,6 +21,7 @@ import functools
 import math
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
 
 import numpy as np
 import numpy.typing as npt
@@ -29,6 +30,9 @@ from cosmiq._errors import CapabilityError, FormatError, Violation
 from cosmiq._wire import CHANNEL_ORDER, ChannelData, ChannelName, Floats, ScheduleData
 from cosmiq.devices._spec import DeviceSpec, Geometry, LocalDetuningLimits
 from cosmiq.units import format_frequency
+
+if TYPE_CHECKING:
+    from cosmiq._schedule import Schedule
 
 TIME_TOL = 1e-9
 """µs: two times closer than this are equal."""
@@ -53,22 +57,24 @@ Probe = Callable[[ScheduleData], float]
 
 
 def check(
-    data: ScheduleData,
+    data: "Schedule | ScheduleData",
     spec: DeviceSpec,
     *,
     strict: bool = False,
-    rounded_from: ScheduleData | None = None,
+    rounded_from: "Schedule | ScheduleData | None" = None,
 ) -> list[Violation]:
-    """All violations of `spec` (and, with strict=True, of the strict envelope). Pass the
-    pre-discretisation data as `rounded_from` so violations caused by rounding are marked.
-    Never raises for a rule; raises FormatError only for malformed data, and
+    """All violations of `spec` (and, with strict=True, of the strict envelope). A Schedule
+    is checked as its `to_data()`. Pass the pre-discretisation schedule as `rounded_from` so
+    violations caused by rounding are marked. Never raises for a rule; raises FormatError
+    only for malformed data, TypeError for an argument of the wrong type, and
     CapabilityError when the device can't run the schedule at all (R5 trap layouts, or a
     local detuning on a device without one).
 
     The strict envelope is checked for every range, slew, spacing and duration rule, but
     not for the grids (R4, R11, R12, the weight grid): a schedule is discretised for its
     target, and the grids of two devices needn't nest."""
-    return _run(data, spec, strict, rounded_from, static=True)
+    data, before = _arguments(data, spec, rounded_from, "data")
+    return _run(data, spec, strict, before, static=True)
 
 
 def check_values(
@@ -132,17 +138,21 @@ def _run(
 
 
 def check_register(
-    positions_and_labels: ScheduleData,
+    positions_and_labels: "Schedule | ScheduleData",
     spec: DeviceSpec,
     *,
     strict: bool = False,
-    rounded_from: ScheduleData | None = None,
+    rounded_from: "Schedule | ScheduleData | None" = None,
 ) -> list[Violation]:
     """The register rules alone (R1-R4, RD, RF; R5 raises CapabilityError), for to_target
-    before any drive is known. Only `positions` and `labels` are read. With strict=True, the
-    strict envelope's register rules too (but not its position grid, R4). Pass the
-    positions before rounding (`devices._discretize.round_register`) as `rounded_from`, so
-    violations that only the rounding caused are marked."""
+    before any drive is known. Only `positions` and `labels` are read (of a Schedule, its
+    `to_data()`). With strict=True, the strict envelope's register rules too (but not its
+    position grid, R4). Pass the positions before rounding
+    (`devices._discretize.round_register`) as `rounded_from`, so violations that only the
+    rounding caused are marked. Raises TypeError for an argument of the wrong type."""
+    positions_and_labels, rounded_from = _arguments(
+        positions_and_labels, spec, rounded_from, "positions_and_labels"
+    )
     positions = _positions(positions_and_labels)
     labels = positions_and_labels.labels
     before: Floats | None = None
@@ -165,6 +175,32 @@ def check_register(
 
 
 # --- structure -----------------------------------------------------------------------------
+
+
+def _arguments(
+    data: "Schedule | ScheduleData",
+    spec: DeviceSpec,
+    rounded_from: "Schedule | ScheduleData | None",
+    name: str,
+) -> tuple[ScheduleData, ScheduleData | None]:
+    """The data and rounded_from as ScheduleData (a Schedule through `to_data()`), after
+    checking the argument types."""
+    if not isinstance(spec, DeviceSpec):
+        raise TypeError(f"spec must be a DeviceSpec, not {type(spec).__name__}")
+    before = None if rounded_from is None else _as_data(rounded_from, "rounded_from")
+    return _as_data(data, name), before
+
+
+def _as_data(value: "Schedule | ScheduleData", name: str) -> ScheduleData:
+    if isinstance(value, ScheduleData):
+        return value
+    # Imported here, not at the top: this module stays importable without torch (D25), and
+    # a Schedule only exists once cosmiq._schedule (and torch) is loaded anyway.
+    from cosmiq._schedule import Schedule
+
+    if isinstance(value, Schedule):
+        return value.to_data()
+    raise TypeError(f"{name} must be a Schedule or a ScheduleData, not {type(value).__name__}")
 
 
 def _positions(data: ScheduleData) -> Floats:

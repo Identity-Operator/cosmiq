@@ -1,6 +1,9 @@
 """∂slots/∂parameters with autograd, for `formats.dumps(schedule, jacobian_wrt=...)`.
 
-`affine: true` is set only when it was verified, in two parts:
+By default the Jacobian is per row (`affine: false`): exact at the parameters it was
+computed at, and nowhere else. `affine: true` (one shared J and an intercept s₀, so that
+slots = s₀ + J·θ at any θ) is written only when the caller passes `assume_affine=True`,
+promising that drive() has no value-dependent control flow, and these checks also pass:
 
 1. **The graph.** Every autograd node between the slots and the parameters is an affine
    operation (adds, subtractions, negation, products and quotients by constants, indexing,
@@ -12,8 +15,11 @@
    what it moved; when a free slot moved, the rows are the rounded values, not s₀ + J·θ,
    so the Jacobian is per row (`affine: false`).
 
-So with `affine: true`, rows = s₀ + J·θ exactly, s₀ is the continuous intercept, and a
-server evaluating s₀ + J·θ at other parameters must discretise the result (plan §4.6).
+These are necessary, not sufficient. Autograd records the one evaluation it saw: a branch
+taken in plain Python (`min(w, cap)`, an `if` on a value) leaves no node, so a piecewise map
+looks affine. Hence the opt-in. With `affine: true`, rows = s₀ + J·θ exactly at the written
+θ, s₀ is the continuous intercept, and a server evaluating s₀ + J·θ at other parameters
+relies on the caller's promise and must discretise the result (plan §4.6).
 """
 
 from collections.abc import Mapping
@@ -94,9 +100,9 @@ def _names(wrt: Mapping[str, torch.Tensor]) -> tuple[list[str], list[torch.Tenso
 
 
 def jacobian(
-    schedule: Schedule, wrt: Mapping[str, torch.Tensor], index: SlotIndex
+    schedule: Schedule, wrt: Mapping[str, torch.Tensor], index: SlotIndex, *, assume_affine: bool
 ) -> dict[str, Any]:
-    """The `jacobian` section of the document."""
+    """The `jacobian` section of the document; affine only on request (module docstring)."""
     names, tensors = _names(wrt)
     slots = [schedule.channels[name].values[:, k] for name, k in index]
     batch, width = schedule.batch_size, len(slots)
@@ -127,7 +133,9 @@ def jacobian(
     same_intercept = all(np.array_equal(intercepts[0], c) for c in intercepts[1:])
     roots = [s.grad_fn for s in slots if s.grad_fn is not None]
     moved = any(_rounded(schedule, name, k) for name, k in index)
-    affine = shared and same_intercept and not moved and _affine_graph(roots, tensors)
+    affine = (
+        assume_affine and shared and same_intercept and not moved and _affine_graph(roots, tensors)
+    )
     if affine:
         return {
             "parameters": names,

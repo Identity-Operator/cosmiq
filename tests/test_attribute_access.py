@@ -41,8 +41,10 @@ def test_formats() -> None:
     text = cq.formats.dumps(schedule)
     assert json.loads(text)["format"] == "cosmiq.schedule/1"
     loaded = cq.formats.loads(text)
-    assert not isinstance(loaded, cq.devices.DeviceSpec)
+    assert isinstance(loaded, cq.ScheduleData)  # public, so a type checker can narrow to it
     assert cq.formats.digest(loaded) == cq.formats.digest(schedule)
+    assert isinstance(loaded.channels["amplitude"], cq.ChannelData)
+    assert cq.devices.check(loaded, cq.devices.get(REF)) == []
     spec = cq.devices.get(REF)
     assert cq.formats.loads(cq.formats.dumps(spec)) == spec
     assert cq.formats.schema("schedule")["title"] == "ScheduleDocument"
@@ -72,6 +74,8 @@ def test_devices_units_and_conventions() -> None:
     assert REF in cq.devices.available()
     spec = cq.devices.get(REF)
     assert cq.devices.check(_schedule().to_data(), spec, strict=True) == []
+    assert cq.devices.check(_schedule(), spec, strict=True) == []  # a Schedule, as is
+    assert cq.devices.check_register(_schedule(), spec) == []
     assert cq.devices.strictest().geometry == spec.geometry
     assert cq.units.MHz == pytest.approx(2 * np.pi)
     shots = cq.results.Shots(np.zeros((1, 1), np.uint8))

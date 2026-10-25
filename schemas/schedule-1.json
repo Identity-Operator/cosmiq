@@ -89,7 +89,7 @@
     },
     "Jacobian": {
       "additionalProperties": false,
-      "description": "∂slots/∂parameters. With `affine: true`, one shared `matrix` J and an `intercept` s₀\nwith slots = s₀ + J·θ for every row (before discretisation, see docs); otherwise one\nmatrix per row in `per_row`.",
+      "description": "∂slots/∂parameters, at the parameters the rows were computed at. With `affine: false`,\none matrix per row in `per_row`, exact there only. With `affine: true`, one shared\n`matrix` J, an `intercept` s₀ and the parameters' `values` θ, with slots = s₀ + J·θ in\nevery row (before discretisation, see docs): the writer's claim that this holds at any\nθ, which cosmiq makes only when asked (`assume_affine=True`), after checks that can't\nsee control flow in drive().",
       "properties": {
         "affine": {
           "title": "Affine",

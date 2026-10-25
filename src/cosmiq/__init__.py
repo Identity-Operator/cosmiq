@@ -10,6 +10,7 @@ from cosmiq._register import Register
 from cosmiq._schedule import Channel, Samples, Schedule, sample
 from cosmiq._version import __version__
 from cosmiq._waveforms import Waveform, constant, pad_to, pwc, pwl, sampled
+from cosmiq._wire import ChannelData, ScheduleData
 
 _LAZY = ("devices", "export", "formats", "results", "units", "conventions")
 """Subpackages loaded on first use (`cq.formats.dumps(...)`), so `import cosmiq` stays cheap."""
@@ -36,6 +37,7 @@ __all__ = [
     "Bounded",
     "CapabilityError",
     "Channel",
+    "ChannelData",
     "ConstraintError",
     "CosmiqDeprecationWarning",
     "CosmiqError",
@@ -46,6 +48,7 @@ __all__ = [
     "Register",
     "Samples",
     "Schedule",
+    "ScheduleData",
     "Violation",
     "Waveform",
     "__version__",

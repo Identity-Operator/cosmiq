@@ -166,7 +166,7 @@ def test_channels_are_read_only() -> None:
     replaced = dataclasses.replace(schedule, channels=dict(schedule.channels))
     with pytest.raises(TypeError):
         replaced.channels["phase"] = schedule.channels["phase"]  # type: ignore[index]
-    updated = schedule.with_values({"amplitude": torch.zeros(1, 4, dtype=F64)})
+    updated = schedule._with_values({"amplitude": torch.zeros(1, 4, dtype=F64)})
     assert float(updated.channels["amplitude"].values.abs().sum()) == 0.0
 
 
@@ -274,12 +274,12 @@ def test_from_data_needs_schedule_data() -> None:
         Schedule.from_data(_data(channels=channels))
 
 
-def test_with_values_replaces_channels_and_keeps_the_graph() -> None:
+def test_private_with_values_replaces_channels_and_keeps_the_graph() -> None:
     omega = torch.tensor(2.0, dtype=F64, requires_grad=True)
     schedule = Schedule.from_drive(PAIR, cq.Drive(sweep(omega=omega)))
     old = schedule.channels["amplitude"].values
     rounded = old + (torch.round(old) - old).detach()
-    new = schedule.with_values({"amplitude": rounded.float()})
+    new = schedule._with_values({"amplitude": rounded.float()})
     assert new is not schedule
     assert new.register is schedule.register
     assert new.channels["detuning"] is schedule.channels["detuning"]
@@ -300,10 +300,10 @@ def test_with_values_replaces_channels_and_keeps_the_graph() -> None:
         ({"phase": torch.tensor([[math.nan]])}, r"\[RF\] phase value 0 \(batch row 0\) is nan"),
     ],
 )
-def test_with_values_checks_shapes_and_finiteness(values: Any, message: str) -> None:
+def test_private_with_values_checks_shapes_and_finiteness(values: Any, message: str) -> None:
     schedule = Schedule.from_drive(PAIR, cq.Drive(sweep()))
     with pytest.raises(FormatError, match=message):
-        schedule.with_values(values)
+        schedule._with_values(values)
 
 
 def test_sample_pwl_at_midpoints_and_pwc_exactly() -> None:

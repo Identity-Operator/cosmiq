@@ -1,8 +1,10 @@
-"""The plain, torch-free form of a schedule: what the device check, the formats and the
-exporters work on, and what a GPU box re-checks at lease time (D25).
+"""The plain, torch-free form of a schedule, public as `cosmiq.ScheduleData` and
+`cosmiq.ChannelData`: what the device check, the formats and the exporters work on, and
+what a GPU box re-checks at lease time (D25).
 
-`Schedule.to_data()` produces it (detached numpy copies); `Schedule.from_data()` turns it
-back into tensors. See docs/dev/contracts.md for the shapes.
+`Schedule.to_data()` produces it (detached numpy copies), `formats.loads` returns it, and
+`Schedule.from_data()` turns it back into tensors. The shapes are in the docstrings below;
+cosmiq._structure checks them.
 """
 
 from dataclasses import dataclass

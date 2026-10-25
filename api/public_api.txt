@@ -3,6 +3,7 @@ cosmiq.AnalogProgram
 cosmiq.Bounded
 cosmiq.CapabilityError
 cosmiq.Channel
+cosmiq.ChannelData
 cosmiq.ConstraintError
 cosmiq.CosmiqDeprecationWarning
 cosmiq.CosmiqError
@@ -13,6 +14,7 @@ cosmiq.LocalDetuning
 cosmiq.Register
 cosmiq.Samples
 cosmiq.Schedule
+cosmiq.ScheduleData
 cosmiq.Violation
 cosmiq.Waveform
 cosmiq.__version__

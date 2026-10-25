@@ -2,9 +2,9 @@
 
 `cosmiq.schedule/1` is a skeleton (register, device, channels with kinds and breakpoint
 times, fixed values, a slot table with stable ids such as "amplitude.v[1]") plus `rows`
-[B, n_slots] float64, an optional `jacobian` (∂slots/∂parameters, sparse per row or one
-shared J with `affine: true`), and a sha256 digest of the canonical skeleton. Slots are the
-`free` values, in CHANNEL_ORDER then index order.
+[B, n_slots] float64, an optional `jacobian` (∂slots/∂parameters, sparse per row, or one
+shared J with `affine: true` when the writer asks for it), and a sha256 digest of the
+canonical skeleton. Slots are the `free` values, in CHANNEL_ORDER then index order.
 """
 
 import json
@@ -32,11 +32,23 @@ def dumps(
     obj: Schedule | ScheduleData | DeviceSpec,
     *,
     jacobian_wrt: Mapping[str, torch.Tensor] | None = None,
+    assume_affine: bool = False,
     indent: int | None = None,
 ) -> str:
     """Canonical JSON. With `jacobian_wrt` (a Schedule only, e.g.
     `dict(program.named_parameters())`), adds the Jacobian of the slots with respect to those
-    tensors, computed with autograd; `affine: true` when it was verified to be exact."""
+    tensors, computed with autograd: one matrix per batch row (`affine: false`), exact at
+    these parameter values.
+
+    `assume_affine=True` is your promise that drive() has no value-dependent control flow
+    (no `min(w, cap)`, no `if` on a value), so that slots = s₀ + J·θ for every θ. Autograd
+    sees one evaluation and can't verify that. cosmiq checks what it can see (the graph is
+    affine, J and s₀ are the same in every row, rounding moved no free slot), and writes one
+    shared J with `affine: true` only when all of that holds; otherwise `affine: false`."""
+    if not isinstance(assume_affine, bool):
+        raise TypeError(f"assume_affine must be True or False, not {type(assume_affine).__name__}")
+    if assume_affine and jacobian_wrt is None:
+        raise TypeError("assume_affine applies to a Jacobian: pass jacobian_wrt too")
     if isinstance(obj, DeviceSpec):
         if jacobian_wrt is not None:
             raise TypeError("jacobian_wrt applies to a Schedule, not a DeviceSpec")
@@ -45,7 +57,8 @@ def dumps(
         data = obj.to_data()
         section = None
         if jacobian_wrt is not None:
-            section = _jacobian.jacobian(obj, jacobian_wrt, _document.slot_index(data))
+            index = _document.slot_index(data)
+            section = _jacobian.jacobian(obj, jacobian_wrt, index, assume_affine=assume_affine)
         return _canonical.encode(_document.document(data, section), indent)
     if isinstance(obj, ScheduleData):
         if jacobian_wrt is not None:

@@ -85,9 +85,12 @@ class SparseMatrix(BaseModel):
 
 
 class Jacobian(BaseModel):
-    """∂slots/∂parameters. With `affine: true`, one shared `matrix` J and an `intercept` s₀
-    with slots = s₀ + J·θ for every row (before discretisation, see docs); otherwise one
-    matrix per row in `per_row`."""
+    """∂slots/∂parameters, at the parameters the rows were computed at. With `affine: false`,
+    one matrix per row in `per_row`, exact there only. With `affine: true`, one shared
+    `matrix` J, an `intercept` s₀ and the parameters' `values` θ, with slots = s₀ + J·θ in
+    every row (before discretisation, see docs): the writer's claim that this holds at any
+    θ, which cosmiq makes only when asked (`assume_affine=True`), after checks that can't
+    see control flow in drive()."""
 
     model_config = _PHYSICS
     parameters: list[Annotated[str, StringConstraints(min_length=1, max_length=256)]] = Field(

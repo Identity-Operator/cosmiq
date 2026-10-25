@@ -296,7 +296,7 @@ def _dense(matrix: dict[str, list[Any]], shape: tuple[int, int]) -> np.ndarray[A
 def test_a_pwl_of_raw_parameters_is_affine() -> None:
     p = _params()
     schedule_ = _program(2 * p["omega"] + 1.0, p["delta"] / 2.0 - p["delta"].mean() * 0)
-    jac = _jacobian(formats.dumps(schedule_, jacobian_wrt=p))
+    jac = _jacobian(formats.dumps(schedule_, jacobian_wrt=p, assume_affine=True))
     assert jac["parameters"] == ["omega", "delta[0]", "delta[1]"]
     assert jac["affine"] is True
     assert jac["per_row"] is None
@@ -316,7 +316,7 @@ def test_an_on_grid_discretised_schedule_is_affine_with_the_continuous_intercept
     # Ω = 9 and Δ = (-3, 4) are on the device's grids: rounding moves no free slot.
     p = _params()
     rounded, _ = discretize(_program(p["omega"], p["delta"]), get("cosmiq-ref-1"))
-    text = formats.dumps(rounded, jacobian_wrt=p)
+    text = formats.dumps(rounded, jacobian_wrt=p, assume_affine=True)
     jac = _jacobian(text)
     assert jac["affine"] is True
     intercept, matrix, theta = _affine_parts(jac, 4)
@@ -332,7 +332,7 @@ def test_an_on_grid_discretised_schedule_is_affine_with_the_continuous_intercept
 def test_a_slot_that_rounding_moved_drops_affine() -> None:
     p = _params()
     rounded, _ = discretize(_program(p["omega"] * 1.00001, p["delta"]), get("cosmiq-ref-1"))
-    jac = _jacobian(formats.dumps(rounded, jacobian_wrt=p))
+    jac = _jacobian(formats.dumps(rounded, jacobian_wrt=p, assume_affine=True))
     assert jac["affine"] is False
     assert len(jac["per_row"]) == 1
     # Rounding a fixed value doesn't matter: it's the same at every θ.
@@ -343,7 +343,7 @@ def test_a_slot_that_rounding_moved_drops_affine() -> None:
     )
     moved_fixed = replace(fixed, channels={**fixed.channels, "amplitude": shifted})
     rounded, _ = discretize(moved_fixed, get("cosmiq-ref-1"))
-    assert _jacobian(formats.dumps(rounded, jacobian_wrt=p))["affine"] is True
+    assert _jacobian(formats.dumps(rounded, jacobian_wrt=p, assume_affine=True))["affine"] is True
 
 
 @pytest.mark.parametrize(
@@ -359,7 +359,7 @@ def test_a_slot_that_rounding_moved_drops_affine() -> None:
 )
 def test_nonlinear_maps_are_not_affine(make: Any) -> None:
     p = _params()
-    jac = _jacobian(formats.dumps(make(p), jacobian_wrt=p))
+    jac = _jacobian(formats.dumps(make(p), jacobian_wrt=p, assume_affine=True))
     assert jac["affine"] is False
     assert jac["matrix"] is None
     assert len(jac["per_row"]) == 1
@@ -368,7 +368,9 @@ def test_nonlinear_maps_are_not_affine(make: Any) -> None:
 def test_a_batched_input_gives_one_jacobian_per_row() -> None:
     p = _params()
     x = torch.tensor([0.0, 1.0], dtype=torch.float64)
-    jac = _jacobian(formats.dumps(_program(p["omega"] + x, p["delta"]), jacobian_wrt=p))
+    jac = _jacobian(
+        formats.dumps(_program(p["omega"] + x, p["delta"]), jacobian_wrt=p, assume_affine=True)
+    )
     assert jac["affine"] is False  # the intercept differs between rows
     assert len(jac["per_row"]) == 2
     assert _dense(jac["per_row"][1], (4, 3))[0].tolist() == [1, 0, 0]
@@ -377,7 +379,11 @@ def test_a_batched_input_gives_one_jacobian_per_row() -> None:
 def test_a_nonlinear_branch_without_parameters_is_ignored() -> None:
     p = _params()
     x = torch.tensor(0.3, dtype=torch.float64, requires_grad=True)
-    jac = _jacobian(formats.dumps(_program(p["omega"] + torch.sin(x), p["delta"]), jacobian_wrt=p))
+    jac = _jacobian(
+        formats.dumps(
+            _program(p["omega"] + torch.sin(x), p["delta"]), jacobian_wrt=p, assume_affine=True
+        )
+    )
     assert jac["affine"] is True
 
 
@@ -385,7 +391,9 @@ def test_intermediate_tensors_and_tensors_without_gradients() -> None:
     p = _params()
     hidden = torch.exp(p["omega"])  # not affine in omega, but affine in itself
     schedule_ = _program(hidden * 1.0, p["delta"])
-    jac = _jacobian(formats.dumps(schedule_, jacobian_wrt={"h": hidden, "w": p["delta"]}))
+    jac = _jacobian(
+        formats.dumps(schedule_, jacobian_wrt={"h": hidden, "w": p["delta"]}, assume_affine=True)
+    )
     assert jac["parameters"] == ["h", "w[0]", "w[1]"]
     assert jac["affine"] is True
     assert _dense(jac["matrix"], (4, 3))[:, 0].tolist() == [1, 1, 0, 0]
@@ -393,7 +401,11 @@ def test_intermediate_tensors_and_tensors_without_gradients() -> None:
     with pytest.raises(FormatError, match=r"jacobian_wrt\['w'\] doesn't require grad"):
         formats.dumps(schedule_, jacobian_wrt={"h": hidden, "w": frozen})
     none = _jacobian(
-        formats.dumps(_program(torch.tensor(9.0), torch.tensor([1.0, 2.0])), jacobian_wrt={})
+        formats.dumps(
+            _program(torch.tensor(9.0), torch.tensor([1.0, 2.0])),
+            jacobian_wrt={},
+            assume_affine=True,
+        )
     )
     assert none["parameters"] == []
     assert none["affine"] is True
@@ -408,11 +420,43 @@ def test_jacobian_wrt_must_hold_tensors(monkeypatch: pytest.MonkeyPatch) -> None
         formats.dumps(_program(p["omega"], p["delta"]), jacobian_wrt=p)
 
 
+def test_the_jacobian_is_per_row_unless_affine_is_assumed() -> None:
+    # E-M3: an affine graph at one θ doesn't make the map affine, so by default cosmiq
+    # writes what it knows, the Jacobian at this θ.
+    p = _params()
+    schedule_ = _program(2 * p["omega"] + 1.0, p["delta"])
+    jac = _jacobian(formats.dumps(schedule_, jacobian_wrt=p))
+    assert jac["affine"] is False
+    assert (jac["matrix"], jac["intercept"], jac["values"]) == (None, None, None)
+    (only,) = jac["per_row"]
+    assumed = _jacobian(formats.dumps(schedule_, jacobian_wrt=p, assume_affine=True))
+    assert only == assumed["matrix"]
+    with pytest.raises(TypeError, match="pass jacobian_wrt too"):
+        formats.dumps(schedule_, assume_affine=True)
+    with pytest.raises(TypeError, match="True or False, not str"):
+        formats.dumps(schedule_, jacobian_wrt=p, assume_affine="yes")  # type: ignore[arg-type]
+
+
+def test_plain_python_control_flow_is_invisible_to_the_graph_check() -> None:
+    # min(w, cap) picks a tensor without a graph node: at w = 5 the slots look like w, so
+    # with the promise (here a false one) J = 1 and s₀ = 0, which is wrong at w = 10.
+    # Without assume_affine, the document makes no claim beyond this θ.
+    w = torch.tensor(5.0, dtype=torch.float64, requires_grad=True)
+    capped = min(w, torch.tensor(8.0, dtype=torch.float64))
+    schedule_ = _program(capped, torch.tensor([1.0, 2.0], dtype=torch.float64))
+    assert _jacobian(formats.dumps(schedule_, jacobian_wrt={"w": w}))["affine"] is False
+    trusted = _jacobian(formats.dumps(schedule_, jacobian_wrt={"w": w}, assume_affine=True))
+    assert trusted["affine"] is True
+    intercept, matrix, _ = _affine_parts(trusted, 4)  # Ω's two slots, then Δ's two
+    assert (intercept + matrix @ [10.0])[:2].tolist() == [10.0, 10.0]  # the real Ω: 8, 8
+
+
 def test_a_document_with_a_jacobian_loads() -> None:
     p = _params()
     for schedule_ in (_program(p["omega"], p["delta"]), _program(p["omega"] ** 2, p["delta"])):
-        text = formats.dumps(schedule_, jacobian_wrt=p)
-        assert isinstance(formats.loads(text), ScheduleData)
+        for assume_affine in (False, True):
+            text = formats.dumps(schedule_, jacobian_wrt=p, assume_affine=assume_affine)
+            assert isinstance(formats.loads(text), ScheduleData)
 
 
 @pytest.mark.parametrize(
@@ -429,7 +473,9 @@ def test_a_document_with_a_jacobian_loads() -> None:
 )
 def test_bad_jacobians_are_rejected(change: Any, message: str) -> None:
     p = _params()
-    doc = json.loads(formats.dumps(_program(p["omega"], p["delta"]), jacobian_wrt=p))
+    doc = json.loads(
+        formats.dumps(_program(p["omega"], p["delta"]), jacobian_wrt=p, assume_affine=True)
+    )
     change(doc["jacobian"])
     with pytest.raises(FormatError, match=re.escape(message)):
         formats.loads(json.dumps(doc))

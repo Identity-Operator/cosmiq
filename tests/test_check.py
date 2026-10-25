@@ -498,6 +498,31 @@ def test_channel_data_is_what_the_fixtures_build() -> None:
     assert built.values.shape == (1, 4)
 
 
+def test_check_takes_a_schedule_or_its_data() -> None:
+    # E-M5: a Schedule is checked as its to_data(), as the exporters take it; anything else
+    # is a TypeError that says what was expected.
+    from cosmiq import Schedule
+
+    good = Schedule.from_data(schedule(weights=[1.0, 0.5]))
+    assert check(good, REF) == []
+    assert check_register(good, REF) == []
+    strong = Schedule.from_data(
+        with_channel(schedule(), amplitude(values=[0.0, 15.708, 15.708, 0.0]))
+    )
+    found = check(strong, REF, rounded_from=strong)
+    assert rules(found) == ["R6", "R6"]
+    assert found == check(strong.to_data(), REF, rounded_from=strong.to_data())
+    assert check_register(strong, REF, rounded_from=strong) == []
+    with pytest.raises(TypeError, match="data must be a Schedule or a ScheduleData, not int"):
+        check(3, REF)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="positions_and_labels must be a Schedule or a"):
+        check_register("schedule", REF)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="rounded_from must be a Schedule or a ScheduleData"):
+        check(good, REF, rounded_from=[])  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="spec must be a DeviceSpec, not str"):
+        check(good, "cosmiq-ref-1")  # type: ignore[arg-type]
+
+
 def test_the_check_module_imports_no_torch() -> None:
     # D25: a GPU box re-runs this module at lease time on the wire model, with numpy only.
     import ast
