@@ -193,7 +193,7 @@ def test_to_data_gives_detached_numpy_copies() -> None:
     np.testing.assert_array_equal(amplitude.values, [[0.0, 5.0, 5.0, 0.0]])
     assert amplitude.free == (False, True, True, False)
     amplitude.values[0, 1] = 99.0
-    assert float(schedule.channels["amplitude"].values[0, 1]) == 5.0
+    assert float(schedule.channels["amplitude"].values[0, 1].detach()) == 5.0
     assert data.local_weights is not None
     np.testing.assert_array_equal(data.local_weights, [1.0, 0.0])
     assert (data.device, data.batch_size, data.duration) == ("dev", 1, 3.0)

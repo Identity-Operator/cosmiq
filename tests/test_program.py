@@ -791,13 +791,13 @@ def test_bounded_starts_at_init_and_stays_inside(
 ) -> None:
     value = cq.bounded(init, low=low, high=high)
     assert value.raw.dtype == F64
-    assert float(value()) == pytest.approx(init, rel=1e-12, abs=1e-15)
+    assert float(value().detach()) == pytest.approx(init, rel=1e-12, abs=1e-15)
     with torch.no_grad():
         value.raw.fill_(1e3)
-    big = float(value())
+    big = float(value().detach())
     with torch.no_grad():
         value.raw.fill_(-1e3)
-    small = float(value())
+    small = float(value().detach())
     assert low is None or small >= low
     assert high is None or big <= high
 
@@ -845,7 +845,7 @@ def test_a_device_limit_is_read_when_resolved() -> None:
         value()
     value.resolve(make_spec())
     assert value.high == OMEGA_GRID_MAX
-    assert float(value()) == pytest.approx(1.5 * MHz, rel=1e-12)
+    assert float(value().detach()) == pytest.approx(1.5 * MHz, rel=1e-12)
     assert repr(value) == f"Bounded(low=0.0, high={OMEGA_GRID_MAX}, field='{AMPLITUDE_MAX}')"
 
 
@@ -886,7 +886,7 @@ def test_rounding_a_bounded_value_never_crosses_a_device_limit() -> None:
         with torch.no_grad():
             program.omega.raw.fill_(raw)
         amplitude = program().channels["amplitude"].values
-        assert float(amplitude.max()) <= OMEGA_MAX
+        assert float(amplitude.max().detach()) <= OMEGA_MAX
 
 
 def test_to_target_resolves_bounded_values_and_undoes_it_on_failure() -> None:
@@ -908,14 +908,14 @@ def test_to_target_resolves_bounded_values_and_undoes_it_on_failure() -> None:
         failing.limit()
     passing = Limited(omega=1.0).to_target(REF)
     assert passing.limit.high == OMEGA_GRID_MAX
-    assert float(passing().channels["amplitude"].values[0, 1]) == 1.0
+    assert float(passing().channels["amplitude"].values[0, 1].detach()) == 1.0
 
 
 def test_a_section_gives_both_limits() -> None:
     value = cq.bounded(0.0, low="device", high="device", field="analog.rydberg_global.detuning")
     value.resolve(make_spec())
     assert (value.low, value.high) == (-DELTA_GRID, DELTA_GRID)
-    assert float(value()) == pytest.approx(0.0, abs=1e-12)
+    assert float(value().detach()) == pytest.approx(0.0, abs=1e-12)
     one_side = cq.bounded(0.0, low=-1.0, high="device", field="analog.rydberg_global.phase")
     one_side.resolve(make_spec())
     assert (one_side.low, one_side.high) == (-1.0, 50.0)
@@ -980,14 +980,14 @@ def test_retargeting_keeps_the_trained_value() -> None:
     value.resolve(make_spec())
     with torch.no_grad():
         value.raw.add_(0.5)
-    trained = float(value())
+    trained = float(value().detach())
     value.resolve(make_spec(amplitude_max=40.0))
     assert value.high == 40.0
-    assert float(value()) == pytest.approx(trained, rel=1e-12)
+    assert float(value().detach()) == pytest.approx(trained, rel=1e-12)
     with pytest.raises(CapabilityError, match="is outside the limits"):
         value.resolve(make_spec(amplitude_max=11.0))
     assert value.high == 40.0
-    assert float(value()) == pytest.approx(trained, rel=1e-12)
+    assert float(value().detach()) == pytest.approx(trained, rel=1e-12)
 
 
 def test_a_checkpoint_keeps_the_limits_and_the_trained_value() -> None:
@@ -998,9 +998,9 @@ def test_a_checkpoint_keeps_the_limits_and_the_trained_value() -> None:
     fresh = cq.bounded(10.0, low=0.0, high="device", field=AMPLITUDE_MAX)
     fresh.load_state_dict(trained.state_dict())
     assert fresh.high == OMEGA_GRID_MAX
-    assert float(fresh()) == float(trained())
+    assert float(fresh().detach()) == float(trained().detach())
     fresh.resolve(make_spec())
-    assert float(fresh()) == pytest.approx(float(trained()), rel=1e-12)
+    assert float(fresh().detach()) == pytest.approx(float(trained().detach()), rel=1e-12)
 
 
 def test_state_and_restore() -> None:
