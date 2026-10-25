@@ -600,7 +600,7 @@ def _shown(value: float, unit: str) -> str:
     """`_quantity`, followed by the exact value when three decimals hide it."""
     text = _quantity(value, unit)
     if abs(float(_number(value)) - value) > 1e-12 * max(1.0, abs(value)):  # not just noise
-        text += f" (exactly {value!r})"
+        text += f" (exactly {float(value)!r})"
     return text
 
 
@@ -608,7 +608,7 @@ def _versus(value: float, limit: float, unit: str) -> tuple[str, str]:
     """A value and the limit it broke, exact where they would print the same."""
     a, b = _quantity(value, unit), _quantity(limit, unit)
     if a == b:
-        return f"{a} (exactly {value!r})", f"{b} (exactly {limit!r})"
+        return f"{a} (exactly {float(value)!r})", f"{b} (exactly {float(limit)!r})"
     return a, b
 
 
@@ -1186,7 +1186,7 @@ def _local_rules(
     for i in np.flatnonzero(finite & (np.abs(ticks - np.rint(ticks)) > GRID_TOL) & grids):
         yield _Finding(
             "R18",
-            f"the local weight of atom {labels[i]} ({weights[i]!r}) is off the grid of "
+            f"the local weight of atom {labels[i]} ({float(weights[i])!r}) is off the grid of "
             f"{_step(step, '')}",
             "discretise first (cosmiq.devices.discretize)",
             field="analog.rydberg_local.weight_resolution",
