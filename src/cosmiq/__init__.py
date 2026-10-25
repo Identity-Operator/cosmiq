@@ -15,6 +15,9 @@ from cosmiq._wire import ChannelData, ScheduleData
 _LAZY = ("devices", "emulator", "export", "formats", "results", "units", "conventions")
 """Subpackages loaded on first use (`cq.formats.dumps(...)`), so `import cosmiq` stays cheap."""
 
+_LAZY_NAMES = {"Emulator": "cosmiq.emulator"}
+"""Top-level names loaded from their subpackage on first use (`cq.Emulator()`)."""
+
 if TYPE_CHECKING:  # so type checkers see the real modules behind `cq.formats` and the rest
     from cosmiq import conventions as conventions
     from cosmiq import devices as devices
@@ -23,6 +26,7 @@ if TYPE_CHECKING:  # so type checkers see the real modules behind `cq.formats` a
     from cosmiq import formats as formats
     from cosmiq import results as results
     from cosmiq import units as units
+    from cosmiq.emulator import Emulator as Emulator
 
 
 def __getattr__(name: str) -> object:
@@ -30,6 +34,10 @@ def __getattr__(name: str) -> object:
         import importlib
 
         return importlib.import_module(f"cosmiq.{name}")
+    if name in _LAZY_NAMES:
+        import importlib
+
+        return getattr(importlib.import_module(_LAZY_NAMES[name]), name)
     raise AttributeError(f"module 'cosmiq' has no attribute {name!r}")
 
 
@@ -43,6 +51,7 @@ __all__ = [
     "CosmiqDeprecationWarning",
     "CosmiqError",
     "Drive",
+    "Emulator",
     "FormatError",
     "GlobalDrive",
     "LocalDetuning",

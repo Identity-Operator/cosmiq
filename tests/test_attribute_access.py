@@ -84,7 +84,13 @@ def test_devices_units_and_conventions() -> None:
 
 def test_import_cosmiq_leaves_the_lazy_subpackages_unloaded() -> None:
     # cosmiq.devices and cosmiq.units are imported by the program model, so they load anyway.
-    lazy = ["cosmiq.conventions", "cosmiq.export", "cosmiq.formats", "cosmiq.results"]
+    lazy = [
+        "cosmiq.conventions",
+        "cosmiq.emulator",
+        "cosmiq.export",
+        "cosmiq.formats",
+        "cosmiq.results",
+    ]
     code = (
         "import sys\nimport cosmiq\n"
         f"print([m for m in {lazy!r} if m in sys.modules])\n"
@@ -95,3 +101,10 @@ def test_import_cosmiq_leaves_the_lazy_subpackages_unloaded() -> None:
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout == "[]\nTrue\n"
+
+
+def test_the_emulator_is_reachable_from_the_top_level() -> None:
+    assert cq.Emulator is cq.emulator.Emulator
+    assert cq.Emulator().samples_only is False
+    with pytest.raises(AttributeError, match="no attribute 'Emulatr'"):
+        cq.Emulatr  # noqa: B018

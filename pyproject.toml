@@ -99,6 +99,8 @@ markers = ["gpu: needs CUDA; skipped without it, run on the GPU box (docs/dev/st
 [tool.coverage.run]
 source = ["cosmiq"]
 branch = true
+# Runs only with Triton (Linux): proven by CI's triton-interpret job and the GPU session.
+omit = ["*/cosmiq/emulator/_triton_kernel.py"]
 
 [tool.coverage.report]
 show_missing = true

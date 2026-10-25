@@ -87,6 +87,20 @@ jobs:
         env:
           COSMIQ_REQUIRE_UPSTREAM: "1"
 
+  # The fused Triton kernel, run on the CPU by Triton's interpreter. Coverage omits the
+  # kernel module, which can't run without Triton, so this job and the GPU session prove it.
+  triton-interpret:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: ci/setup.sh 3.12
+      - run: uv pip install "triton>=3.1"
+      - run: uv run python -c "import triton; print('triton', triton.__version__)"
+      - run: uv run pytest tests/emulator/test_triton.py -p no:cacheprovider -ra
+        env:
+          TRITON_INTERPRET: "1"
+
   api:
     runs-on: ubuntu-latest
     steps:
