@@ -1,0 +1,57 @@
+"""The precision policy, and the float64 reductions behind complex64 storage."""
+
+import pytest
+import torch
+
+from cosmiq._errors import FormatError
+from cosmiq.emulator import _precision
+from cosmiq.emulator._precision import (
+    certificate_limit,
+    default_tol,
+    dtype_name,
+    finest_tol,
+    real_dtype,
+    row_dots,
+    row_norms,
+    storage_dtype,
+)
+
+C64, C128 = torch.complex64, torch.complex128
+
+
+def test_auto_is_double_on_the_cpu_and_single_on_cuda() -> None:
+    assert storage_dtype("auto", torch.device("cpu")) == C128
+    assert storage_dtype("auto", torch.device("cuda")) == C64
+    for device in ("cpu", "cuda"):
+        assert storage_dtype("double", torch.device(device)) == C128
+        assert storage_dtype("single", torch.device(device)) == C64
+
+
+def test_mps_is_refused() -> None:
+    with pytest.raises(FormatError, match="mps"):
+        storage_dtype("double", torch.device("mps"))
+
+
+def test_the_dtype_tables() -> None:
+    assert (dtype_name(C128), dtype_name(C64)) == ("complex128", "complex64")
+    assert (real_dtype(C128), real_dtype(C64)) == (torch.float64, torch.float32)
+    assert (default_tol(C128), default_tol(C64)) == (1e-6, 1e-4)
+    assert (certificate_limit(C128), certificate_limit(C64)) == (1e-8, 1e-4)
+    assert finest_tol(C128) == pytest.approx(2.2e-15, rel=0.01)
+    assert finest_tol(C64) == pytest.approx(1.19e-6, rel=0.01)
+
+
+def test_norms_and_dots_are_float64_in_both_dtypes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_precision, "CHUNK", 5)  # several chunks
+    g = torch.Generator().manual_seed(1)
+    a = torch.randn(3, 17, dtype=C128, generator=g)
+    b = torch.randn(3, 17, dtype=C128, generator=g)
+    norms, dots = row_norms(a), row_dots(a, b)
+    assert norms.dtype == torch.float64
+    assert torch.allclose(norms, (a.abs() ** 2).sum(-1).sqrt())
+    assert torch.allclose(dots, (a.conj() * b).sum(-1))
+    a64, b64 = a.to(C64), b.to(C64)
+    assert row_norms(a64).dtype == torch.float64
+    assert torch.allclose(row_norms(a64), row_norms(a64.to(C128)), rtol=1e-15)
+    assert row_dots(a64, b64).dtype == C128
+    assert torch.allclose(row_dots(a64, b64), row_dots(a64.to(C128), b64.to(C128)), rtol=1e-14)

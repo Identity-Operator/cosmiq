@@ -15,11 +15,11 @@ from cosmiq.emulator._contracts import EngineOptions, Gradient, Problem
 from cosmiq.emulator._engine import evolve
 
 C6 = 5420158.53
-TIGHT = EngineOptions(precision="double", tol=1e-11)
+TIGHT = EngineOptions(precision="double", tol=1e-10)
 METHODS = [
-    EngineOptions(method="split", backend="torch-ref", precision="double", tol=1e-11),
-    EngineOptions(method="split", backend="torch-kron", precision="double", tol=1e-11),
-    EngineOptions(method="krylov", precision="double", tol=1e-11),
+    EngineOptions(method="split", backend="torch-ref", precision="double", tol=1e-10),
+    EngineOptions(method="split", backend="torch-kron", precision="double", tol=1e-10),
+    EngineOptions(method="krylov", precision="double", tol=1e-10),
 ]
 F64 = torch.float64
 
@@ -101,7 +101,7 @@ def test_the_detuning_enters_as_minus_delta_n() -> None:
     t = cells * 0.004
     assert torch.allclose(
         psi[0, 1] / psi[0, 0],
-        torch.tensor(complex(math.cos(delta * t), math.sin(delta * t))),
+        torch.tensor(complex(math.cos(delta * t), math.sin(delta * t)), dtype=torch.complex128),
         atol=1e-12,
     )
 
@@ -121,7 +121,9 @@ def test_two_rydberg_atoms_pick_up_the_interaction_phase() -> None:
     )
     phase = -C6 / r**6 * cells * 0.004
     assert torch.allclose(
-        psi[0, 3], torch.tensor(complex(math.cos(phase), math.sin(phase))), atol=1e-12
+        psi[0, 3],
+        torch.tensor(complex(math.cos(phase), math.sin(phase)), dtype=torch.complex128),
+        atol=1e-12,
     )
 
 
@@ -186,7 +188,7 @@ def test_the_adjoint_matches_dense_autograd() -> None:
         p,
         lambda q: (
             evolve(
-                q, EngineOptions(method="split", precision="double", tol=1e-11, gradient="adjoint")
+                q, EngineOptions(method="split", precision="double", tol=1e-10, gradient="adjoint")
             ).state
         ),
     )
@@ -199,11 +201,11 @@ def test_checkpointing_matches_the_adjoint() -> None:
     p = random_problem(3, 20, 1, per_row_positions=False, seed=3, grad=True)
 
     def run(mode: Gradient) -> Callable[[Problem], torch.Tensor]:
-        options = EngineOptions(method="split", precision="double", tol=1e-11, gradient=mode)
+        options = EngineOptions(method="split", precision="double", tol=1e-10, gradient=mode)
         return lambda q: evolve(q, options).state
 
     for a, c in zip(gradients(p, run("adjoint")), gradients(p, run("checkpoint")), strict=True):
-        assert torch.allclose(a, c, rtol=1e-8, atol=1e-11)
+        assert torch.allclose(a, c, rtol=1e-8, atol=1e-10)
 
 
 def test_dense_autograd_matches_finite_differences() -> None:

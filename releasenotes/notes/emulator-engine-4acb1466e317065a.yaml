@@ -1,0 +1,36 @@
+---
+features:
+  - |
+    The emulator's engine: a full-space state-vector integrator for the cell model, with an
+    explicit batch axis. ``dense`` is the exact product of per-cell matrix exponentials
+    (complex128, up to 12 atoms, differentiable by plain autograd), the reference the
+    other methods converge to. ``split`` is the Strang split step, with the interaction
+    phase taken in float64 and reduced mod 2π, and the single-atom factors in closed form.
+    It comes in ``torch-ref`` (one multiply-add per atom) and ``torch-kron`` (five atoms
+    per batched 32x32 GEMM) implementations. ``krylov`` is a batched Lanczos step per
+    cell with per-row stopping, forward only.
+  - |
+    ``split`` controls its own error: (4/3)·‖ψ_n − ψ_2n‖₂ at the end of the run, against
+    ``tol`` (1e-6 in complex128, 1e-4 in complex64). On every call, a probe pair on the
+    problem itself sizes the number of substeps to ``tol``, and the report gives that run's
+    estimate and the time it took. Nothing is cached, so a result depends only on the
+    problem and the options, never on what ran before. ``method="auto"`` uses ``split``, and
+    switches to ``krylov`` only for runs without gradients that would need too many
+    substeps.
+  - |
+    Exact gradients through ``split`` by the reversible adjoint: one autograd Function per
+    run keeps only ψ(T), rebuilds the states on the way back, and returns the cotangents
+    of each cell's 2x2 factors, which autograd differentiates in closed form. Every
+    backward pass reports a certificate, ‖ψ₀^rebuilt − ψ₀‖₂. When it's above 1e-8
+    (complex128) or 1e-4 (complex64), the gradient is recomputed by √n checkpointing,
+    which ``gradient="checkpoint"`` also forces.
+  - |
+    A precision policy and a memory model: complex128 on the CPU, complex64 storage with
+    float64 phases, norms and reductions on CUDA, MPS refused. The engine estimates the
+    memory a batch needs and refuses one that can't fit (by default 80% of the free CUDA
+    memory, or half of the RAM).
+  - |
+    An optional fused Triton kernel for the split step on CUDA. It's used only after a
+    one-time self-test against ``torch-kron``, and, for ``backend="auto"``, only at sizes
+    where a benchmark measured it faster. No sizes are listed yet, so ``auto`` doesn't
+    pick it.
