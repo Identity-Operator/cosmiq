@@ -69,8 +69,13 @@ def test_pwl_becomes_ramps_split_at_the_phase_edges() -> None:
         "stop": 0.0,
     }
     # The detuning ramp from -10 to 10 is cut at the phase edge, 0.5 µs, where it's 0.
-    assert first["detuning"] == {"kind": "ramp", "duration": 500, "start": -10.0, "stop": 0.0}
-    assert second["detuning"] == {"kind": "ramp", "duration": 500, "start": 0.0, "stop": 10.0}
+    # Interpolated, so equal up to rounding (it differs by ~1e-16 on some platforms).
+    for ramp, (start, stop) in (
+        (first["detuning"], (-10.0, 0.0)),
+        (second["detuning"], (0.0, 10.0)),
+    ):
+        assert (ramp["kind"], ramp["duration"]) == ("ramp", 500)
+        assert (ramp["start"], ramp["stop"]) == pytest.approx((start, stop), abs=1e-12)
 
 
 def test_a_one_nanosecond_piece_keeps_its_area() -> None:
