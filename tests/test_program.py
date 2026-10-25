@@ -340,7 +340,7 @@ def test_targeted_forward_returns_the_discretised_checked_schedule(calls: Calls)
     program = Sweep().to_target(REF)
     schedule = program()
     assert schedule.device == REF
-    assert float(schedule.channels["amplitude"].values[0, 1]) == 9.425  # rounded to 1e-3
+    assert float(schedule.channels["amplitude"].values[0, 1].detach()) == 9.425  # on the 1e-3 grid
     (data, _), options = calls.named("check_values")[0]
     assert data.channels["amplitude"].values[0, 1] == 9.425
     assert options["rounded_from"].channels["amplitude"].values[0, 1] == 1.5 * MHz
