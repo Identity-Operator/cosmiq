@@ -1,5 +1,5 @@
-"""Discretisation (plan §4.6, M2): rounding half to even onto the device's grids, reported,
-straight-through for gradients, and exact=True."""
+"""Discretisation (plan §4.6, M2): rounding onto the device's grids (ties to even, judged
+on the binary value), reported, straight-through for gradients, and exact=True."""
 
 import math
 from typing import Any
@@ -110,6 +110,11 @@ def test_the_grid_lands_on_the_decimal_value() -> None:
     assert round_to(37.5, 0.05) == 37.5
     assert round_to(0.2479, 0.004) == 0.248
     assert round_to(15.70796, 0.001) == 15.708
+    # Ties are judged on the binary product x·n, not the decimal x (P-m2): 1.0005 · 1000 is
+    # exactly 1000.5, a tie that goes to even, but 2.0005 · 1000 is 2000.5000000000002.
+    assert [round_to(x, 0.001) for x in (1.0005, 2.0005)] == [1.0, 2.001]
+    pair = torch.tensor([1.0005, 2.0005], dtype=torch.float64)
+    assert round_tensor(pair, 0.001).tolist() == [1.0, 2.001]
     # A step without a whole reciprocal uses x / step.
     assert round_to(1.0, 0.3) == pytest.approx(0.9)
     assert round_tensor(torch.tensor([1.0], dtype=torch.float64), 0.3).item() == pytest.approx(0.9)

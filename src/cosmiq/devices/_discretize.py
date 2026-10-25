@@ -2,12 +2,17 @@
 positions onto the position grid. A reported step, never a silent one (plan §4.6).
 
 Value rounding is straight-through, v + (round(v / r) * r - v).detach(), so gradients pass.
-Round half to even. Times and positions are fixed numbers, so they're rounded once (and
-cached: a program's skeleton doesn't change between evaluations).
+Times and positions are fixed numbers, so they're rounded once (and cached: a program's
+skeleton doesn't change between evaluations).
 
 A grid step whose reciprocal is a whole number (0.004 µs, 0.001 rad/µs, 0.05 µm, ...) is
 applied as round(x * n) / n, which lands exactly on the nearest float to the decimal grid
 value: 37.5 stays 37.5, and 0.248 µs is 0.248, not 0.24800000000000003.
+
+Ties go to the even grid point, judged on the binary product x·n (or x / r), not on the
+decimal x: 1.0005 rounds to 1.000 on the 0.001 grid (1.0005 · 1000 is exactly 1000.5 in
+binary, a tie), but 2.0005 rounds to 2.001 (2.0005 · 1000 is 2000.5000000000002). torch,
+numpy and Python round alike, so the result is the same whichever path rounds it.
 
 The report keeps its roundings as arrays and builds the `Rounding` objects only when they
 are read, so a forward pass doesn't pay for a report nobody looks at.
@@ -153,7 +158,7 @@ def _whole_reciprocal(step: float) -> float | None:
 
 
 def round_to(x: float, step: float) -> float:
-    """`x` on the grid of `step`, half to even (see the module docstring)."""
+    """`x` on the grid of `step`, ties to even on the binary product (module docstring)."""
     scale = _whole_reciprocal(step)
     if scale is not None:
         return round(x * scale) / scale
@@ -161,7 +166,7 @@ def round_to(x: float, step: float) -> float:
 
 
 def _round_array(values: Floats, step: float) -> Floats:
-    """`round_to` for every entry (np.rint is half to even too)."""
+    """`round_to` for every entry (np.rint breaks ties to even too)."""
     scale = _whole_reciprocal(step)
     if scale is not None:
         out: Floats = np.rint(values * scale) / scale

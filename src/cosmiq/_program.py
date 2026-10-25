@@ -87,14 +87,18 @@ class AnalogProgram(torch.nn.Module):
     def to_target(self, device: str | DeviceSpec, *, strict: bool = False) -> Self:
         """Bind a device and check what's fixed now: the register (R1-R3, R5) and, when
         drive() takes no inputs, a trial forward. Resolves `bounded(..., "device")` limits.
-        Raises ConstraintError or CapabilityError. Returns self.
+        Raises ConstraintError or CapabilityError, and FormatError for a device id that
+        isn't bundled (naming the ones that are). Returns self.
 
         The register is checked as the device will see it: rounded onto its position grid
         first, so an off-grid position is fine when its rounded place is (R3 is checked after
         rounding; atoms that rounding brings together raise R3). On any error the program is
         left as it was (its target, and its Bounded values)."""
         if isinstance(device, str):
-            spec = devices.get(device)
+            try:
+                spec = devices.get(device)
+            except KeyError as error:  # devices.get's documented error; here it's bad input
+                raise FormatError(f"{error.args[0]}; or pass a DeviceSpec") from None
         elif isinstance(device, DeviceSpec):
             spec = device
         else:

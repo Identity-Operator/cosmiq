@@ -117,6 +117,22 @@ def test_every_bundled_device_round_trips() -> None:
         formats.dumps(get("cosmiq-ref-1"), jacobian_wrt={})
 
 
+def test_device_documents_are_strict() -> None:
+    # E-m1: no number from a string, no integer from a bool or a float; a JSON integer still
+    # counts as a float (the canonical encoding writes 5.0 as 5).
+    doc = json.loads(formats.dumps(get("cosmiq-ref-1")))
+    assert doc["geometry"]["min_spacing"] == 5
+    for path, value in [("half_width", "75"), ("max_atoms", True), ("max_atoms", 2.0)]:
+        bad = json.loads(json.dumps(doc))
+        bad["geometry"][path] = value
+        with pytest.raises(FormatError, match=f"geometry.{path}"):
+            formats.loads(json.dumps(bad))
+    doc["geometry"]["half_width"] = 37
+    spec = formats.loads(json.dumps(doc))
+    assert isinstance(spec, DeviceSpec)
+    assert spec.geometry.half_width == 37.0
+
+
 def _doc(data: ScheduleData | None = None) -> dict[str, Any]:
     result: dict[str, Any] = json.loads(formats.dumps(data or _slots()))
     return result
@@ -235,6 +251,16 @@ def test_rows_times_slots_is_capped(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("cosmiq.formats._document.MAX_ROW_VALUES", 3)
     with pytest.raises(FormatError, match="above the limit of 3"):
         formats.loads(text)
+
+
+def test_a_row_is_capped_at_the_slot_limit() -> None:
+    # E-m2: a huge row is refused while it's validated, not after a full copy of it.
+    doc = _doc()
+    doc["rows"][0] = [0.0] * (_models.MAX_SLOTS + 1)
+    with pytest.raises(FormatError, match=f"at most {_models.MAX_SLOTS} items"):
+        formats.loads(json.dumps(doc))
+    rows = formats.schema("schedule")["properties"]["rows"]
+    assert rows["items"]["maxItems"] == _models.MAX_SLOTS
 
 
 def test_dumps_refuses_what_it_cant_write() -> None:
@@ -469,6 +495,22 @@ def test_a_document_with_a_jacobian_loads() -> None:
         (lambda j: j.update(affine=False, matrix=None, per_row=[]), "one matrix per row"),
         (lambda j: j["matrix"]["values"].pop(), "as many rows, columns and values"),
         (lambda j: j["matrix"]["columns"].__setitem__(0, 7), "outside [n_slots x n_parameters]"),
+        # E-m6: no entry twice, so a reader never has to guess (sum? last one wins?).
+        (lambda j: j["parameters"].__setitem__(1, "omega"), "parameter is named twice"),
+        (
+            lambda j: [j["matrix"][key].append(j["matrix"][key][0]) for key in j["matrix"]],
+            "one (slot, parameter) entry twice",
+        ),
+        (
+            lambda j: j.update(
+                affine=False,
+                matrix=None,
+                intercept=None,
+                values=None,
+                per_row=[{"rows": [0, 0], "columns": [1, 1], "values": [1.0, 2.0]}],
+            ),
+            "one (slot, parameter) entry twice",
+        ),
     ],
 )
 def test_bad_jacobians_are_rejected(change: Any, message: str) -> None:

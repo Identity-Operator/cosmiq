@@ -326,7 +326,9 @@ def test_to_target_takes_a_spec_and_nothing_else() -> None:
     assert Sweep().to_target(spec).target is spec
     with pytest.raises(FormatError, match="needs a device id or a DeviceSpec, got int"):
         Sweep().to_target(3)  # type: ignore[arg-type]
-    with pytest.raises(KeyError, match="cosmiq-ref-1"):
+    with pytest.raises(
+        FormatError, match="no bundled device 'no-such-device'; available: cosmiq-ref-1, "
+    ):
         Sweep().to_target("no-such-device")
 
 

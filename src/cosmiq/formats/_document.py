@@ -161,7 +161,11 @@ def from_document(doc: ScheduleDocument) -> ScheduleData:
 
 
 def _check_jacobian(jacobian: Jacobian, batch: int, width: int) -> None:
+    """The shapes, and no entry given twice: a parameter name, or a (slot, parameter) pair in
+    one sparse matrix, would be ambiguous."""
     count = len(jacobian.parameters)
+    if len(set(jacobian.parameters)) != count:
+        raise FormatError("a Jacobian parameter is named twice")
     if jacobian.affine:
         if jacobian.matrix is None or jacobian.intercept is None or jacobian.values is None:
             raise FormatError("an affine Jacobian needs matrix, intercept and values")
@@ -182,3 +186,6 @@ def _check_jacobian(jacobian: Jacobian, batch: int, width: int) -> None:
             raise FormatError("a sparse matrix needs as many rows, columns and values")
         if any(r >= width for r in matrix.rows) or any(c >= count for c in matrix.columns):
             raise FormatError("a sparse matrix entry is outside [n_slots x n_parameters]")
+        cells = np.asarray(matrix.rows, dtype=np.int64) * count + np.asarray(matrix.columns)
+        if np.unique(cells).size != cells.size:
+            raise FormatError("a sparse matrix gives one (slot, parameter) entry twice")

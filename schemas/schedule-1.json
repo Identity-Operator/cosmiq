@@ -353,6 +353,7 @@
         "items": {
           "type": "number"
         },
+        "maxItems": 40000,
         "type": "array"
       },
       "maxItems": 4096,

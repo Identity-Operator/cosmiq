@@ -2,7 +2,7 @@
 
     from cosmiq.units import us, ns, um, MHz
     duration = 250 * ns         # 0.25 (µs)
-    omega = 2.5 * MHz           # 15.707963... (rad/µs), since 1 MHz = 2π rad/µs
+    omega = 1.5 * MHz           # 9.424777... (rad/µs), since 1 MHz = 2π rad/µs
 
 Plain numbers mean µs, µm, rad/µs and rad. MHz is an input and display unit only; nothing
 is stored in MHz.

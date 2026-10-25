@@ -21,6 +21,7 @@ def test_positions_are_absolute_and_labelled_in_order() -> None:
 def test_custom_labels() -> None:
     register = Register([(0.0, 0.0), (5.0, 0.0)], labels=["a", "b"])
     assert register.labels == ("a", "b")
+    assert Register([(0.0, 0.0), (5.0, 0.0)], labels=["é", "\U0001f600"]).labels == ("é", "😀")
 
 
 def test_positions_are_a_read_only_copy() -> None:
@@ -86,6 +87,7 @@ def test_a_plain_tensor_of_positions_is_accepted() -> None:
         (["a", ""], "non-empty strings"),
         (["a", 3], "non-empty strings"),
         (["a", "a"], "'a' is used twice"),
+        (["a", "\ud800"], "isn't valid text"),  # E-m3: dumps and digest need UTF-8
     ],
 )
 def test_bad_labels(labels: Any, message: str) -> None:

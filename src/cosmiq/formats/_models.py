@@ -112,7 +112,9 @@ class ScheduleDocument(BaseModel):
     model_config = ConfigDict(extra="ignore", frozen=True, allow_inf_nan=False, strict=True)
     format: Literal["cosmiq.schedule/1"]
     skeleton: Skeleton
-    rows: list[list[float]] = Field(min_length=1, max_length=MAX_ROWS)
+    rows: list[Annotated[list[float], Field(max_length=MAX_SLOTS)]] = Field(
+        min_length=1, max_length=MAX_ROWS
+    )
     jacobian: Jacobian | None = None
     digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     metadata: dict[str, Any] = Field(default_factory=dict)

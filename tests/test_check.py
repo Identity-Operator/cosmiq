@@ -1,6 +1,7 @@
 """The device check (plan §6, E2): one pass/fail pair per rule, rounding-caused violations,
 strict mode, batches, malformed data, and snapshots of the messages."""
 
+import functools
 import math
 import os
 import sys
@@ -13,7 +14,7 @@ import pytest
 
 from cosmiq import CapabilityError, FormatError, Violation
 from cosmiq._wire import ChannelData, ScheduleData
-from cosmiq.devices import DeviceSpec, check, check_register, get
+from cosmiq.devices import DeviceSpec, available, check, check_register, get, strictest
 from cosmiq.devices._check import check_values
 from reference._schedules import (
     amplitude,
@@ -671,3 +672,109 @@ def test_the_fast_pass_agrees_with_the_detailed_one(static: bool, grids: bool) -
     agree = [(_passes(d, s, static, grids), _slow(d, s, static, grids) == []) for d, s in samples]
     assert all(fast == slow for fast, slow in agree)
     assert {fast for fast, _ in agree} == {True, False}
+
+
+_OFFSETS = (1e-12, 1e-9, 1e-7, 1e-5)
+
+
+def _near(rng: np.random.Generator, low: float, high: float, step: float, snap: bool) -> float:
+    """Mostly inside [low, high] or at a limit (on the grid when `snap`); sometimes 1e-12 to
+    1e-5 (relative) to either side of a limit."""
+    r = rng.random()
+    if r < 0.05:
+        limit = high if rng.random() < 0.5 else low
+        offset = float(rng.choice(_OFFSETS)) * max(1.0, abs(limit))
+        return limit + offset * float(rng.choice((-1.0, 1.0)))
+    value = high if r < 0.2 else low if r < 0.35 else float(rng.uniform(low, high))
+    return round(value / step) * step if snap else value
+
+
+@functools.cache
+def _limit_cases() -> tuple[tuple[ScheduleData, DeviceSpec], ...]:
+    """E-m9: schedules at the edges of every limit, on every bundled device, the strict
+    envelope and one with another clock and grids; batches of 1 to 3, and durations up to
+    a little past the maximum. Most break one rule or none, so a rule the fast pass missed
+    would show."""
+    six = spec_with(
+        {
+            "timing.clock_period": 0.006,
+            "timing.min_segment": 0.054,
+            "analog.rydberg_global.amplitude.resolution": 0.002,
+            "analog.rydberg_global.amplitude.max": 20.0,
+            "geometry.position_resolution": 0.03,
+        },
+        device_id="six-ns",
+    )
+    specs = [get(name) for name in available()] + [strictest(), six]
+    rng = np.random.default_rng(7)
+    out = []
+    for _ in range(400):
+        spec = specs[int(rng.integers(len(specs)))]
+        drive, timing, clock = spec.analog.rydberg_global, spec.timing, spec.timing.clock_period
+        batch, snap = int(rng.integers(1, 4)), bool(rng.random() < 0.7)
+        longest = round(timing.max_duration / clock)
+        past = rng.random() < 0.15
+        ticks = longest + int(rng.integers(0, 3)) if past else int(rng.integers(120, longest))
+        end = ticks * clock
+        if rng.random() < 0.05:
+            end += float(rng.choice([1e-12, 1e-10, 1e-8, clock / 2]))  # off the clock (R12)
+        k, period = int(rng.integers(2, 6)), round(timing.min_segment / clock)
+        starts = rng.choice(np.arange(1, ticks // period), size=k - 2, replace=False)
+        inner = np.sort(starts) * period * clock
+        if k > 2 and rng.random() < 0.1:
+            inner[0] = (period - 1) * clock  # one clock period short of the minimum (R13)
+        a, d, p = drive.amplitude, drive.detuning, drive.phase
+        amp = [
+            [0.0, *(_near(rng, 0.0, a.max, a.resolution, snap) for _ in range(k - 2)), 0.0]
+            for _ in range(batch)
+        ]
+        if rng.random() < 0.05:
+            amp[0][0] = float(rng.choice([1e-12, 1e-9, a.resolution]))  # not 0 at the start (R8)
+        det = [
+            [_near(rng, d.min, d.max, d.resolution, snap) for _ in range(2)] for _ in range(batch)
+        ]
+        ph = [
+            [_near(rng, p.min, p.max, p.resolution, snap) for _ in range(2)] for _ in range(batch)
+        ]
+        mid = int(rng.integers(period, ticks - period)) * clock
+        stop = end + float(rng.choice([1e-12, clock])) if rng.random() < 0.05 else end  # R15
+        data = schedule(
+            channels=[
+                amplitude([0.0, *inner.tolist(), end], amp),
+                detuning([0.0, stop], det),
+                phase([0.0, mid, end], ph),
+            ]
+        )
+        weights = None
+        site = spec.analog.rydberg_local
+        if site is not None and rng.random() < 0.4:
+            dips = [
+                [0.0, _near(rng, site.min, site.max, site.resolution, snap), 0.0]
+                for _ in range(batch)
+            ]
+            data = with_channel(data, local([0.0, mid, end], dips))
+            weights = np.array([_near(rng, 0.0, 1.0, site.weight_resolution, snap) for _ in "ab"])
+        g = spec.geometry
+        spacing = g.min_spacing + float(rng.choice([0.0, 0.0, 0.5, 1e-9, -1e-9, -1e-6]))
+        x0 = _near(rng, -g.half_width, g.half_width - spacing, g.position_resolution, snap)
+        positions = np.array([[x0, 0.0], [x0 + spacing, 0.0]])
+        data = replace(data, positions=positions, local_weights=weights)
+        out.append((batched(data, batch) if batch > 1 else data, spec))
+    return tuple(out)
+
+
+@pytest.mark.parametrize(
+    ("static", "grids"), [(True, True), (False, True), (True, False), (False, False)]
+)
+def test_the_fast_pass_agrees_with_the_detailed_one_at_the_limits(
+    static: bool, grids: bool
+) -> None:
+    from cosmiq.devices._check import _passes
+
+    cases = _limit_cases()
+    agree = [(_passes(d, s, static, grids), _slow(d, s, static, grids)) for d, s in cases]
+    assert all(fast == (slow == []) for fast, slow in agree)
+    passing = sum(fast for fast, _ in agree)
+    one_rule = sum(len({v.rule for v in slow}) == 1 for _, slow in agree)
+    assert passing > 40  # both answers are common, and so are near misses
+    assert one_rule > 80

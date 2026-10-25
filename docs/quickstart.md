@@ -170,7 +170,9 @@ print(safe.omega.high)  # 15.707: the largest 1e-3 step inside 2π·2.5 MHz
 ```
 
 Without `bounded`, a value very close to a limit can still cross it when it's rounded to the
-device's resolution. That's reported as a violation caused by rounding, never clamped.
+device's resolution. That's reported as a violation caused by rounding, never clamped. The limit
+itself can be such a value: `2.5 * MHz`, exactly cosmiq-ref-1's Ω maximum, rounds to 15.708 and
+fails R6, so the largest Ω to play there is 15.707.
 
 ## Without a device
 

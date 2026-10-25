@@ -57,7 +57,8 @@ def default_labels(n: int) -> tuple[str, ...]:
 
 
 def check_labels(labels: Sequence[str] | None, n: int) -> tuple[str, ...]:
-    """N non-empty, distinct strings."""
+    """N non-empty, distinct strings that UTF-8 can encode (documents and digests are UTF-8;
+    a lone surrogate such as "\\ud800" isn't text)."""
     if labels is None:
         return default_labels(n)
     if isinstance(labels, str):
@@ -68,6 +69,12 @@ def check_labels(labels: Sequence[str] | None, n: int) -> tuple[str, ...]:
     for name in names:
         if not isinstance(name, str) or not name:
             raise FormatError(f"labels must be non-empty strings, got {name!r}")
+        try:
+            name.encode("utf-8")
+        except UnicodeEncodeError:
+            raise FormatError(
+                f"the label {name!r} isn't valid text (UTF-8 can't encode it: a lone surrogate?)"
+            ) from None
     seen: set[str] = set()
     for name in names:
         if name in seen:

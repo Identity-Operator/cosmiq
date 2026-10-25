@@ -93,6 +93,12 @@ cosmiq computes in one system. Plain numbers always mean these units:
 15.707963… rad/µs. Nothing is stored in MHz. Messages show both, with
 `cosmiq.units.format_frequency`: "15.708 rad/µs (2π·2.500 MHz)".
 
+**A limit isn't always a playable value.** On `cosmiq-ref-1` the Ω maximum is exactly
+2π·2.5 MHz = 15.707963… rad/µs, which isn't on the device's 0.001 rad/µs grid. So `2.5 * MHz`
+rounds up to 15.708, above the limit, and always fails R6, marked "caused by discretisation".
+The largest Ω you can play there is 15.707. `cq.bounded(..., high="device")` moves the limit
+onto the grid for you (its `high` becomes 15.707), so a bounded value never rounds past it.
+
 Schedule values are float64 tensors, shaped [B, K] per channel, with a batch axis B ≥ 1
 always present.
 
