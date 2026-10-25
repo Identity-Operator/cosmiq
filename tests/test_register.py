@@ -73,6 +73,11 @@ def test_positions_with_gradients_are_refused() -> None:
         Register(torch.zeros(1, 2, requires_grad=True))  # type: ignore[arg-type]
 
 
+def test_a_plain_tensor_of_positions_is_accepted() -> None:
+    register = Register(torch.tensor([[0.0, 0.0], [6.0, 0.0]]))  # type: ignore[arg-type]
+    assert register.positions.tolist() == [[0.0, 0.0], [6.0, 0.0]]
+
+
 @pytest.mark.parametrize(
     ("labels", "message"),
     [

@@ -198,7 +198,7 @@ def test_forward_untargeted_runs_the_structural_checks_only(calls: Calls) -> Non
     schedule = Sweep(omega=100.0)()
     assert isinstance(schedule, cq.Schedule)
     assert schedule.device is None
-    assert float(schedule.channels["amplitude"].values[0, 1]) == 100.0
+    assert float(schedule.channels["amplitude"].values[0, 1].detach()) == 100.0
     assert calls.made == []
 
 

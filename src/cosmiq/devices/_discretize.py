@@ -199,7 +199,7 @@ def round_tensor(values: torch.Tensor, step: float) -> torch.Tensor:
         rounded = torch.round(plain * scale) / scale
     else:
         rounded = torch.round(plain / step) * step
-    result: torch.Tensor = _StraightThrough.apply(values, rounded)  # type: ignore[no-untyped-call]
+    result: torch.Tensor = _StraightThrough.apply(values, rounded)  # type: ignore[no-untyped-call,unused-ignore]  # typed in torch >= 2.5 stubs
     return result
 
 

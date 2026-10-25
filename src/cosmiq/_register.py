@@ -11,6 +11,7 @@ from typing import Any
 
 import numpy as np
 import numpy.typing as npt
+import torch
 
 from cosmiq._errors import FormatError
 
@@ -31,6 +32,14 @@ class Register:
         """Structural checks only: 2D (RD), finite (RF), N >= 1, unique labels, no two atoms
         at the same point. Device limits (count, field of view, spacing) are checked when a
         program is targeted, not here. Raises FormatError."""
+        if isinstance(positions, torch.Tensor):
+            # Explicitly, not through np.array: older torch's __array__ warns under NumPy 2.
+            if positions.requires_grad:
+                raise FormatError(
+                    "[RD] positions are fixed numbers in µm; got a tensor that requires grad "
+                    "(trainable positions aren't supported)"
+                )
+            positions = positions.detach().cpu().numpy()
         try:
             array = np.array(positions, dtype=np.float64)
         except (TypeError, ValueError, RuntimeError) as error:

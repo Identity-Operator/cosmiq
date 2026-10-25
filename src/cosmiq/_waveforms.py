@@ -81,7 +81,7 @@ class Waveform:
         finite = torch.isfinite(out.detach())
         if not bool(finite.all()):
             b, k = (int(i) for i in (~finite).nonzero()[0])
-            raise FormatError(f"[RF] value {k} (batch row {b}) is {float(out[b, k])}")
+            raise FormatError(f"[RF] value {k} (batch row {b}) is {float(out[b, k].detach())}")
         return out
 
 

@@ -385,7 +385,9 @@ def _check_finite(values: torch.Tensor, name: str) -> None:
     finite_mask = torch.isfinite(values.detach())
     if not bool(finite_mask.all()):
         b, k = (int(i) for i in (~finite_mask).nonzero()[0])
-        raise FormatError(f"[RF] {name} value {k} (batch row {b}) is {float(values[b, k])}")
+        raise FormatError(
+            f"[RF] {name} value {k} (batch row {b}) is {float(values[b, k].detach())}"
+        )
 
 
 def _channel_from_data(name: ChannelName, data: ChannelData, batch: int) -> Channel:
