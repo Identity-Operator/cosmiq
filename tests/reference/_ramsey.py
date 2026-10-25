@@ -8,8 +8,14 @@ With Δ = 0 and δ only during the free evolution, each pulse is an exact π/2 r
 
     P_r(atom i) = (1 + cos(c_i·δ·T_eff - φ)) / 2
 
-where T_eff is the free time with each 4 ns δ ramp counted at half. A wrong δ sign or a
-wrong φ sign changes the answer. Every time is on the 4 ns clock, so Pulser can take it.
+where T_eff is the free time with each 4 ns δ ramp counted at half. Every time is on the
+4 ns clock, so Pulser can take it.
+
+What it checks: φ's sign against δ's. A wrong φ sign alone, or a wrong δ sign alone, changes
+the answer (to cos(c_i·δ·T_eff + φ): one number, since cos is even, so it can't tell which
+of the two is wrong). Both wrong together give the right answer back, and with V ≈ 0 so
+does negating φ, Δ and δ together. The pair resonance (_resonance.py) pins δ's sign, and so,
+with this test, φ's.
 """
 
 import math

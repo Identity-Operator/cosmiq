@@ -58,11 +58,23 @@ full δ; a site with cᵢ = 0 isn't shifted.
   global range and slew rate. `local_detuning="direct"` keeps the sign as is, for simulators
   that accept either.
 
-**How the signs are tested:** a Ramsey sequence on one atom with c = 1 and one with c = 0: a
-global π/2 pulse at φ = 0, free evolution under δ for a time T, then a π/2 pulse at phase φ.
-The Rydberg probability depends on cos(c·δ·T ∓ φ), so a wrong sign of δ or of φ shows up. The
-tests run it through a numpy reference, Braket's local simulator (after the rewrite) and
-Pulser's definition.
+**How the signs are tested.** Two tests, since neither is enough alone:
+
+- **The pair resonance** pins the signs of Δ and δ. Two atoms 8 µm apart interact with
+  V = C₆/r⁶ ≈ 20.7 rad/µs. Under −(Δ + cᵢ·δ)·nᵢ, with c = 1 on both, |rr⟩ has the energy
+  V − 2(Δ + δ), so it's resonant with |gg⟩ at Δ + δ = +V/2. A weak drive (Ω = 4 rad/µs) takes
+  the pair to |rr⟩ there (P_rr ≈ 0.995), and not at −V/2 (P_rr < 0.001). C₆ > 0 is physics,
+  not a convention, so a flipped Δ or δ shows up.
+- **A Ramsey sequence** checks φ's sign against δ's: one atom with c = 1 and one with c = 0,
+  far apart; a global π/2 pulse at φ = 0, free evolution under δ for a time T, then a π/2
+  pulse at phase φ. The Rydberg probability depends on cos(c·δ·T − φ). A flipped φ or a
+  flipped δ shows up, but cos is even, so the test can't tell which one it was. Flipping φ, Δ
+  and δ together changes no population when V ≈ 0, so on its own this test can't catch that.
+  With δ's sign fixed by the pair resonance, it fixes φ's.
+
+Both run through a numpy reference and through the Braket export, evaluated under Braket's
+convention, in both local-detuning modes. CI's upstream job also runs them on Braket's local
+simulator. The Pulser export is checked against Pulser's definition of the local term.
 
 ## Units
 
