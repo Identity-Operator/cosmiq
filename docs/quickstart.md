@@ -184,3 +184,39 @@ a shorter channel:
 short = cq.constant(2.0 * us, 0.0)
 padded = cq.pad_to(short, 3.0 * us)  # holds the last value until 3 µs
 ```
+
+## Emulating a program
+
+`cosmiq.emulator` runs a targeted program on a simulated device and measures it. Expectation
+values are float64 tensors, differentiable back to the program's parameters:
+
+```python
+from cosmiq.emulator import correlation, density
+
+triple = cq.program(
+    cq.Register.chain(3, spacing=8.0 * um),
+    lambda p: cq.GlobalDrive(
+        amplitude=cq.pwl([0.0, 0.1 * us, 0.9 * us, 1.0 * us], [0.0, p["omega"], p["omega"], 0.0]),
+        detuning=cq.pwl([0.0, 1.0 * us], [-2.0 * MHz, 2.0 * MHz]),
+    ),
+    {"omega": 1.5 * MHz},
+).to_target("cosmiq-ref-1")
+
+emulator = cq.Emulator()  # the CPU, complex128
+result = emulator.run(triple(), observables=[density(), correlation()])
+rho = result.expectations["density"]  # [1, 3]: ⟨nᵢ⟩ per atom
+rho.sum().backward()  # the reversible adjoint, back to omega
+print(triple.params["omega"].grad)
+
+noisy = emulator.run(triple(), observables=[density()], noise="device", trajectories=20, seed=1)
+print(noisy.report.standard_error["density"])  # over the 20 noise trajectories
+shots = emulator.run(triple(), shots=100, seed=7).shots  # one cq.results.Shots per batch row
+print(shots[0].labels.shape)  # (100, 3)
+```
+
+- **`noise="device"`** draws the target's calibrated noise: empty sites, preparation and readout
+  errors, laser and thermal fluctuations. `noise=None`, the default, is ideal.
+- **`result.report`** says how the run was done: the method, the error estimate, the noise used
+  and left out, the seed, and after `backward()` the adjoint's certificate.
+- [The emulator](emulator.md) has the rest: shots and samples-only mode, `nn.Sequential`,
+  server-side gradients (`vjp`), the noise model, devices and memory.

@@ -132,6 +132,9 @@ always present.
   so the entries read like their bitstrings, atom 0 first: for two atoms the order is gg,
   gr, rg, rr. Pulser's state vectors use the basis order [r, g], so its index for the same
   state is 2^N − 1 − b.
+- **The emulator uses this order** for its states (`EmulationResult.state`), its
+  `probabilities()`, the bits a `diagonal(fn)` weight function gets, and its bitstrings
+  (`projector("0110")`, atom 0 first). [The emulator](emulator.md) has the details.
 
 ## Time
 
@@ -143,6 +146,13 @@ always present.
   39 × 0.1 = 3.9000000000000004) are treated as equal and stored as one value.
 - **Sampling** (`Schedule.sample(dt)`) uses the midpoint rule: cell j covers [j·dt, (j+1)·dt)
   and is represented by its midpoint. PWL channels are interpolated there, which is their
-  exact average over the cell when breakpoints lie on the grid. PWC channels take the value
-  of the segment that holds the midpoint. The duration must be a whole number of dt. Without a
-  dt, a targeted schedule is sampled on its device's clock period (4 ns on `cosmiq-ref-1`).
+  exact average over the cell, since every breakpoint lies on the grid: the duration and
+  every breakpoint must be whole numbers of dt, and `sample` names a breakpoint that isn't.
+  PWC channels take the value of the segment that holds the midpoint. Without a dt, a
+  targeted schedule is sampled on its device's clock period (4 ns on `cosmiq-ref-1`).
+- **The cell staircase is part of the model.** The emulator holds every channel at its cell's
+  midpoint value for the whole cell, as the device plays it in our model: on `cosmiq-ref-1`, a
+  4 ns staircase. Its substeps control only the integration error inside a cell, so they don't
+  make a ramp continuous again. Against a continuous ramp the staircase is a second-order
+  difference, about 1e-5 in densities on a typical 4 ns sweep. An untargeted schedule can use
+  finer cells (`dt=`), down to whatever divides its breakpoints.

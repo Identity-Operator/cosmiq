@@ -5,4 +5,27 @@ The front end (`Emulator`, `NoiseModel`, the observables) and the engine (`_engi
 meet at `_contracts.Problem`; docs/dev/stage-2.md has the split.
 """
 
-__all__: list[str] = []
+from cosmiq.emulator._api import EmulationResult, Emulator
+from cosmiq.emulator._noise import NoiseModel
+from cosmiq.emulator._observables import (
+    Observable,
+    correlation,
+    density,
+    diagonal,
+    probabilities,
+    projector,
+)
+from cosmiq.emulator._report import EmulationReport
+
+__all__ = [
+    "EmulationReport",
+    "EmulationResult",
+    "Emulator",
+    "NoiseModel",
+    "Observable",
+    "correlation",
+    "density",
+    "diagonal",
+    "probabilities",
+    "projector",
+]

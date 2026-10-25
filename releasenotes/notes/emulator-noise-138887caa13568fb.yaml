@@ -1,0 +1,28 @@
+---
+features:
+  - |
+    ``cosmiq.emulator.NoiseModel``: a device's calibration as emulator noise.
+    ``NoiseModel.from_spec(spec, include=...)``, ``.without(...)``, ``.scaled(factor)`` and
+    ``NoiseModel.none()``, or values by hand in the units of ``NoiseModel.KEYS``, checked
+    when the model is built. ``run(noise="device")`` uses every mechanism the target's
+    calibration has a value for.
+  - |
+    Three tiers. T0, classical per shot: empty sites (left out of densities), atoms badly
+    prepared (not driven, and read as ground: our model), loss at readout (label 2). T1,
+    quasi-static per trajectory and reparameterised, so gradients pass to the pulse and to
+    the noise values: the Rabi frequency's scale, the beam profile (our model: the beam
+    propagates along y, so Ωᵢ = Ω·exp(−xᵢ²/w²)), detuning jitter, a calibration offset drawn
+    once per snapshot from its id, Doppler shifts, position jitter, local-weight errors and
+    crosstalk within 1.5 nearest-neighbour distances. T3, the readout map: on shots, and
+    exactly on densities, correlations (with their cross terms) and probabilities.
+    ``coherence.*`` and ``ramp.*`` are reported as unused.
+  - |
+    Expectation mode averages exact values over K trajectories (100 by default) and reports
+    their standard error; shot mode draws one trajectory per shot up to 1,000, then spreads
+    the shots, and reports the effective sample size. A model that draws nothing per
+    trajectory runs once per row, so ``cosmiq-ref-1-ideal`` gives exactly the noiseless
+    answer.
+  - |
+    Every draw comes from a CPU float64 generator, seeded per (row, trajectory) from one
+    root seed, so a run reproduces whatever its chunking and whatever the rest of its batch.
+    The root is recorded in the report and in every ``Shots.seed``.

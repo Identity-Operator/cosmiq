@@ -1,7 +1,8 @@
-"""The upstream checks (E6-E8) need pulser-core and the Braket packages
-(`uv sync --group upstream`). When one is missing its tests skip, and the end of the run
-says so in red. With COSMIQ_REQUIRE_UPSTREAM=1 (for CI's upstream job) a missing package is
-an error instead, so the sign tests can't pass by not running."""
+"""The upstream checks (E6-E8, and the emulator's cross-checks) need pulser-core,
+pulser-simulation, QuTiP and the Braket packages (`uv sync --group upstream`). When one is
+missing its tests skip, and the end of the run says so in red. With COSMIQ_REQUIRE_UPSTREAM=1
+(for CI's upstream job) a missing package is an error instead, so the sign tests can't pass by
+not running."""
 
 import importlib.util
 import os
@@ -10,6 +11,8 @@ import pytest
 
 PACKAGES = {
     "pulser": "pulser-core",
+    "pulser_simulation": "pulser-simulation",
+    "qutip": "qutip",
     "braket.ir.ahs": "amazon-braket-schemas",
     "braket.analog_hamiltonian_simulator": "amazon-braket-default-simulator",
 }

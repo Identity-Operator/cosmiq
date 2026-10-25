@@ -1,0 +1,35 @@
+---
+features:
+  - |
+    ``cosmiq.emulator.Emulator``, an ``nn.Module`` that runs a program on a simulated
+    device: ``Emulator(device=None, precision="auto", method="auto", backend="auto",
+    gradient="auto", tol=None, samples_only=False, observable=None, max_memory=None)``.
+    ``run(schedule, observables=..., shots=..., noise=..., trajectories=..., seed=...,
+    spec=..., dt=..., keep_state=...)`` takes a targeted schedule, any schedule with
+    ``spec=`` (and ``dt=`` for finer cells), or a loaded ``ScheduleData``, and steps on the
+    cells of ``Schedule.sample``: the device clock by default. ``forward(schedule)`` returns
+    the constructor's ``observable``, so ``nn.Sequential(program, emulator)`` works.
+  - |
+    Diagonal observables, reduced from the state in float64: ``density()`` [B, N],
+    ``correlation()`` [B, N, N], ``probabilities()`` [B, 2^N] (refused above 2 GiB unless
+    ``allow_large=True``), ``projector(bitstrings)`` and ``diagonal(weights_or_fn,
+    name=)``, whose weights may be a vector, a trainable tensor, or a function of the bits.
+  - |
+    ``EmulationResult`` holds the expectations by name, the final state with
+    ``keep_state=True``, a lazy ``probabilities()``, one ``Shots`` per batch row in shot
+    mode, and an ``EmulationReport``: the engine's method, backend, dtype, substeps, error
+    estimate and, after ``backward()``, its certificate and gradient mode; the noise used
+    and left out, the standard error over the trajectories, the calibration id, the seed,
+    the device ref, the chunks, the wall time and every automatic choice.
+  - |
+    ``Emulator.vjp(data, observables, cotangents)`` returns ∂L/∂slots [B, n_slots] for a
+    loaded document, L = Σ cotangent·value: the server side of a gradient, which the client
+    multiplies by its document's Jacobian.
+  - |
+    Shots are sampled with a float64 cumulative sum, so any N works, with labels 0, 1, 2 and
+    the ``pre`` and ``post`` images. ``Emulator(samples_only=True)`` returns shots only,
+    read as the analog hardware reads them: a lost atom reads 1 (Rydberg).
+  - |
+    The batch of rows and trajectories is cut into chunks that fit the memory budget, with
+    the engine's ``memory_estimate``; a gradient run in more than one chunk checkpoints each
+    chunk.
