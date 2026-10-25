@@ -1,6 +1,50 @@
 """cosmiq: hybrid quantum-classical algorithms on neutral atoms, CPUs and GPUs."""
 
 from cosmiq._deprecation import CosmiqDeprecationWarning
+from cosmiq._drives import Drive, GlobalDrive, LocalDetuning
+from cosmiq._errors import CapabilityError, ConstraintError, CosmiqError, FormatError, Violation
+from cosmiq._program import AnalogProgram, Bounded, bounded, program
+from cosmiq._register import Register
+from cosmiq._schedule import Channel, Samples, Schedule, sample
 from cosmiq._version import __version__
+from cosmiq._waveforms import Waveform, constant, pad_to, pwc, pwl, sampled
 
-__all__ = ["CosmiqDeprecationWarning", "__version__"]
+_LAZY = ("devices", "export", "formats", "results", "units", "conventions")
+"""Subpackages loaded on first use (`cq.formats.dumps(...)`), so `import cosmiq` stays cheap."""
+
+
+def __getattr__(name: str) -> object:
+    if name in _LAZY:
+        import importlib
+
+        return importlib.import_module(f"cosmiq.{name}")
+    raise AttributeError(f"module 'cosmiq' has no attribute {name!r}")
+
+
+__all__ = [
+    "AnalogProgram",
+    "Bounded",
+    "CapabilityError",
+    "Channel",
+    "ConstraintError",
+    "CosmiqDeprecationWarning",
+    "CosmiqError",
+    "Drive",
+    "FormatError",
+    "GlobalDrive",
+    "LocalDetuning",
+    "Register",
+    "Samples",
+    "Schedule",
+    "Violation",
+    "Waveform",
+    "__version__",
+    "bounded",
+    "constant",
+    "pad_to",
+    "program",
+    "pwc",
+    "pwl",
+    "sample",
+    "sampled",
+]

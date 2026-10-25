@@ -1,0 +1,16 @@
+---
+features:
+  - |
+    Waveforms: ``cosmiq.pwl`` (piecewise-linear), ``cosmiq.pwc``
+    (piecewise-constant), ``cosmiq.constant``, ``cosmiq.sampled`` (piecewise-
+    linear through its samples) and ``cosmiq.pad_to``, the explicit way to make
+    channels end together. Times are fixed floats in µs, starting at 0 and
+    increasing strictly (RT). Values may be floats, 0-d tensors or [B] tensors
+    that require grad; ``Waveform.tensor()`` stacks them into one float64 [B, K]
+    tensor that keeps the autograd graph.
+  - |
+    Drives: ``cosmiq.GlobalDrive`` (amplitude Ω and detuning Δ, piecewise-linear;
+    phase φ, piecewise-constant or one value), ``cosmiq.LocalDetuning`` (a fixed
+    weight per atom and one piecewise-linear δ(t)) and ``cosmiq.Drive``, which
+    combines them. Wrong waveform classes raise ``FormatError`` under rule R16.
+    A phase built with ``cosmiq.constant`` is stored as one PWC segment.

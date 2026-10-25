@@ -1,0 +1,187 @@
+{
+  "spec_format": "cosmiq.device/1",
+  "device": {
+    "id": "cosmiq-ref-1-future",
+    "kind": "virtual",
+    "capabilities_version": "1.0.0",
+    "description": "cosmiq-ref-1-future: a synthetic reference device built from published averages; it does not model any vendor's machine. The same limits as cosmiq-ref-1, with every error 2x better, for roadmap studies."
+  },
+  "species": {
+    "atom": "87Rb",
+    "rydberg_state": "70S1/2",
+    "c6": 5420158.53,
+    "c6_source": "Pulser's table, n = 70, computed with ARC"
+  },
+  "geometry": {
+    "dimensions": 2,
+    "max_atoms": 100,
+    "half_width": 37.5,
+    "half_height": 37.5,
+    "min_spacing": 5.0,
+    "position_resolution": 0.05,
+    "requires_layout": false
+  },
+  "timing": {
+    "clock_period": 0.004,
+    "min_segment": 0.052,
+    "max_duration": 6.0
+  },
+  "analog": {
+    "rydberg_global": {
+      "amplitude": {
+        "max": 15.707963267948966,
+        "resolution": 0.001,
+        "slew_max": 200.0,
+        "start_end_zero": true
+      },
+      "detuning": {
+        "min": -125.66370614359172,
+        "max": 125.66370614359172,
+        "resolution": 1e-06,
+        "slew_max": 2000.0
+      },
+      "phase": {
+        "min": -50.0,
+        "max": 50.0,
+        "resolution": 1e-06
+      }
+    },
+    "rydberg_local": {
+      "min": -125.66370614359172,
+      "max": 0.0,
+      "resolution": 1e-06,
+      "slew_max": 1000.0,
+      "weight_resolution": 0.001,
+      "max_sites": 100,
+      "min_spacing": 5.0
+    }
+  },
+  "calibration": {
+    "id": "cosmiq-ref-1-future/2026-10-25T00:00Z",
+    "valid_from": "2026-10-25T00:00:00Z",
+    "valid_until": null,
+    "values": {
+      "filling.vacancy_probability": {
+        "value": 0.005,
+        "unit": "probability",
+        "source": "synthetic: a rounded average of published values (an empty trap before the sequence); halved from cosmiq-ref-1"
+      },
+      "spam.preparation_error": {
+        "value": 0.0025,
+        "unit": "probability",
+        "source": "synthetic: a rounded average of published values (η, an atom not prepared in the ground state); halved from cosmiq-ref-1"
+      },
+      "spam.false_positive": {
+        "value": 0.005,
+        "unit": "probability",
+        "source": "synthetic: a rounded average of published values (ε, a ground atom read as Rydberg); halved from cosmiq-ref-1"
+      },
+      "spam.false_negative": {
+        "value": 0.035,
+        "unit": "probability",
+        "source": "synthetic: a rounded average of published values (ε′, a Rydberg atom read as ground); halved from cosmiq-ref-1"
+      },
+      "loss.sequence_probability": {
+        "value": 0.0025,
+        "unit": "probability",
+        "source": "synthetic: a rounded average of published values (an atom lost during the sequence, per shot); halved from cosmiq-ref-1"
+      },
+      "coherence.t1_rydberg": {
+        "value": 160.0,
+        "unit": "us",
+        "source": "synthetic: a rounded average of published values (T1 of the Rydberg state); doubled from cosmiq-ref-1"
+      },
+      "coherence.dephasing_rate": {
+        "value": 0.025,
+        "unit": "1/us",
+        "source": "synthetic: a rounded average of published values (the residual dephasing rate γ2 = 1/T2); halved from cosmiq-ref-1"
+      },
+      "thermal.doppler_sigma": {
+        "value": 0.18849555921538758,
+        "unit": "rad/us",
+        "source": "synthetic: a rounded average of published values (σ of the Doppler detuning, 2π·60 kHz, from T = 20 µK); halved from cosmiq-ref-1"
+      },
+      "thermal.position_sigma": {
+        "value": 0.115,
+        "unit": "um",
+        "source": "synthetic: a rounded average of published values (σ of the position, from T = 20 µK, a 0.85 µm trap waist and a 70 µK depth); halved from cosmiq-ref-1"
+      },
+      "laser.amplitude_sigma": {
+        "value": 0.005,
+        "unit": "relative",
+        "source": "synthetic: a rounded average of published values (σ of the Rabi frequency, shot to shot); halved from cosmiq-ref-1"
+      },
+      "laser.waist": {
+        "value": 150.0,
+        "unit": "um",
+        "source": "synthetic: a rounded average of published values (the global beam's waist, for the amplitude profile); unchanged from cosmiq-ref-1 (not an error)"
+      },
+      "laser.detuning_sigma": {
+        "value": 0.031415926535897934,
+        "unit": "rad/us",
+        "source": "synthetic: a rounded average of published values (σ of the detuning, 2π·10 kHz, shot to shot); halved from cosmiq-ref-1"
+      },
+      "laser.detuning_offset_sigma": {
+        "value": 0.3141592653589793,
+        "unit": "rad/us",
+        "source": "synthetic: a rounded average of published values (σ of the calibration offset of the detuning, 2π·100 kHz); halved from cosmiq-ref-1"
+      },
+      "local.crosstalk": {
+        "value": 0.01,
+        "unit": "relative",
+        "source": "synthetic: a rounded average of published values (local detuning that spills onto a neighbour); halved from cosmiq-ref-1"
+      },
+      "local.weight_sigma": {
+        "value": 0.01,
+        "unit": "relative",
+        "source": "synthetic: a rounded average of published values (rms error of the local weights); halved from cosmiq-ref-1"
+      },
+      "ramp.rabi_correction_50ns": {
+        "value": 0.96,
+        "unit": "factor",
+        "source": "synthetic: a rounded average of published values (Rabi frequency reached in a 50 ns ramp); shortfall (1 - factor) halved from cosmiq-ref-1"
+      },
+      "ramp.rabi_correction_75ns": {
+        "value": 0.985,
+        "unit": "factor",
+        "source": "synthetic: a rounded average of published values (Rabi frequency reached in a 75 ns ramp); shortfall (1 - factor) halved from cosmiq-ref-1"
+      },
+      "ramp.rabi_correction_100ns": {
+        "value": 1.0,
+        "unit": "factor",
+        "source": "synthetic: a rounded average of published values (Rabi frequency reached in a 100 ns ramp); shortfall (1 - factor) halved from cosmiq-ref-1"
+      }
+    }
+  },
+  "provenance": {
+    "species.c6": "Pulser's C6 table for n = 70, computed with ARC (both Apache-2.0)",
+    "geometry.max_atoms": "cosmiq reference value (D5: our own choice, not a vendor's published number): 100 atoms, between published analog devices",
+    "geometry.half_width": "cosmiq reference value (D5: our own choice, not a vendor's published number): a 75 µm wide window centred on the beam axis",
+    "geometry.half_height": "cosmiq reference value (D5: our own choice, not a vendor's published number): a 75 µm high window centred on the beam axis",
+    "geometry.min_spacing": "cosmiq reference value (D5: our own choice, not a vendor's published number): 5 µm",
+    "geometry.position_resolution": "cosmiq reference value (D5: our own choice, not a vendor's published number): 0.05 µm",
+    "geometry.requires_layout": "cosmiq reference value (D5: our own choice, not a vendor's published number): free positions, no trap layout",
+    "timing.clock_period": "cosmiq reference value (D5: our own choice, not a vendor's published number): a 4 ns clock",
+    "timing.min_segment": "cosmiq reference value (D5: our own choice, not a vendor's published number): 52 ns, 13 clock periods, so it is on the clock grid",
+    "timing.max_duration": "cosmiq reference value (D5: our own choice, not a vendor's published number): 6 µs",
+    "analog.rydberg_global.amplitude.max": "cosmiq reference value (D5: our own choice, not a vendor's published number): 2π·2.5 MHz, stored exactly",
+    "analog.rydberg_global.amplitude.resolution": "cosmiq reference value (D5: our own choice, not a vendor's published number): 0.001 rad/µs",
+    "analog.rydberg_global.amplitude.slew_max": "cosmiq reference value (D5: our own choice, not a vendor's published number): 200 rad/µs²",
+    "analog.rydberg_global.amplitude.start_end_zero": "cosmiq reference value (D5: our own choice, not a vendor's published number): Ω starts and ends at 0",
+    "analog.rydberg_global.detuning.min": "cosmiq reference value (D5: our own choice, not a vendor's published number): -2π·20 MHz, stored exactly",
+    "analog.rydberg_global.detuning.max": "cosmiq reference value (D5: our own choice, not a vendor's published number): 2π·20 MHz, stored exactly",
+    "analog.rydberg_global.detuning.resolution": "cosmiq reference value (D5: our own choice, not a vendor's published number): 1e-6 rad/µs",
+    "analog.rydberg_global.detuning.slew_max": "cosmiq reference value (D5: our own choice, not a vendor's published number): 2000 rad/µs²",
+    "analog.rydberg_global.phase.min": "cosmiq reference value (D5: our own choice, not a vendor's published number): -50 rad",
+    "analog.rydberg_global.phase.max": "cosmiq reference value (D5: our own choice, not a vendor's published number): 50 rad",
+    "analog.rydberg_global.phase.resolution": "cosmiq reference value (D5: our own choice, not a vendor's published number): 1e-6 rad",
+    "analog.rydberg_local.min": "cosmiq reference value (D5: our own choice, not a vendor's published number): -2π·20 MHz, stored exactly",
+    "analog.rydberg_local.max": "cosmiq reference value (D5: our own choice, not a vendor's published number): 0; the local detuning is never positive",
+    "analog.rydberg_local.resolution": "cosmiq reference value (D5: our own choice, not a vendor's published number): 1e-6 rad/µs",
+    "analog.rydberg_local.slew_max": "cosmiq reference value (D5: our own choice, not a vendor's published number): 1000 rad/µs²",
+    "analog.rydberg_local.weight_resolution": "cosmiq reference value (D5: our own choice, not a vendor's published number): 0.001",
+    "analog.rydberg_local.max_sites": "cosmiq reference value (D5: our own choice, not a vendor's published number): every atom may be addressed",
+    "analog.rydberg_local.min_spacing": "cosmiq reference value (D5: our own choice, not a vendor's published number): 5 µm, the same as the register's",
+    "calibration": "synthetic: a rounded average of published values, then every error improved 2x, field by field (see each value's source)"
+  }
+}

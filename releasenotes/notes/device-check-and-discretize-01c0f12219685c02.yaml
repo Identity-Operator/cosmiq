@@ -1,0 +1,23 @@
+---
+features:
+  - |
+    ``cosmiq.devices.discretize(schedule, spec)`` puts times on the device clock, values on
+    their resolutions and positions on the position grid, rounding half to even, and
+    returns a ``DiscretizationReport`` of every rounding. Value rounding is
+    straight-through, so gradients pass unchanged. ``exact=True`` raises instead of
+    rounding.
+  - |
+    ``cosmiq.devices.check(data, spec)`` checks a schedule against every device rule (atom
+    count, field of view, spacing, grids, ranges, slew rates, segment and total durations,
+    waveform classes, the local detuning map, finite values and time order) and returns
+    structured ``Violation`` objects naming the rule, device, field, channel, breakpoint,
+    time window, batch row, value, limit and a fix. With ``rounded_from=``, violations that
+    only discretisation caused are marked; with ``strict=True``, the strict envelope is
+    checked too. ``check_register`` checks the register alone. The check uses numpy only.
+  - |
+    ``check_register(..., strict=True, rounded_from=...)`` checks the register alone,
+    against the strict envelope too, and marks the violations that rounding the positions
+    caused. The strict envelope is checked for every range, slew, spacing and duration
+    rule, but not for the grids, since a schedule is discretised for its own target. A
+    passing schedule is checked in one fused numpy pass, so ``rounded_from`` and
+    ``strict`` cost almost nothing unless something fails.

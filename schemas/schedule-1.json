@@ -1,0 +1,375 @@
+{
+  "$defs": {
+    "ChannelModel": {
+      "additionalProperties": false,
+      "description": "One channel: µs times; values in rad/µs (rad for the phase). A null value is a slot,\nwhose numbers are in `rows`.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "pwl",
+            "pwc"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "enum": [
+            "amplitude",
+            "detuning",
+            "phase",
+            "local_detuning"
+          ],
+          "title": "Name",
+          "type": "string"
+        },
+        "times": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 10001,
+          "minItems": 2,
+          "title": "Times",
+          "type": "array"
+        },
+        "values": {
+          "items": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "maxItems": 10000,
+          "minItems": 1,
+          "title": "Values",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "times",
+        "values"
+      ],
+      "title": "ChannelModel",
+      "type": "object"
+    },
+    "DeviceRef": {
+      "additionalProperties": false,
+      "description": "The device the schedule was discretised and checked for.",
+      "properties": {
+        "capabilities_version": {
+          "anyOf": [
+            {
+              "pattern": "^\\d+\\.\\d+\\.\\d+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Capabilities Version"
+        },
+        "id": {
+          "maxLength": 128,
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "DeviceRef",
+      "type": "object"
+    },
+    "Jacobian": {
+      "additionalProperties": false,
+      "description": "∂slots/∂parameters. With `affine: true`, one shared `matrix` J and an `intercept` s₀\nwith slots = s₀ + J·θ for every row (before discretisation, see docs); otherwise one\nmatrix per row in `per_row`.",
+      "properties": {
+        "affine": {
+          "title": "Affine",
+          "type": "boolean"
+        },
+        "intercept": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 40000,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Intercept"
+        },
+        "matrix": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SparseMatrix"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "parameters": {
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 65536,
+          "title": "Parameters",
+          "type": "array"
+        },
+        "per_row": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/SparseMatrix"
+              },
+              "maxItems": 4096,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Per Row"
+        },
+        "values": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 65536,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "θ, the parameters' values",
+          "title": "Values"
+        }
+      },
+      "required": [
+        "parameters",
+        "affine"
+      ],
+      "title": "Jacobian",
+      "type": "object"
+    },
+    "RegisterModel": {
+      "additionalProperties": false,
+      "description": "Atom positions in µm, absolute (the beam axis at the origin), in register order.",
+      "properties": {
+        "labels": {
+          "items": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 1024,
+          "minItems": 1,
+          "title": "Labels",
+          "type": "array"
+        },
+        "positions": {
+          "items": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "maxItems": 1024,
+          "minItems": 1,
+          "title": "Positions",
+          "type": "array"
+        }
+      },
+      "required": [
+        "positions",
+        "labels"
+      ],
+      "title": "RegisterModel",
+      "type": "object"
+    },
+    "Skeleton": {
+      "additionalProperties": false,
+      "description": "Everything but the slot values. Its canonical encoding is what `digest` hashes.",
+      "properties": {
+        "channels": {
+          "items": {
+            "$ref": "#/$defs/ChannelModel"
+          },
+          "maxItems": 4,
+          "minItems": 3,
+          "title": "Channels",
+          "type": "array"
+        },
+        "conventions": {
+          "description": "cosmiq.conventions.CONVENTIONS.version",
+          "maxLength": 16,
+          "title": "Conventions",
+          "type": "string"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeviceRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "local_weights": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 1024,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Local Weights"
+        },
+        "register": {
+          "$ref": "#/$defs/RegisterModel"
+        },
+        "slots": {
+          "description": "the null values, in channel order then index order",
+          "items": {
+            "maxLength": 64,
+            "pattern": "^[a-z_]+\\.v\\[\\d+\\]$",
+            "type": "string"
+          },
+          "maxItems": 40000,
+          "title": "Slots",
+          "type": "array"
+        }
+      },
+      "required": [
+        "conventions",
+        "register",
+        "device",
+        "channels",
+        "slots"
+      ],
+      "title": "Skeleton",
+      "type": "object"
+    },
+    "SparseMatrix": {
+      "additionalProperties": false,
+      "description": "A [n_slots x n_parameters] matrix as (row, column, value) triplets.",
+      "properties": {
+        "columns": {
+          "items": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 16777216,
+          "title": "Columns",
+          "type": "array"
+        },
+        "rows": {
+          "items": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 16777216,
+          "title": "Rows",
+          "type": "array"
+        },
+        "values": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 16777216,
+          "title": "Values",
+          "type": "array"
+        }
+      },
+      "required": [
+        "rows",
+        "columns",
+        "values"
+      ],
+      "title": "SparseMatrix",
+      "type": "object"
+    }
+  },
+  "description": "`cosmiq.schedule/1`: a skeleton, one row of slot values per batch entry, an optional\nJacobian, and the skeleton's digest.",
+  "properties": {
+    "digest": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "title": "Digest",
+      "type": "string"
+    },
+    "format": {
+      "const": "cosmiq.schedule/1",
+      "title": "Format",
+      "type": "string"
+    },
+    "jacobian": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Jacobian"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "metadata": {
+      "additionalProperties": true,
+      "title": "Metadata",
+      "type": "object"
+    },
+    "rows": {
+      "items": {
+        "items": {
+          "type": "number"
+        },
+        "type": "array"
+      },
+      "maxItems": 4096,
+      "minItems": 1,
+      "title": "Rows",
+      "type": "array"
+    },
+    "skeleton": {
+      "$ref": "#/$defs/Skeleton"
+    }
+  },
+  "required": [
+    "format",
+    "skeleton",
+    "rows",
+    "digest"
+  ],
+  "title": "ScheduleDocument",
+  "type": "object"
+}

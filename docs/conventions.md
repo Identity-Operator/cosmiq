@@ -1,0 +1,122 @@
+# Conventions
+
+Every cosmiq object means the same physics, written once on this page. The machine-readable
+form is `cosmiq.conventions.CONVENTIONS`, and documents and results record its `version`, so a
+reader always knows what the signs and bits mean. Any change below bumps that version, and is
+a breaking change.
+
+This is conventions version **1**.
+
+## The Hamiltonian
+
+A program describes this Hamiltonian, written as **H/ħ in rad/µs**:
+
+$$
+\frac{H(t)}{\hbar} = \sum_i \frac{\Omega(t)}{2}\left(e^{i\varphi(t)}|r_i\rangle\langle g_i| + e^{-i\varphi(t)}|g_i\rangle\langle r_i|\right)
+- \sum_i \big(\Delta(t) + c_i\,\delta(t)\big)\,n_i
++ \sum_{i<j} \frac{C_6}{|\mathbf r_i - \mathbf r_j|^6}\,n_i n_j
+$$
+
+Here nᵢ = |rᵢ⟩⟨rᵢ| counts a Rydberg excitation on atom i.
+
+| Symbol | Meaning                        | cosmiq channel            | Waveform class (R16) | Sign        |
+| ------ | ------------------------------ | ------------------------- | -------------------- | ----------- |
+| Ω      | Rabi frequency                 | `amplitude`               | piecewise-linear     | Ω ≥ 0       |
+| Δ      | global detuning                | `detuning`                | piecewise-linear     | either      |
+| φ      | laser phase                    | `phase`                   | piecewise-constant   | either      |
+| δ      | local detuning                 | `local_detuning`          | piecewise-linear     | δ ≤ 0       |
+| cᵢ     | weight of atom i in the δ term | `LocalDetuning.weights`   | fixed numbers        | cᵢ ∈ [0, 1] |
+| C₆     | van der Waals coefficient      | the device's `species.c6` | a constant           | C₆ > 0      |
+
+- `cq.constant` and `cq.sampled` are piecewise-linear, so they count as PWL for Ω, Δ and δ. A
+  phase may be one value (`phase=0.5`), a `cq.pwc`, or a `cq.constant`, which is constant
+  and so is stored as one PWC segment.
+- **C₆ lives in the device spec,** never in a global constant. `cosmiq-ref-1` uses ⁸⁷Rb in
+  70S, with C₆ = 5420158.53 rad·µm⁶/µs. Its recorded source is "Pulser's table, n = 70,
+  computed with ARC"; a Pulser `MockDevice` (Rydberg level 70) has exactly this value.
+- The signs (Ω ≥ 0, δ ≤ 0) and the range of cᵢ are device rules (R7, R18). They're checked
+  when a program is targeted at a device, not when it's built.
+
+## The phase sign
+
+**+φ sits on |r⟩⟨g|** (decision D9): the drive term is (Ω/2)(e^{iφ}|r⟩⟨g| + h.c.).
+
+## The local-detuning sign
+
+The local term enters as **−(Δ + cᵢ·δ)·nᵢ, with δ ≤ 0**. A site with cᵢ = 1 is shifted by the
+full δ; a site with cᵢ = 0 isn't shifted.
+
+- **Pulser** uses exactly this term: its per-qubit detuning is the global one plus wᵢ·δ_DMM,
+  entering as −δ·n, with δ_DMM ≤ 0. It maps directly.
+- **Braket** writes H_shift = −Δ_local(t)·Σₖ hₖ·nₖ with Δ_local ≥ 0: the same operator with the
+  opposite allowed sign. So the Braket export rewrites it exactly:
+  - Δ′ = Δ + δ (the global detuning);
+  - h′ = 1 − c (the pattern);
+  - Δ_local′ = −δ ≥ 0.
+
+  The check: −(Δ + δ)·n − (1 − c)(−δ)·n = −(Δ + c·δ)·n. The exporter re-checks Δ′ against the
+  global range and slew rate. `local_detuning="direct"` keeps the sign as is, for simulators
+  that accept either.
+
+**How the signs are tested:** a Ramsey sequence on one atom with c = 1 and one with c = 0: a
+global π/2 pulse at φ = 0, free evolution under δ for a time T, then a π/2 pulse at phase φ.
+The Rydberg probability depends on cos(c·δ·T ∓ φ), so a wrong sign of δ or of φ shows up. The
+tests run it through a numpy reference, Braket's local simulator (after the rewrite) and
+Pulser's definition.
+
+## Units
+
+cosmiq computes in one system. Plain numbers always mean these units:
+
+| Quantity          | Unit       | Multipliers in `cosmiq.units` |
+| ----------------- | ---------- | ----------------------------- |
+| time              | µs         | `us`, `ns`, `ms`, `s`         |
+| distance          | µm         | `um`, `nm`, `m`               |
+| angular frequency | rad/µs     | `rad_per_us`, `MHz`, `kHz`    |
+| phase             | rad        |                               |
+| slew rate         | rad/µs²    |                               |
+| C₆                | rad·µm⁶/µs |                               |
+
+**MHz is an input and display unit only.** `1 * MHz` is 2π rad/µs, so `2.5 * MHz` is
+15.707963… rad/µs. Nothing is stored in MHz. Messages show both, with
+`cosmiq.units.format_frequency`: "15.708 rad/µs (2π·2.500 MHz)".
+
+Schedule values are float64 tensors, shaped [B, K] per channel, with a batch axis B ≥ 1
+always present.
+
+## Positions
+
+- **Positions are absolute,** in µm, measured from the beam axis at (0, 0). The field of view
+  is the window |x| ≤ `half_width`, |y| ≤ `half_height` of the device's geometry.
+- The `Register` constructors (`chain`, `square`, `rectangular`, `triangular`) centre the array
+  on the origin by default: the middle of its bounding box sits on the beam axis, exactly.
+  Pass `center=False` to put atom 0 at the origin instead. `Register(...)` and
+  `Register.from_coordinates(...)` keep the positions you give.
+- Positions are 2D (rule RD). Exporters translate positions when an upstream format needs it.
+- Targeting rounds the positions onto the device's position grid, and the register rules
+  (atom count, field of view, spacing) are checked on the rounded positions.
+
+## Atom order and bits
+
+- **Atom order** is the register's order, atom 0 first, in every array and result.
+- **Measured labels** are uint8 (decisions D10, D11):
+
+  | Label | Meaning                     |
+  | ----- | --------------------------- |
+  | 0     | ground                      |
+  | 1     | Rydberg                     |
+  | 2     | lost (the atom wasn't seen) |
+
+## Time
+
+- Breakpoint times are fixed Python floats, in µs. They start at 0 and increase strictly
+  (rule RT). PWL waveforms have a value at each breakpoint and are linear in between; PWC
+  waveforms have K + 1 segment edges and a value on each [tₖ, tₖ₊₁).
+- **All channels end together** (R15). `cq.pad_to(waveform, t)` is the explicit way to make a
+  shorter channel reach t. Ends that differ only by float noise (at most 1e-9 µs, as in
+  39 × 0.1 = 3.9000000000000004) are treated as equal and stored as one value.
+- **Sampling** (`Schedule.sample(dt)`) uses the midpoint rule: cell j covers [j·dt, (j+1)·dt)
+  and is represented by its midpoint. PWL channels are interpolated there, which is their
+  exact average over the cell when breakpoints lie on the grid. PWC channels take the value
+  of the segment that holds the midpoint. The duration must be a whole number of dt. Without a
+  dt, a targeted schedule is sampled on its device's clock period (4 ns on `cosmiq-ref-1`).

@@ -1,0 +1,116 @@
+"""Versioned JSON formats (WP7, agent B): `cosmiq.schedule/1` and `cosmiq.device/1` (D24).
+
+`cosmiq.schedule/1` is a skeleton (register, device, channels with kinds and breakpoint
+times, fixed values, a slot table with stable ids such as "amplitude.v[1]") plus `rows`
+[B, n_slots] float64, an optional `jacobian` (∂slots/∂parameters, sparse per row or one
+shared J with `affine: true`), and a sha256 digest of the canonical skeleton. Slots are the
+`free` values, in CHANNEL_ORDER then index order.
+"""
+
+import json
+from collections.abc import Mapping
+from typing import Any, Literal
+
+import torch
+
+from cosmiq._errors import FormatError
+from cosmiq._schedule import Schedule
+from cosmiq._wire import ScheduleData
+from cosmiq.devices._spec import DeviceSpec
+from cosmiq.formats import _canonical, _document, _jacobian
+from cosmiq.formats._models import (
+    DEVICE_FORMAT,
+    MAX_DOCUMENT_CHARS,
+    SCHEDULE_FORMAT,
+    ScheduleDocument,
+)
+
+__all__ = ["digest", "dumps", "loads", "schema"]
+
+
+def dumps(
+    obj: Schedule | ScheduleData | DeviceSpec,
+    *,
+    jacobian_wrt: Mapping[str, torch.Tensor] | None = None,
+    indent: int | None = None,
+) -> str:
+    """Canonical JSON. With `jacobian_wrt` (a Schedule only, e.g.
+    `dict(program.named_parameters())`), adds the Jacobian of the slots with respect to those
+    tensors, computed with autograd; `affine: true` when it was verified to be exact."""
+    if isinstance(obj, DeviceSpec):
+        if jacobian_wrt is not None:
+            raise TypeError("jacobian_wrt applies to a Schedule, not a DeviceSpec")
+        return _canonical.encode(obj.model_dump(mode="json"), indent)
+    if isinstance(obj, Schedule):
+        data = obj.to_data()
+        section = None
+        if jacobian_wrt is not None:
+            section = _jacobian.jacobian(obj, jacobian_wrt, _document.slot_index(data))
+        return _canonical.encode(_document.document(data, section), indent)
+    if isinstance(obj, ScheduleData):
+        if jacobian_wrt is not None:
+            raise TypeError("jacobian_wrt needs the Schedule (with its autograd graph)")
+        return _canonical.encode(_document.document(obj), indent)
+    raise TypeError(f"can't write a {type(obj).__name__}; expected a Schedule or a DeviceSpec")
+
+
+def _reject_constant(name: str) -> None:
+    raise FormatError(f"{name} is not valid JSON (NaN and infinities aren't allowed)")
+
+
+def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise FormatError(f"the key {key!r} appears twice in one object")
+        out[key] = value
+    return out
+
+
+def loads(text: str) -> ScheduleData | DeviceSpec:
+    """Parse either format (by its "format" field). Raises FormatError: unknown fields in
+    physics content, NaN or inf, size limits, a digest mismatch.
+
+    `cosmiq.device/1` documents carry their format as "spec_format" (the DeviceSpec field)."""
+    if not isinstance(text, str):
+        raise FormatError(f"expected a JSON string, got {type(text).__name__}")
+    if len(text) > MAX_DOCUMENT_CHARS:
+        raise FormatError(f"the document is longer than {MAX_DOCUMENT_CHARS} characters")
+    try:
+        doc = json.loads(text, parse_constant=_reject_constant, object_pairs_hook=_no_duplicates)
+    except (ValueError, RecursionError) as error:
+        if isinstance(error, FormatError):
+            raise
+        raise FormatError(f"not valid JSON: {error}") from None
+    if not isinstance(doc, dict):
+        raise FormatError("a cosmiq document is a JSON object")
+    try:
+        if doc.get("format") == SCHEDULE_FORMAT:
+            return _document.from_document(ScheduleDocument.model_validate(doc))
+        if doc.get("spec_format") == DEVICE_FORMAT:
+            return DeviceSpec.model_validate(doc)
+    except ValueError as error:
+        if isinstance(error, FormatError):
+            raise
+        raise FormatError(f"not a valid document: {error}") from None
+    found = doc.get("format", doc.get("spec_format"))
+    raise FormatError(
+        f"unknown format {found!r}; this cosmiq reads {SCHEDULE_FORMAT} and {DEVICE_FORMAT}"
+    )
+
+
+def schema(kind: Literal["schedule", "device"]) -> dict[str, Any]:
+    """The JSON Schema, as committed under schemas/."""
+    if kind == "schedule":
+        return ScheduleDocument.model_json_schema()
+    if kind == "device":
+        return DeviceSpec.model_json_schema()
+    raise ValueError(f"kind must be 'schedule' or 'device', not {kind!r}")
+
+
+def digest(obj: Schedule | ScheduleData) -> str:
+    """The sha256 of the canonical skeleton, as "sha256:<hex>" (row values don't change it)."""
+    data = obj.to_data() if isinstance(obj, Schedule) else obj
+    if not isinstance(data, ScheduleData):
+        raise TypeError(f"can't digest a {type(obj).__name__}; expected a Schedule")
+    return _canonical.sha256(_document.skeleton(data))

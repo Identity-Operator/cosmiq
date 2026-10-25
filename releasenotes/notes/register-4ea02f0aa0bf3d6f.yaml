@@ -1,0 +1,12 @@
+---
+features:
+  - |
+    ``cosmiq.Register``: N atoms in 2D, in a fixed order, with absolute positions
+    in µm measured from the beam axis. It is immutable. ``chain``, ``square``,
+    ``rectangular`` and ``triangular`` centre the array on the origin (exactly
+    symmetric) unless ``center=False``; ``Register(...)`` and
+    ``from_coordinates`` keep the positions given. Construction checks the
+    structure only: 2D positions (RD), finite values (RF), at least one atom,
+    unique labels and no two atoms at one point, raising ``FormatError``. Device
+    limits are checked when a program is targeted. ``distances``,
+    ``translated``, ``to_dict`` and ``from_dict`` are included.

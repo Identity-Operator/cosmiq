@@ -1,0 +1,123 @@
+## RD
+[RD] positions have 3 coordinates, but atoms sit in a plane
+  fix: give each atom [x, y] in µm
+## RF position
+[RF] atom q0 has a non-finite position [nan, 0.0]
+  fix: every coordinate must be a finite number of µm
+## RF value
+[RF] Ω value 1 is inf, not a finite number
+  fix: every value must be finite (look for a division by zero or a log of 0)
+## RF time
+[RF] detuning: time 1 is nan, not a finite number
+  fix: breakpoint times must be finite µs
+## RF weight
+[RF] the local weight of atom q0 is nan, not a finite number
+  fix: every local weight must be a finite number in [0, 1]
+## R1
+[R1] 101 atoms, more than the 100 this device holds
+  fix: use at most 100 atoms, or target a larger device
+## R2 x
+[R2] atom q1 is at x = 37.550 µm, outside the field of view |x| <= 37.500 µm
+  fix: move it inside |x| <= 37.500 µm and |y| <= 37.500 µm (positions are absolute, from the beam axis)
+## R2 y
+[R2] atom q0 is at y = -37.550 µm, outside the field of view |y| <= 37.500 µm
+  fix: move it inside |x| <= 37.500 µm and |y| <= 37.500 µm (positions are absolute, from the beam axis)
+## R3
+[R3] atoms q0 and q1 are 4.950 µm apart, closer than 5.000 µm
+  fix: space them at least 5.000 µm apart
+## R4
+[R4] atom q1 at (6.01, 0.0) µm is off the 0.05 µm position grid
+  fix: discretise first (cosmiq.devices.discretize)
+## R6
+[R6] Ω = 15.708 rad/µs (2π·2.500 MHz) (exactly 15.708) at t = 0.100 µs is above the maximum 15.708 rad/µs (2π·2.500 MHz) (exactly 15.707963267948966)
+  fix: keep Ω at most 15.707 rad/µs (2π·2.500 MHz), the largest value on the device's Ω grid inside the limit
+[R6] Ω = 15.708 rad/µs (2π·2.500 MHz) (exactly 15.708) at t = 0.900 µs is above the maximum 15.708 rad/µs (2π·2.500 MHz) (exactly 15.707963267948966)
+  fix: keep Ω at most 15.707 rad/µs (2π·2.500 MHz), the largest value on the device's Ω grid inside the limit
+## R7
+[R7] Ω = -1.000 rad/µs (-2π·0.159 MHz) at t = 0.100 µs is below the minimum 0.000 rad/µs (2π·0.000 MHz)
+  fix: Ω is never negative: make it >= 0
+## R8
+[R8] Ω is 1.000 rad/µs (2π·0.159 MHz) at the start (t = 0.000 µs), not 0
+  fix: ramp Ω up from 0 at the start and back down to 0 at the end
+[R8] Ω is 2.000 rad/µs (2π·0.318 MHz) at the end (t = 1.000 µs), not 0
+  fix: ramp Ω up from 0 at the start and back down to 0 at the end
+## R9 max
+[R9] Δ = 125.664 rad/µs (2π·20.000 MHz) (exactly 125.664) at t = 1.000 µs is above the maximum 125.664 rad/µs (2π·20.000 MHz) (exactly 125.66370614359172)
+  fix: keep Δ within [-125.664 rad/µs (-2π·20.000 MHz), 125.664 rad/µs (2π·20.000 MHz)], the grid values closest to the limits
+## R9 min
+[R9] Δ = -125.664 rad/µs (-2π·20.000 MHz) (exactly -125.664) at t = 0.000 µs is below the minimum -125.664 rad/µs (-2π·20.000 MHz) (exactly -125.66370614359172)
+  fix: keep Δ within [-125.664 rad/µs (-2π·20.000 MHz), 125.664 rad/µs (2π·20.000 MHz)], the grid values closest to the limits
+## R10 amplitude
+[R10] Ω changes by 15.000 rad/µs (2π·2.387 MHz) in 0.052 µs (t = 0.000 … 0.052 µs): a slew of 288.462 rad/µs² (2π·45.910 MHz/µs), above the maximum 200.000 rad/µs² (2π·31.831 MHz/µs)
+  fix: spread this change over at least 0.075 µs, or make it smaller
+## R10 detuning
+[R10] Δ changes by 200.000 rad/µs (2π·31.831 MHz) in 0.060 µs (t = 0.000 … 0.060 µs): a slew of 3333.333 rad/µs² (2π·530.516 MHz/µs), above the maximum 2000.000 rad/µs² (2π·318.310 MHz/µs)
+  fix: spread this change over at least 0.100 µs, or make it smaller
+## R10 local
+[R10] δ changes by 100.000 rad/µs (2π·15.915 MHz) in 0.060 µs (t = 0.000 … 0.060 µs): a slew of 1666.667 rad/µs² (2π·265.258 MHz/µs), above the maximum 1000.000 rad/µs² (2π·159.155 MHz/µs)
+  fix: spread this change over at least 0.100 µs, or make it smaller
+## R11
+[R11] Ω = 10.001 rad/µs (2π·1.592 MHz) (exactly 10.0005) at t = 0.100 µs is off the grid of 0.001 rad/µs
+  fix: discretise first (cosmiq.devices.discretize)
+## R11 phase
+[R11] φ = 0.500 rad (exactly 0.5000004) at t = 0.500 … 1.000 µs is off the grid of 1e-06 rad
+  fix: discretise first (cosmiq.devices.discretize)
+## R12
+[R12] amplitude: time 1 (0.101 µs) is off the 0.004 µs clock
+  fix: discretise first (cosmiq.devices.discretize), or put breakpoints on the clock
+## R13
+[R13] amplitude: segment 0 lasts 0.048 µs, shorter than the minimum 0.052 µs
+  fix: make every segment at least 0.052 µs (13 clock periods)
+## R14
+[R14] the schedule lasts 6.104 µs, longer than the maximum 6.000 µs
+  fix: shorten it to at most 6.000 µs
+## R15
+[R15] detuning ends at 0.996 µs, before the schedule's end at 1.000 µs
+  fix: end every channel together: extend the short ones with cosmiq.pad_to
+## R16 phase
+[R16] φ is pwl, but this channel must be pwc
+  fix: use pwl, constant or sampled for Ω, Δ and δ, and pwc (or a constant) for φ
+## R16 amplitude
+[R16] Ω is pwc, but this channel must be pwl
+  fix: use pwl, constant or sampled for Ω, Δ and δ, and pwc (or a constant) for φ
+## R17
+[R17] φ = 50.001 rad at t = 0.500 … 1.000 µs is above the maximum 50.000 rad
+  fix: keep φ within [-50.000 rad, 50.000 rad], the grid values closest to the limits
+## R17 min
+[R17] φ = -50.500 rad at t = 0.000 … 0.500 µs is below the minimum -50.000 rad
+  fix: keep φ within [-50.000 rad, 50.000 rad], the grid values closest to the limits
+## R18 weight range
+[R18] the local weight of atom q1 is -0.500, outside [0, 1]
+  fix: local weights are in [0, 1]
+[R18] the local weight of atom q0 is 1.500, outside [0, 1]
+  fix: local weights are in [0, 1]
+## R18 weight grid
+[R18] the local weight of atom q0 (0.0005) is off the grid of 0.001
+  fix: discretise first (cosmiq.devices.discretize)
+## R18 positive
+[R18] δ = 1.000 rad/µs (2π·0.159 MHz) at t = 0.200 µs is above the maximum 0.000 rad/µs (2π·0.000 MHz)
+  fix: the local detuning is never positive (δ <= 0); shift every atom up with the global Δ instead
+[R18] δ = 1.000 rad/µs (2π·0.159 MHz) at t = 0.800 µs is above the maximum 0.000 rad/µs (2π·0.000 MHz)
+  fix: the local detuning is never positive (δ <= 0); shift every atom up with the global Δ instead
+## R18 min
+[R18] δ = -125.664 rad/µs (-2π·20.000 MHz) (exactly -125.664) at t = 0.200 µs is below the minimum -125.664 rad/µs (-2π·20.000 MHz) (exactly -125.66370614359172)
+  fix: keep δ at least -125.664 rad/µs (-2π·20.000 MHz), the grid value closest to the limit
+[R18] δ = -125.664 rad/µs (-2π·20.000 MHz) (exactly -125.664) at t = 0.800 µs is below the minimum -125.664 rad/µs (-2π·20.000 MHz) (exactly -125.66370614359172)
+  fix: keep δ at least -125.664 rad/µs (-2π·20.000 MHz), the grid value closest to the limit
+## R18 sites
+[R18] 2 atoms have a non-zero local weight, more than the local detuning can address (1)
+  fix: give at most 1 of them a non-zero weight
+## R18 spacing
+[R18] addressed atoms q0 and q1 are 6.000 µm apart, closer than 8.000 µm
+  fix: space them at least 8.000 µm apart
+## RT start
+[RT] amplitude: the first time is 4.000e-03 µs, not 0
+  fix: start every channel at t = 0
+## RT order
+[RT] amplitude: time 2 (0.500 µs) is not after time 1 (0.500 µs)
+  fix: breakpoint times must increase strictly
+## rounding
+[R6] Ω = 15.708 rad/µs (2π·2.500 MHz) (exactly 15.708) at t = 0.100 µs is above the maximum 15.708 rad/µs (2π·2.500 MHz) (exactly 15.707963267948966) (it was 15.708 rad/µs (2π·2.500 MHz) (exactly 15.707963267948966) before discretisation) (caused by discretisation)
+  fix: keep Ω at most 15.707 rad/µs (2π·2.500 MHz), the largest value on the device's Ω grid inside the limit
+[R6] Ω = 15.708 rad/µs (2π·2.500 MHz) (exactly 15.708) at t = 0.900 µs is above the maximum 15.708 rad/µs (2π·2.500 MHz) (exactly 15.707963267948966) (it was 15.708 rad/µs (2π·2.500 MHz) (exactly 15.707963267948966) before discretisation) (caused by discretisation)
+  fix: keep Ω at most 15.707 rad/µs (2π·2.500 MHz), the largest value on the device's Ω grid inside the limit

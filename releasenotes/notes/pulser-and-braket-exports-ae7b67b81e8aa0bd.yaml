@@ -1,0 +1,17 @@
+---
+features:
+  - |
+    ``cosmiq.export.to_pulser(schedule)`` writes a schedule as Pulser's abstract
+    representation (a JSON string, on Pulser's ``MockDevice``), with piecewise-linear
+    channels as ramps, one pulse per phase segment and the local detuning as a DMM.
+  - |
+    ``cosmiq.export.to_braket_ahs(schedule)`` writes a schedule as a Braket AHS program in
+    SI units. Because Braket's local detuning is non-negative where cosmiq's is
+    non-positive, the export rewrites it exactly by default (Δ' = Δ + δ, h' = 1 - c,
+    Δ_local' = -δ) and re-checks the new global detuning against the device's limits
+    (``spec=``, or the schedule's bundled device); ``local_detuning="direct"`` passes it
+    through instead.
+  - |
+    ``cosmiq.export.shots_to_braket_bits(shots)`` converts shots to Braket's pre- and
+    post-sequence bits. Braket's bits can't show an atom lost during the sequence, so that
+    raises ``CapabilityError`` unless ``loss="fold"`` writes it as Rydberg.

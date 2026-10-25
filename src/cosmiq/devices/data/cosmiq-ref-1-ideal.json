@@ -1,0 +1,96 @@
+{
+  "spec_format": "cosmiq.device/1",
+  "device": {
+    "id": "cosmiq-ref-1-ideal",
+    "kind": "virtual",
+    "capabilities_version": "1.0.0",
+    "description": "cosmiq-ref-1-ideal: a synthetic reference device built from published averages; it does not model any vendor's machine. The same limits as cosmiq-ref-1, with no noise."
+  },
+  "species": {
+    "atom": "87Rb",
+    "rydberg_state": "70S1/2",
+    "c6": 5420158.53,
+    "c6_source": "Pulser's table, n = 70, computed with ARC"
+  },
+  "geometry": {
+    "dimensions": 2,
+    "max_atoms": 100,
+    "half_width": 37.5,
+    "half_height": 37.5,
+    "min_spacing": 5.0,
+    "position_resolution": 0.05,
+    "requires_layout": false
+  },
+  "timing": {
+    "clock_period": 0.004,
+    "min_segment": 0.052,
+    "max_duration": 6.0
+  },
+  "analog": {
+    "rydberg_global": {
+      "amplitude": {
+        "max": 15.707963267948966,
+        "resolution": 0.001,
+        "slew_max": 200.0,
+        "start_end_zero": true
+      },
+      "detuning": {
+        "min": -125.66370614359172,
+        "max": 125.66370614359172,
+        "resolution": 1e-06,
+        "slew_max": 2000.0
+      },
+      "phase": {
+        "min": -50.0,
+        "max": 50.0,
+        "resolution": 1e-06
+      }
+    },
+    "rydberg_local": {
+      "min": -125.66370614359172,
+      "max": 0.0,
+      "resolution": 1e-06,
+      "slew_max": 1000.0,
+      "weight_resolution": 0.001,
+      "max_sites": 100,
+      "min_spacing": 5.0
+    }
+  },
+  "calibration": {
+    "id": "cosmiq-ref-1-ideal/2026-10-25T00:00Z",
+    "valid_from": "2026-10-25T00:00:00Z",
+    "valid_until": null,
+    "values": {}
+  },
+  "provenance": {
+    "species.c6": "Pulser's C6 table for n = 70, computed with ARC (both Apache-2.0)",
+    "geometry.max_atoms": "cosmiq reference value (D5: our own choice, not a vendor's published number): 100 atoms, between published analog devices",
+    "geometry.half_width": "cosmiq reference value (D5: our own choice, not a vendor's published number): a 75 µm wide window centred on the beam axis",
+    "geometry.half_height": "cosmiq reference value (D5: our own choice, not a vendor's published number): a 75 µm high window centred on the beam axis",
+    "geometry.min_spacing": "cosmiq reference value (D5: our own choice, not a vendor's published number): 5 µm",
+    "geometry.position_resolution": "cosmiq reference value (D5: our own choice, not a vendor's published number): 0.05 µm",
+    "geometry.requires_layout": "cosmiq reference value (D5: our own choice, not a vendor's published number): free positions, no trap layout",
+    "timing.clock_period": "cosmiq reference value (D5: our own choice, not a vendor's published number): a 4 ns clock",
+    "timing.min_segment": "cosmiq reference value (D5: our own choice, not a vendor's published number): 52 ns, 13 clock periods, so it is on the clock grid",
+    "timing.max_duration": "cosmiq reference value (D5: our own choice, not a vendor's published number): 6 µs",
+    "analog.rydberg_global.amplitude.max": "cosmiq reference value (D5: our own choice, not a vendor's published number): 2π·2.5 MHz, stored exactly",
+    "analog.rydberg_global.amplitude.resolution": "cosmiq reference value (D5: our own choice, not a vendor's published number): 0.001 rad/µs",
+    "analog.rydberg_global.amplitude.slew_max": "cosmiq reference value (D5: our own choice, not a vendor's published number): 200 rad/µs²",
+    "analog.rydberg_global.amplitude.start_end_zero": "cosmiq reference value (D5: our own choice, not a vendor's published number): Ω starts and ends at 0",
+    "analog.rydberg_global.detuning.min": "cosmiq reference value (D5: our own choice, not a vendor's published number): -2π·20 MHz, stored exactly",
+    "analog.rydberg_global.detuning.max": "cosmiq reference value (D5: our own choice, not a vendor's published number): 2π·20 MHz, stored exactly",
+    "analog.rydberg_global.detuning.resolution": "cosmiq reference value (D5: our own choice, not a vendor's published number): 1e-6 rad/µs",
+    "analog.rydberg_global.detuning.slew_max": "cosmiq reference value (D5: our own choice, not a vendor's published number): 2000 rad/µs²",
+    "analog.rydberg_global.phase.min": "cosmiq reference value (D5: our own choice, not a vendor's published number): -50 rad",
+    "analog.rydberg_global.phase.max": "cosmiq reference value (D5: our own choice, not a vendor's published number): 50 rad",
+    "analog.rydberg_global.phase.resolution": "cosmiq reference value (D5: our own choice, not a vendor's published number): 1e-6 rad",
+    "analog.rydberg_local.min": "cosmiq reference value (D5: our own choice, not a vendor's published number): -2π·20 MHz, stored exactly",
+    "analog.rydberg_local.max": "cosmiq reference value (D5: our own choice, not a vendor's published number): 0; the local detuning is never positive",
+    "analog.rydberg_local.resolution": "cosmiq reference value (D5: our own choice, not a vendor's published number): 1e-6 rad/µs",
+    "analog.rydberg_local.slew_max": "cosmiq reference value (D5: our own choice, not a vendor's published number): 1000 rad/µs²",
+    "analog.rydberg_local.weight_resolution": "cosmiq reference value (D5: our own choice, not a vendor's published number): 0.001",
+    "analog.rydberg_local.max_sites": "cosmiq reference value (D5: our own choice, not a vendor's published number): every atom may be addressed",
+    "analog.rydberg_local.min_spacing": "cosmiq reference value (D5: our own choice, not a vendor's published number): 5 µm, the same as the register's",
+    "calibration": "none: the ideal variant has no noise"
+  }
+}
