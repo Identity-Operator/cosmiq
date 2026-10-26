@@ -534,7 +534,7 @@ def test_the_checkpoint_slots_follow_the_capacity(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(_memory, "default_max_memory", lambda device: 1 << 40)
     evolution = evolve(p, EngineOptions(gradient="checkpoint"))
     assert runs[-1].slots == 10
-    (evolution.state.abs() ** 2)[:, 1:].sum().backward()
+    torch.autograd.grad((evolution.state.abs() ** 2)[:, 1:].sum(), [p.omega])
     assert evolution.info.gradient_mode == "checkpoint"
 
 
