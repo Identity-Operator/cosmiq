@@ -30,16 +30,18 @@ else:
 the real `tl.constexpr`: the interpreter (TRITON_INTERPRET=1) doesn't read string annotations."""
 
 
-def _split_pass(
-    x_ptr: Any,
-    pre_ptr: Any,
-    post_ptr: Any,
-    u_ptr: Any,
-    rows: Any,
-    size: Any,
-    atoms: Any,
-    per: Any,
-    phase_stride: Any,
+# Runtime arguments carry no annotation: Triton's compiler resolves annotations as globals, and
+# `Any` isn't one it may read. Only the constexprs are annotated.
+def _split_pass(  # type: ignore[no-untyped-def]
+    x_ptr,
+    pre_ptr,
+    post_ptr,
+    u_ptr,
+    rows,
+    size,
+    atoms,
+    per,
+    phase_stride,
     S: constexpr,  # noqa: N803
     K: constexpr,  # noqa: N803
     C: constexpr,  # noqa: N803
