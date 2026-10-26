@@ -87,10 +87,14 @@ def _cos_sinc(s: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
 
 
 def single_atom_u(
-    omega: torch.Tensor, phase: torch.Tensor, detuning: torch.Tensor, tau: float
+    omega: torch.Tensor,
+    phase: torch.Tensor,
+    detuning: torch.Tensor,
+    tau: float | torch.Tensor,
 ) -> torch.Tensor:
     """uᵢ = exp(-i·hᵢ·τ) in closed form, [B, n_t, N, 2, 2] complex128, differentiable in all
-    three inputs everywhere (including Ω = Δ = 0).
+    three inputs everywhere (including Ω = Δ = 0). A tensor τ, [W, 1, 1, 1], gives
+    [W, B, n_t, N, 2, 2], one set per τ.
 
     hᵢ = -Δ/2·I + K with K = [[Δ/2, x̄], [x, -Δ/2]], x = Ωe^{iφ}/2 and K² = w²I,
     w² = (Ω² + Δ²)/4. So uᵢ = e^{iΔτ/2}·(cos(wτ)·I - i·sin(wτ)/w·K)."""
@@ -104,7 +108,8 @@ def single_atom_u(
     u01 = torch.complex(-sigma * xi, -sigma * xr)
     u10 = torch.complex(sigma * xi, -sigma * xr)
     u = torch.stack([torch.stack([u00, u01], -1), torch.stack([u10, u11], -1)], -2)
-    return u * torch.polar(torch.ones_like(half), half * tau)[..., None, None]
+    angle = half * tau
+    return u * torch.polar(torch.ones_like(angle), angle)[..., None, None]
 
 
 def phase_factor(v: torch.Tensor, scale: float, dtype: torch.dtype) -> torch.Tensor:

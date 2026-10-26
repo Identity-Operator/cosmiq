@@ -4,36 +4,40 @@ features:
     The emulator's engine: a full-space state-vector integrator for the cell model, with an
     explicit batch axis. ``dense`` is the exact product of per-cell matrix exponentials
     (complex128, up to 12 atoms, differentiable by plain autograd), the reference the
-    other methods converge to. ``split`` is the Strang split step, with the interaction
-    phase taken in float64 and reduced mod 2π, and the single-atom factors in closed form.
-    It comes in ``torch-ref`` (one multiply-add per atom) and ``torch-kron`` (five atoms
-    per batched 32x32 GEMM) implementations. ``krylov`` is a batched Lanczos step per
-    cell with per-row stopping, forward only.
+    other methods converge to. ``split`` is a symmetric splitting of each cell: Strang
+    (order 2) or Blanes and Moan's six-stage method (order 4), with the interaction phase
+    taken in float64 and reduced mod 2π, and the single-atom factors in closed form. It
+    comes in ``torch-ref`` (one multiply-add per atom) and ``torch-kron`` (five atoms per
+    batched 32x32 GEMM) implementations. ``krylov`` is a batched Lanczos step per cell
+    with per-row stopping, forward only.
   - |
-    ``split`` controls its own error: (4/3)·‖ψ_n − ψ_2n‖₂ at the end of the run, against
-    ``tol`` (1e-6 in complex128, 1e-4 in complex64). On every call, a probe pair on the
-    problem itself measures the truncation. The estimate adds the state's rounding, which
-    grows linearly with the number of steps (most visibly in complex64), and the number of
-    substeps is the smallest whose total meets ``tol``. When none does, it's the one with the
-    smallest total. Nothing is cached, so a result depends only on the problem and the
-    options. ``method="auto"`` uses ``split``, and switches to ``krylov`` only for runs
-    without gradients that would need too many substeps.
+    ``split`` controls its own error: 2^p/(2^p − 1)·‖ψ_n − ψ_2n‖₂ at the end of the run for
+    order p, against ``tol`` (1e-6 in complex128, 1e-4 in complex64). On every call, probe
+    pairs on the problem itself measure the truncation of each order, and the order that
+    needs fewer rotation layers runs; a probe run that already meets ``tol`` is the answer.
+    The estimate adds the state's rounding, which grows linearly with the number of steps
+    (most visibly in complex64), and the number of substeps is the smallest whose total
+    meets ``tol``. When none does, it's the one with the smallest total. Nothing is cached,
+    so a result depends only on the problem and the options. ``method="auto"`` uses
+    ``split``, and switches to ``krylov`` only for runs without gradients that would need
+    too many substeps.
   - |
     Exact gradients through ``split`` by the reversible adjoint: one autograd Function per
     run keeps only ψ(T), rebuilds the states on the way back, and returns the cotangents
-    of each cell's 2x2 factors, which autograd differentiates in closed form. Every
-    backward pass reports a certificate, ‖ψ₀^rebuilt − ψ₀‖₂. When it's above 1e-8
-    (complex128) or 1e-4 (complex64), the gradient is recomputed by √n checkpointing,
-    which ``gradient="checkpoint"`` also forces.
+    of each cell's 2x2 factors, which autograd differentiates in closed form. The backward
+    pass costs about 3-4x the forward. Every backward pass reports a certificate,
+    ‖ψ₀^rebuilt − ψ₀‖₂. When it's above 1e-8 (complex128) or 1e-4 (complex64), the gradient
+    is recomputed by √n checkpointing, which ``gradient="checkpoint"`` also forces.
   - |
     A precision policy and a memory model: complex128 on the CPU, complex64 storage with
     float64 phases, norms and reductions on CUDA, MPS refused. When complex64's rounding
-    would keep the estimate above ``tol``, ``precision="auto"`` runs in complex128 instead;
-    an explicit ``precision="single"`` keeps complex64 and says so in the report. The
-    engine estimates the memory a batch needs and refuses one that can't fit (by default 80%
-    of the free CUDA memory, or half of the RAM).
+    would keep the estimate above ``tol``, ``precision="auto"`` runs ``krylov`` in complex64
+    from 20 atoms when no gradient is needed (faster than double on an RTX 3090, and more
+    accurate), and complex128 otherwise; an explicit ``precision="single"`` keeps complex64
+    and says so in the report. The engine estimates the memory a batch needs and refuses
+    one that can't fit (by default 80% of the free CUDA memory, or half of the RAM).
   - |
     An optional fused Triton kernel for the split step on CUDA. It's used only after a
     one-time self-test against ``torch-kron``, and, for ``backend="auto"``, only at sizes
-    where a benchmark measured it faster. No sizes are listed yet, so ``auto`` doesn't
-    pick it.
+    where a benchmark measured it faster: on an RTX 3090, from 22 atoms, or from 20 atoms
+    with a batch of 16 or more.

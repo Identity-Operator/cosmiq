@@ -12,10 +12,9 @@ Only the forward step is fused. The backward sweep is `torch-kron`'s (`TritonBac
 inherits it), so its reductions are the 32 x 32 GEMMs (plan §2: Triton reductions are Stage 6).
 
 `gate` decides whether `split` may use it (plan §4.5): CUDA, Triton ≥ 3 importable, the run's
-size inside `THRESHOLDS` (empty until the GPU session fills it, so `auto` never picks it
-yet), an estimated stepping time at least 10x a fixed compile and self-test time, and the
-one-time self-test against `torch-kron` passed. The choice depends on the problem, the
-options and the device only.
+size inside `THRESHOLDS` (measured per GPU class), an estimated stepping time at least 10x a
+fixed compile and self-test time, and the one-time self-test against `torch-kron` passed. The
+choice depends on the problem, the options and the device only.
 
 Everything that needs Triton is in `_triton_kernel.py`, imported lazily: the jitted pass and
 the launches. This module plans them and runs without Triton.
@@ -32,9 +31,12 @@ import torch
 from cosmiq.emulator._hamiltonian import interaction_diagonal, single_atom_u
 from cosmiq.emulator._split import KronBackend, Phases, Runner
 
-THRESHOLDS: dict[str, tuple[tuple[int, int, int], ...]] = {}
+THRESHOLDS: dict[str, tuple[tuple[int, int, int], ...]] = {
+    "RTX 3090": ((22, 30, 1), (20, 30, 16)),
+}
 """GPU class (a substring of the CUDA device name) → (first N, last N, smallest B) ranges where
-the GPU session measured Triton at least 1.3x faster than `torch-kron`. Empty: not measured."""
+the GPU session measured Triton at least 1.3x faster than `torch-kron`. RTX 3090 (26 Oct
+2026): 1.9-2.0x from N = 22 at B = 1, and from N = 20 at B = 16."""
 ASSUMED_BANDWIDTH = 5e11
 """Bytes/s behind the stepping-time estimate (an RTX 3090 copies at 846e9)."""
 COMPILE_SECONDS = 5.0

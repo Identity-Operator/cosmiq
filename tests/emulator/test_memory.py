@@ -88,3 +88,9 @@ def test_dense_and_krylov() -> None:
         20, 1, shared_positions=True, requires_grad=False, method="krylov", backend="", dtype=C128
     )
     assert krylov > (_memory.KRYLOV_M_MAX + 3) * (16 << 20)
+
+
+def test_each_phase_array_counts_twice_with_a_gradient() -> None:
+    plain = split(20, 1, requires_grad=True)
+    five = split(20, 1, requires_grad=True, phase_arrays=5)
+    assert five - plain == 2 * 3 * (16 << 20)  # three more arrays, and their conjugates

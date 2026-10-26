@@ -27,6 +27,7 @@ from cosmiq.emulator._triton import (
 )
 
 F64, C64, C128 = torch.float64, torch.complex64, torch.complex128
+MEASURED = dict(_triton.THRESHOLDS)  # before the fixture empties it
 CUDA = torch.device("cuda")
 
 
@@ -62,7 +63,19 @@ def test_the_factors_go_in_bit_order() -> None:
         assert torch.equal(op, u[:, c].flip(1).to(C64))
 
 
-def test_the_threshold_table_is_empty_until_measured(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_rtx_3090_thresholds_are_the_gpu_sessions(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_triton, "THRESHOLDS", MEASURED)
+    name = "NVIDIA GeForce RTX 3090"
+    assert in_table(name, 22, 1)
+    assert in_table(name, 26, 1)
+    assert not in_table(name, 21, 1)
+    assert in_table(name, 20, 16)
+    assert not in_table(name, 20, 15)
+    assert not in_table(name, 19, 64)
+    assert not in_table("NVIDIA A100-SXM4-80GB", 24, 1)  # not measured
+
+
+def test_the_threshold_table_matches_by_gpu_class(monkeypatch: pytest.MonkeyPatch) -> None:
     assert not in_table("NVIDIA GeForce RTX 3090", 24, 1)
     monkeypatch.setattr(_triton, "THRESHOLDS", {"RTX 3090": ((20, 26, 1),), "A100": ((22, 28, 8),)})
     assert in_table("NVIDIA GeForce RTX 3090", 24, 1)
@@ -242,7 +255,7 @@ def test_the_fused_step_matches_kron(
     kernel_device: torch.device, atoms: int, per_row: bool, dtype: torch.dtype
 ) -> None:
     u, psi, phases, n_sub = random_run(atoms, 3, per_row, kernel_device)
-    phases = Phases(phases.half.to(dtype), phases.full.to(dtype))
+    phases = phases.to(dtype)
     expected = integrate(KronBackend(atoms), u, psi.to(dtype), phases, n_sub)
     got = integrate(TritonBackend(atoms), u, psi.to(dtype), phases, n_sub)
     tol = 1e-5 if dtype == C64 else 1e-12

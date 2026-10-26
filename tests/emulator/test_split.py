@@ -1,5 +1,6 @@
 """`split`: the merged step sequence, its two torch backends, and the error control."""
 
+import math
 from collections.abc import Callable
 
 import pytest
@@ -249,3 +250,121 @@ def test_a_result_does_not_depend_on_what_ran_before(
         second.info.n_sub,
         second.info.error_estimate,
     )
+
+
+# --- the schemes -------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "scheme", [_split.STRANG, _split.YOSHIDA, _split.SUZUKI, _split.BLANES_MOAN]
+)
+def test_every_scheme_is_a_symmetric_splitting_of_one_substep(scheme: _split.Scheme) -> None:
+    assert sum(scheme.rotations) == pytest.approx(1.0)
+    assert sum(scheme.phases) == pytest.approx(1.0)
+    assert scheme.rotations == scheme.rotations[::-1]
+    assert scheme.phases == scheme.phases[::-1]
+    assert len(scheme.phases) == scheme.stages + 1
+    assert scheme.merged == pytest.approx(2 * scheme.phases[0])
+    assert len(set(scheme.phase_weights)) == len(scheme.phase_weights)
+    assert scheme.reach == max(abs(b) for b in scheme.rotations)
+
+
+def scheme_errors(scheme: _split.Scheme, p: Problem, ns: tuple[int, ...]) -> list[float]:
+    exact = evolve_dense(p)
+    v = interaction_diagonal(p.positions, p.c6)
+    out = []
+    for n in ns:
+        tau = p.dt / n
+        u = _split.scheme_u(p.omega, p.phase, p.detuning, tau, scheme)
+        phases = Phases.build(v, tau, C128, scheme)
+        state = integrate(KronBackend(p.n_atoms), u, initial_state(p, C128), phases, n, scheme)
+        out.append(float((state - exact).norm()))
+    return out
+
+
+def test_the_fourth_order_schemes_are_fourth_order_and_blanes_moan_is_cheapest() -> None:
+    p = drive(4, cells=20, scale=1.0, spacing=5.0, jitter=0.0)
+    layers = {}
+    for scheme in (_split.YOSHIDA, _split.SUZUKI, _split.BLANES_MOAN):
+        coarse, fine = scheme_errors(scheme, p, (2, 4))
+        assert coarse / fine == pytest.approx(16.0, rel=0.1)  # order 3 or 5 would be 8 or 32
+        layers[scheme.name] = (fine * 4**4 / 1e-8) ** 0.25 * scheme.stages  # layers for 1e-8
+    # On the benchmark's P-a sweep and most random drives Blanes-Moan needs the fewest layers
+    # (about 0.7x Suzuki's, 0.4x Yoshida's); on a single random drive it's within 20% of Suzuki.
+    assert _split.FOURTH is _split.BLANES_MOAN
+    assert layers["Blanes-Moan S6"] < layers["Yoshida"]
+    assert layers["Blanes-Moan S6"] < 1.2 * layers["Suzuki"]
+    coarse, fine = scheme_errors(_split.STRANG, p, (2, 4))
+    assert coarse / fine == pytest.approx(4.0, rel=0.05)
+
+
+def test_u_comes_per_rotation_weight_and_phases_per_phase_weight() -> None:
+    p = random_problem(3, 2, 2, per_row=True, seed=5)
+    scheme = _split.BLANES_MOAN
+    u = _split.scheme_u(p.omega, p.phase, p.detuning, 0.001, scheme)
+    assert u.shape == (3, 2, 2, 3, 2, 2)
+    for w, b in enumerate(scheme.rotation_weights):
+        assert torch.allclose(u[w], single_atom_u(p.omega, p.phase, p.detuning, 0.001 * b))
+    v = interaction_diagonal(p.positions, p.c6)
+    phases = Phases.build(v, 0.001, C128, scheme)
+    assert set(phases.arrays) == set(scheme.phase_weights)
+    assert torch.allclose(phases[scheme.merged], torch.exp(-1j * 0.001 * scheme.merged * v))
+    assert phases.to(C64)[scheme.merged].dtype == C64
+    assert torch.equal(phases.conj()[scheme.merged], phases[scheme.merged].conj())
+
+
+def test_a_fourth_order_run_resumes_anywhere(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_split, "BLOCK", 2)
+    p = random_problem(4, 5, 2, per_row=False, seed=6)
+    scheme = _split.BLANES_MOAN
+    v = interaction_diagonal(p.positions, p.c6)
+    u = _split.scheme_u(p.omega, p.phase, p.detuning, p.dt / 2, scheme)
+    steps = Steps(RefBackend(4), u, Phases.build(v, p.dt / 2, C128, scheme), 2, C128, scheme)
+    assert steps.count == 5 * 2 * 6
+    whole = steps.forward(initial_state(p, C128).clone(), 0, steps.count)
+    x = steps.forward(initial_state(p, C128).clone(), 0, 17)
+    assert torch.allclose(steps.forward(x.clone(), 17, steps.count), whole, atol=1e-13)
+
+
+def test_order_four_richardson() -> None:
+    calls: list[int] = []
+
+    def run_n(n: int) -> torch.Tensor:  # ψ_n = 1 + scale/n⁴: the estimate is exactly scale/n⁴
+        calls.append(n)
+        return torch.full((1, 1), 1.0 + 3e-6 / n**4, dtype=C128)
+
+    choice = choose_n_sub(
+        bound=(1.0, 1.0, 0.0), dt=0.004, tol=1e-9, rounding=1e-30, run=run_n, order=4
+    )
+    assert calls == [1, 2]
+    assert choice.n_sub == math.ceil((3e-6 / 1e-9) ** 0.25)  # 8
+    assert choice.error == pytest.approx(3e-6 / 8**4)
+
+
+def test_a_probe_run_that_already_meets_tol_is_used() -> None:
+    # n_sub 3 is enough; the probe's fine run (4) is there and meets tol too.
+    up = choose(5e-6, 1e-6, [], bound=(500.0, 0.0, 0.0))  # probe at 2 and 4
+    assert (up.probe, up.n_sub) == (2, 4)
+    assert up.state is not None
+    assert up.error == pytest.approx(5e-6 / 16)
+    # n_sub 1 is enough; the probe's coarse run (2) is the cheapest one there.
+    down = choose(1e-7, 1e-6, [], bound=(500.0, 0.0, 0.0))
+    assert (down.n_sub, down.state is not None) == (2, True)
+    # With heavy rounding the fine run would miss tol (1.14e-6 at 4): n_sub 3, run afresh.
+    fresh = choose(2e-6, 1e-6, [], bound=(500.0, 0.0, 0.0), rounding=2.53e-7)
+    assert (fresh.n_sub, fresh.state) == (3, None)
+
+
+def test_a_quick_look_does_not_grow() -> None:
+    calls: list[int] = []
+    quick = choose_n_sub(
+        bound=(1.0, 1.0, 0.0),
+        dt=0.004,
+        tol=1e-6,
+        rounding=1e-30,
+        run=synthetic(1.0, calls),
+        grow=False,
+    )
+    assert calls == [1, 2]
+    assert not quick.settled
+    assert choose(1e-4, 1e-6, []).settled

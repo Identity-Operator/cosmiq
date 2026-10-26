@@ -68,8 +68,9 @@ def function_split(
     dtype: torch.dtype = C128,
     record: EngineInfo | None = None,
     max_memory: int = 1 << 40,
+    scheme: _split.Scheme = _split.STRANG,
 ) -> torch.Tensor:
-    steps = Steps(backend, u.detach(), phases, N_SUB, dtype)
+    steps = Steps(backend, u.detach(), phases, N_SUB, dtype, scheme)
     initial = None if psi0 is None else psi0.to(dtype)
     run = Run(
         steps, initial, record or info(), mode, 1e-8 if dtype == C128 else 1e-4, 1 << 20, max_memory
@@ -107,7 +108,7 @@ def test_complex64_storage_keeps_the_gradient_to_single_precision() -> None:
     (double,) = torch.autograd.grad(
         loss_of(function_split(leaf, psi0, phases, KronBackend(3))), [leaf]
     )
-    single_phases = Phases(phases.half.to(C64), phases.full.to(C64))
+    single_phases = phases.to(C64)
     record = info()
     state = function_split(leaf, psi0, single_phases, KronBackend(3), dtype=C64, record=record)
     assert state.dtype == C64
@@ -156,7 +157,7 @@ class _Drifting(BackRunner):
 
     def back(self, op: object, acc: object | None) -> None:
         self.inner.back(op, acc)
-        self.inner.state[:, 0].mul_(1 + 1e-6)
+        self.inner.state[0].mul_(1 + 1e-6)  # ψ̄, the rebuilt state
 
 
 class _DriftingKron(KronBackend):
@@ -221,3 +222,53 @@ def test_a_second_order_gradient_is_refused() -> None:
     (first,) = torch.autograd.grad(loss_of(state), [leaf], create_graph=True)
     with pytest.raises(RuntimeError, match="once_differentiable"):
         torch.autograd.backward(first.abs().sum())
+
+
+def autograd_scheme(
+    u: torch.Tensor, psi0: torch.Tensor, phases: Phases, scheme: _split.Scheme
+) -> torch.Tensor:
+    """A scheme's step sequence, unmerged and out of place, for plain autograd: u is
+    [W, B, n_t, N, 2, 2], one set per rotation weight."""
+    weights = scheme.rotation_weights
+    x = psi0
+    for k in range(u.shape[2]):
+        for _ in range(N_SUB):
+            x = x * phases[scheme.phases[0]]
+            for b, c in zip(scheme.rotations, scheme.phases[1:], strict=True):
+                x = ref_rotate(x, u[weights.index(b), :, k]) * phases[c]
+    return x
+
+
+@pytest.mark.parametrize("make", [RefBackend, KronBackend])
+@pytest.mark.parametrize("mode", ["adjoint", "checkpoint"])
+def test_fourth_order_cotangents_are_autograds(
+    make: Callable[[int], _split.Backend], mode: str
+) -> None:
+    scheme = _split.FOURTH
+    g = torch.Generator().manual_seed(13)
+    omega = 4.0 + 8.0 * torch.rand(2, 3, 3, generator=g, dtype=F64)
+    phase = torch.rand(2, 3, generator=g, dtype=F64)
+    detuning = 20.0 * torch.rand(2, 3, 3, generator=g, dtype=F64) - 10.0
+    positions = torch.tensor([[[0.0, 0.0], [6.0, 0.0], [12.0, 0.5]]], dtype=F64)
+    tau = 0.004 / N_SUB
+    u = _split.scheme_u(omega, phase, detuning, tau, scheme)
+    phases = Phases.build(interaction_diagonal(positions, C6), tau, C128, scheme)
+    psi0 = torch.randn(2, 8, dtype=C128, generator=g)
+    leaves = [
+        u.detach().requires_grad_(),
+        (psi0 / psi0.norm(dim=-1, keepdim=True)).requires_grad_(),
+    ]
+    expected = torch.autograd.grad(
+        loss_of(autograd_scheme(leaves[0], leaves[1], phases, scheme)), leaves
+    )
+    record = info()
+    state = function_split(
+        leaves[0], leaves[1], phases, make(3), mode=mode, record=record, scheme=scheme
+    )
+    assert torch.allclose(
+        state, autograd_scheme(leaves[0], leaves[1], phases, scheme).detach(), atol=1e-13
+    )
+    got = torch.autograd.grad(loss_of(state), leaves)
+    for a, b in zip(got, expected, strict=True):
+        assert torch.allclose(a, b, atol=1e-12)
+    assert record.gradient_mode == mode

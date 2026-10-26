@@ -41,9 +41,11 @@ def estimate(
     n_cells: int | None = None,
     n_steps: int | None = None,
     checkpoint: bool = False,
+    phase_arrays: int = 2,
 ) -> int:
     """Peak bytes for one `evolve`. `n_cells` (dense with grad) and `n_steps` (checkpointing)
-    refine it when they're known."""
+    refine it when they're known; `phase_arrays` is the split scheme's distinct phases (2 for
+    Strang), each [P, D], and doubled by their conjugates in a backward pass."""
     size = 1 << n_atoms
     item = torch.empty((), dtype=dtype).element_size()
     rows = 1 if shared_positions else batch
@@ -55,7 +57,7 @@ def estimate(
         return OVERHEAD + v + 8 * matrix + saved + 3 * batch * size * 16
     if method == "krylov":
         return OVERHEAD + v + batch * size * item // 2 + (KRYLOV_M_MAX + 3) * state
-    phases = 2 * rows * size * item
+    phases = phase_arrays * rows * size * item
     forward = (4 if backend == "torch-ref" else 3) + 2
     peak = v + 2 * phases + forward * state
     if requires_grad:

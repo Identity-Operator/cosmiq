@@ -84,9 +84,10 @@ def test_split_reports_its_choices_and_estimates_on_every_call() -> None:
     assert first.re_estimated
     assert first.estimate_seconds > 0.0
     assert first.notes[0] == "precision auto: complex128 on cpu"
-    assert first.notes[1] == "n_sub estimated: probe pair at 1 and 2"
-    assert first.notes[2].startswith("method auto: split (n_sub")
-    assert first.notes[3] == "backend auto: torch-kron (triton off: no CUDA)"
+    assert first.notes[1].startswith("order ")
+    assert first.notes[2].startswith("n_sub estimated: probe pair at ")
+    assert first.notes[3].startswith("method auto: split (")
+    assert first.notes[4] == "backend auto: torch-kron (triton off: no CUDA)"
     again = evolve(p, EngineOptions(tol=1e-6)).info
     assert again.re_estimated
     assert (again.n_sub, again.error_estimate, again.notes) == (
@@ -365,3 +366,89 @@ def test_a_short_single_run_meets_tol_without_notes() -> None:
     assert info.error_estimate is not None
     assert info.error_estimate <= 1e-4
     assert not any("rounding" in n for n in info.notes)
+
+
+def strong_run(cells: int = 200) -> Problem:
+    """A 4-atom chain at 5.5 µm on 5 ns cells: Strang's first probe pair isn't asymptotic."""
+    g = torch.Generator().manual_seed(21)
+    grid = torch.stack([5.5 * torch.arange(4, dtype=F64), torch.zeros(4, dtype=F64)], 1)
+    return Problem(
+        dt=0.005,
+        omega=4 + 8 * torch.rand(1, cells, 4, generator=g, dtype=F64),
+        phase=torch.zeros(1, cells, dtype=F64),
+        detuning=40 * torch.rand(1, cells, 4, generator=g, dtype=F64) - 20,
+        positions=grid[None],
+        c6=C6,
+    )
+
+
+def test_the_order_follows_the_cost() -> None:
+    loose = evolve(chain(3), EngineOptions(tol=1e-3)).info
+    assert any(n.startswith("order 2 (Strang)") for n in loose.notes)
+    tight = evolve(chain(3), EngineOptions(tol=1e-9)).info
+    assert any(n.startswith("order 4 (Blanes-Moan S6)") for n in tight.notes)
+
+
+@pytest.mark.parametrize("orders", [(2,), (4,)])
+def test_the_orders_can_be_restricted(
+    monkeypatch: pytest.MonkeyPatch, orders: tuple[int, ...]
+) -> None:
+    monkeypatch.setattr(_engine, "ORDERS", orders)
+    p = chain(3, cells=10)
+    evolution = evolve(p, EngineOptions(tol=1e-9))
+    assert any(n.startswith(f"order {orders[0]} ") for n in evolution.info.notes)
+    exact = evolve(p, EngineOptions(method="dense")).state
+    assert torch.allclose(evolution.state, exact, atol=1e-8)
+
+
+def test_a_strang_quick_look_is_settled_before_strang_can_win(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_split, "ASYMPTOTIC", 1e-3)  # Strang's first pair (4e-3) isn't settled
+    p = strong_run()
+    chosen = evolve(p, EngineOptions(tol=1e-6)).info
+    assert any(n.startswith("order 4") for n in chosen.notes)
+    monkeypatch.setattr(_engine, "_better", lambda *args: False)  # as if Strang were cheaper
+    strang = evolve(p, EngineOptions(tol=1e-6))
+    assert any(
+        n.startswith("order 2 (Strang): n_sub") and "against order 4" in n
+        for n in strang.info.notes
+    )
+    exact = evolve(p, EngineOptions(method="dense")).state
+    assert float((strang.state - exact).norm()) <= 1e-6
+
+
+def test_an_unsettled_cheap_strang_is_settled(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_split, "ASYMPTOTIC", 0.0)  # every first pair counts as unsettled
+    p = chain(3, cells=20)
+    evolution = evolve(p, EngineOptions(tol=1e-5))
+    info = evolution.info
+    assert info.notes[1].startswith("order 2 (Strang)")
+    exact = evolve(p, EngineOptions(method="dense")).state
+    assert info.error_estimate is not None
+    worst_row = float((evolution.state - exact).norm(dim=-1).max())  # the estimate is per row
+    assert worst_row <= info.error_estimate <= 1e-5
+
+
+def test_auto_takes_krylov_in_single_for_many_atoms(monkeypatch: pytest.MonkeyPatch) -> None:
+    cuda_policy(monkeypatch)
+    monkeypatch.setattr(_engine, "KRYLOV_SINGLE_FROM", 2)  # the GPU rule starts at N = 20
+    p = long_run(cells=300)
+    evolution = evolve(p, EngineOptions(tol=2e-5))  # split's rounding alone is 2.5e-5 a layer
+    info = evolution.info
+    assert (info.method, info.dtype) == ("krylov", "complex64")
+    assert any(n.endswith("; using krylov in complex64") for n in info.notes)
+    exact = evolve(p, EngineOptions(method="dense")).state
+    assert info.error_estimate is not None
+    assert float((evolution.state.to(C128) - exact).norm()) <= info.error_estimate
+
+
+def test_better_meets_first_then_cost_then_error() -> None:
+    def choice(n_sub: int, error: float, meets: bool) -> _split.Choice:
+        return _split.Choice(n_sub, error, 0.0, None, 1, meets)
+
+    strang, fourth = _split.STRANG, _split.FOURTH
+    assert _engine._better(choice(9, 1e-3, True), fourth, choice(5, 1e-5, False), strang)
+    assert not _engine._better(choice(2, 1e-7, True), fourth, choice(11, 1e-7, True), strang)
+    assert _engine._better(choice(1, 1e-7, True), fourth, choice(7, 1e-7, True), strang)
+    assert _engine._better(choice(1, 1e-3, False), fourth, choice(7, 2e-3, False), strang)

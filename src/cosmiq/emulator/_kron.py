@@ -9,17 +9,18 @@ GEMM applies it to every row at once, with no permute copy, by a cyclic layout:
   down is the lowest;
 - after every group, the bits are back in their order.
 
-The adjoint's reductions ride on the same layout: when group g is lowest, ψ^H·λ over Y is one
+The adjoint's reductions ride on the same layout: when group g is lowest, λᵀ·ψ̄ over Y is one
 [B, K, K] GEMM, and its partial traces give each atom's 2 x 2 (plan §3, audit m1). The inverses
-already applied to the other groups don't change it, since they act on both ψ and λ.
+already applied to the other groups don't change it, since they act on both ψ and λ. The
+sweep carries ψ̄, the conjugated state, so that GEMM has no conjugate operand to copy.
 """
 
 import torch
 
-from cosmiq.emulator._precision import CHUNK
-
 GROUP = 5
 """Atoms per GEMM: 32 x 32 matrices."""
+REDUCE_ROWS = 1024
+"""complex64 reductions add up this many amplitudes in float32 before the float64 sum."""
 
 
 def groups(atoms: int, size: int = GROUP) -> list[tuple[int, int]]:
@@ -50,8 +51,9 @@ def kron_factors(u: torch.Tensor, plan: list[tuple[int, int]]) -> list[torch.Ten
 class Cyclic:
     """A state and a spare buffer, with the views that run a plan's GEMMs between them.
 
-    `state` is [R, D], or [B, 2, D] for the backward sweep's pair (ψ, λ), whose GEMMs then
-    take [2B, K, K] matrices. The views are made once, so a step is only its GEMMs."""
+    `state` is [R, D], or [2, B, D] for the backward sweep's pair (ψ̄, λ), whose GEMMs then
+    take [2B, K, K] matrices (ψ̄'s rows first). The views are made once, so a step is only its
+    GEMMs, and for the pair its reductions."""
 
     def __init__(self, state: torch.Tensor, plan: list[tuple[int, int]]) -> None:
         self.buffers = (state, torch.empty_like(state))
@@ -61,9 +63,9 @@ class Cyclic:
         rows = state.numel() // size
         order = list(range(len(plan) - 1, -1, -1))
         self.gemms: list[list[tuple[int, torch.Tensor, torch.Tensor]]] = []
-        self.halves: list[list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]]] = []
+        self.reductions: list[list[_Reduction]] = []
         for first in (0, 1):
-            gemms, halves = [], []
+            gemms, reductions = [], []
             for t, g in enumerate(order):
                 k = 1 << plan[g][1]
                 src = self.buffers[first ^ (t % 2)]
@@ -72,48 +74,65 @@ class Cyclic:
                     (g, src.view(rows, size // k, k).transpose(1, 2), dst.view(rows, k, -1))
                 )
                 if state.dim() == 3:
-                    view = src.view(state.shape[0], 2, size // k, k)
-                    halves.append((view[:, 0], view[:, 1], view[:, 0].mH))
+                    view = src.view(2, state.shape[1], size // k, k)
+                    reductions.append(_Reduction(view[0], view[1]))
             self.gemms.append(gemms)
-            self.halves.append(halves)
+            self.reductions.append(reductions)
 
     @property
     def state(self) -> torch.Tensor:
         return self.buffers[self.current]
 
     def apply(self, mats: list[torch.Tensor], acc: list[torch.Tensor] | None = None) -> None:
-        """state ← (⊗_g M_g)·state. With `acc` (pairs only), first adds ψ^H·λ over the
+        """state ← (⊗_g M_g)·state. With `acc` (pairs only), first adds λᵀ·ψ̄ over the
         spectator bits into acc[g] [B, K, K] for every group."""
         for t, (g, src, dst) in enumerate(self.gemms[self.current]):
             if acc is not None:
-                psi, lam, psi_h = self.halves[self.current][t]
-                reduce_into(acc[g], psi, lam, psi_h)
+                self.reductions[self.current][t].into(acc[g])
             torch.bmm(mats[g], src, out=dst)
         self.current ^= self.flips
 
 
-def reduce_into(
-    acc: torch.Tensor, psi: torch.Tensor, lam: torch.Tensor, psi_h: torch.Tensor | None = None
-) -> None:
-    """acc += ψ^H·λ for [B, Y, K] views, in complex128 (complex64 is widened in chunks).
-    `psi_h`, when given, is ψ.mH, made once."""
-    if psi.dtype == torch.complex128:
-        acc.baddbmm_(psi.mH if psi_h is None else psi_h, lam)
-        return
-    rows = max(1, CHUNK // psi.shape[-1])
-    for start in range(0, psi.shape[1], rows):
-        a = psi[:, start : start + rows].to(torch.complex128)
-        b = lam[:, start : start + rows].to(torch.complex128)
-        acc.baddbmm_(a.mH, b)
+class _Reduction:
+    """G_g += λᵀ·ψ̄ for one group's [B, Y, K] views: one GEMM, with no conjugate operand.
+
+    complex128 accumulates in place. complex64 multiplies in float32 over runs of
+    `REDUCE_ROWS` amplitudes, and sums the runs' results in float64: one GEMM and one sum,
+    not a widened copy of the states."""
+
+    def __init__(self, psi_bar: torch.Tensor, lam: torch.Tensor) -> None:
+        batch, rows, k = psi_bar.shape
+        self.wide = psi_bar.dtype == torch.complex128
+        if self.wide:
+            self.lam_t, self.psi_bar = lam.transpose(1, 2), psi_bar
+            return
+        run = min(rows, REDUCE_ROWS)
+        self.runs = rows // run
+        self.lam_t = lam.reshape(batch * self.runs, run, k).transpose(1, 2)
+        self.psi_bar = psi_bar.reshape(batch * self.runs, run, k)
+        self.part = torch.empty(batch * self.runs, k, k, dtype=psi_bar.dtype, device=psi_bar.device)
+        self.shape = (batch, self.runs, k, k)
+
+    def into(self, acc: torch.Tensor) -> None:
+        if self.wide:
+            acc.baddbmm_(self.lam_t, self.psi_bar)
+            return
+        torch.bmm(self.lam_t, self.psi_bar, out=self.part)
+        if self.runs == 1:
+            acc += self.part
+        else:
+            acc += self.part.view(self.shape).sum(1, dtype=torch.complex128)
 
 
 def atom_traces(acc: list[torch.Tensor], plan: list[tuple[int, int]]) -> torch.Tensor:
-    """Gᵢ = Tr_{≠i}(λ·ψ^H), [B, N, 2, 2], from every group's ψ^H·λ (acc[g] = G_gᵀ)."""
+    """Gᵢ = Tr_{≠i}(λ·ψ^H), [R, N, 2, 2], from every group's accumulated G_g [R, K, K]."""
     out = []
-    for (_, k), a in zip(plan, acc, strict=True):
-        g = a.transpose(-1, -2)
+    for (_, k), g in zip(plan, acc, strict=True):
+        rows = g.shape[0]
         for t in range(k):
             above, below = 1 << t, 1 << (k - 1 - t)
-            view = g.reshape(g.shape[0], above, 2, below, above, 2, below)
-            out.append(torch.einsum("bajcakc->bjk", view))
+            view = g.view(rows, above, 2, below, above, 2, below)
+            # The diagonal over the other atoms' indices, summed: [R, 2, 2].
+            diagonal = torch.diagonal(torch.diagonal(view, dim1=1, dim2=4), dim1=2, dim2=4)
+            out.append(diagonal.sum((-1, -2)))
     return torch.stack(out, 1)

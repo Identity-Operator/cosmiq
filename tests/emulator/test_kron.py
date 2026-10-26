@@ -4,8 +4,8 @@ import pytest
 import torch
 
 from cosmiq.emulator import _kron
-from cosmiq.emulator._kron import Cyclic, atom_traces, groups, kron_factors, reduce_into
-from cosmiq.emulator._split import ref_rotate
+from cosmiq.emulator._kron import Cyclic, atom_traces, groups, kron_factors
+from cosmiq.emulator._split import inverse_pair, ref_rotate
 
 C64, C128 = torch.complex64, torch.complex128
 
@@ -54,46 +54,41 @@ def test_the_cyclic_gemms_match_one_einsum_per_atom(atoms: int) -> None:
     assert torch.allclose(cyclic.state, ref_rotate(ref_rotate(x, u), u), atol=1e-12)
 
 
+def pair_inverses(u: torch.Tensor, plan: list[tuple[int, int]]) -> list[torch.Tensor]:
+    """[2B, K, K]: the inverse layer's factors for ψ̄ (rows first) and λ, as the sweep has."""
+    return [m.reshape(-1, m.shape[-1], m.shape[-1]) for m in kron_factors(inverse_pair(u), plan)]
+
+
 @pytest.mark.parametrize("atoms", [2, 7, 11])
-def test_the_inverse_and_its_reductions(atoms: int) -> None:
+@pytest.mark.parametrize("dtype", [C128, C64])
+def test_the_inverse_and_its_reductions(
+    monkeypatch: pytest.MonkeyPatch, atoms: int, dtype: torch.dtype
+) -> None:
+    monkeypatch.setattr(_kron, "REDUCE_ROWS", 4)  # several float32 runs in complex64
     batch = 2
     u = unitaries(batch, atoms, seed=10 + atoms)
     plan = groups(atoms)
-    pair = torch.stack([states(batch, atoms, 1), states(batch, atoms, 2)], 1)
-    inverses = [
-        m.unsqueeze(1).expand(-1, 2, -1, -1).reshape(2 * batch, m.shape[-1], m.shape[-1])
-        for m in kron_factors(u.mH.resolve_conj(), plan)
-    ]
+    psi, lam = states(batch, atoms, 1), states(batch, atoms, 2)
+    pair = torch.stack([psi.conj(), lam], 0).to(dtype)
     acc = [torch.zeros(batch, 1 << k, 1 << k, dtype=C128) for _, k in plan]
     cyclic = Cyclic(pair.clone(), plan)
-    cyclic.apply(inverses, acc)
-    out = cyclic.state
-    back = torch.stack([ref_rotate(pair[:, 0], u.mH), ref_rotate(pair[:, 1], u.mH)], 1)
-    assert torch.allclose(out, back, atol=1e-12)
+    cyclic.apply([m.to(dtype) for m in pair_inverses(u, plan)], acc)
+    tol = 1e-12 if dtype == C128 else 1e-5
+    back_psi, back_lam = ref_rotate(psi, u.mH), ref_rotate(lam, u.mH)
+    assert torch.allclose(cyclic.state[0].to(C128), back_psi.conj(), atol=tol)
+    assert torch.allclose(cyclic.state[1].to(C128), back_lam, atol=tol)
     # Gᵢ = Tr_{≠i}(λ·ψ^H) at the layer's output, atom by atom.
     traces = atom_traces(acc, plan)
     for i in range(atoms):
         shape = (batch, 1 << i, 2, 1 << (atoms - 1 - i))
-        psi, lam = pair[:, 0].reshape(shape), pair[:, 1].reshape(shape)
-        expected = torch.einsum("bajm,bakm->bjk", lam, psi.conj())
-        assert torch.allclose(traces[:, i], expected, atol=1e-12)
+        expected = torch.einsum("bajm,bakm->bjk", lam.reshape(shape), psi.reshape(shape).conj())
+        assert torch.allclose(traces[:, i], expected, atol=100 * tol)
 
 
 def test_no_reductions_without_an_accumulator() -> None:
     u = unitaries(1, 3, seed=3)
     plan = groups(3)
-    pair = torch.stack([states(1, 3, 4), states(1, 3, 5)], 1)
-    inverses = [m.expand(2, -1, -1).contiguous() for m in kron_factors(u.mH.resolve_conj(), plan)]
+    pair = torch.stack([states(1, 3, 4), states(1, 3, 5)], 0)
     cyclic = Cyclic(pair.clone(), plan)
-    cyclic.apply(inverses)
-    assert torch.allclose(cyclic.state[:, 0], ref_rotate(pair[:, 0], u.mH))
-
-
-def test_complex64_reductions_accumulate_in_complex128(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(_kron, "CHUNK", 64)  # 2 rows of 32 per chunk
-    g = torch.Generator().manual_seed(6)
-    psi = torch.randn(2, 9, 32, dtype=C64, generator=g)
-    lam = torch.randn(2, 9, 32, dtype=C64, generator=g)
-    acc = torch.zeros(2, 32, 32, dtype=C128)
-    reduce_into(acc, psi, lam)
-    assert torch.allclose(acc, psi.to(C128).mH @ lam.to(C128), atol=1e-12)
+    cyclic.apply(pair_inverses(u, plan))
+    assert torch.allclose(cyclic.state[1], ref_rotate(pair[1], u.mH))
