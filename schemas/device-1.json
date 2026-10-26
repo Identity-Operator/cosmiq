@@ -61,19 +61,22 @@
     },
     "Calibration": {
       "additionalProperties": false,
+      "description": "A timestamped snapshot of a device's noise. Each key of `values` has a fixed unit and\nrange (cosmiq.emulator.NoiseModel.KEYS lists them); anything else is refused when the\nspec loads.",
       "properties": {
         "id": {
           "title": "Id",
           "type": "string"
         },
         "valid_from": {
-          "description": "ISO 8601 UTC",
+          "description": "ISO 8601 with a time zone, required (2026-10-25T00:00:00Z); read and written in UTC",
+          "format": "date-time",
           "title": "Valid From",
           "type": "string"
         },
         "valid_until": {
           "anyOf": [
             {
+              "format": "date-time",
               "type": "string"
             },
             {
@@ -81,11 +84,34 @@
             }
           ],
           "default": null,
+          "description": "ISO 8601 with a time zone, like valid_from",
           "title": "Valid Until"
         },
         "values": {
           "additionalProperties": {
             "$ref": "#/$defs/CalibrationValue"
+          },
+          "propertyNames": {
+            "enum": [
+              "coherence.dephasing_rate",
+              "coherence.t1_rydberg",
+              "filling.vacancy_probability",
+              "laser.amplitude_sigma",
+              "laser.detuning_offset_sigma",
+              "laser.detuning_sigma",
+              "laser.waist",
+              "local.crosstalk",
+              "local.weight_sigma",
+              "loss.sequence_probability",
+              "ramp.rabi_correction_100ns",
+              "ramp.rabi_correction_50ns",
+              "ramp.rabi_correction_75ns",
+              "spam.false_negative",
+              "spam.false_positive",
+              "spam.preparation_error",
+              "thermal.doppler_sigma",
+              "thermal.position_sigma"
+            ]
           },
           "title": "Values",
           "type": "object"

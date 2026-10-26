@@ -1,0 +1,186 @@
+"""The contract between the emulator's front end and its engine (Stage 2, WP0).
+
+The front end (`_api`, `_noise`, `_observables`, `_sampling`) turns a schedule and a noise
+model into a `Problem`: per-cell, per-atom drive tensors for every batch row, plus the atom
+positions. The engine (`_engine` and the modules behind it) evolves a `Problem` and knows
+nothing about devices, noise, observables or shots.
+
+Units are cosmiq's: µs, µm, rad/µs, rad, rad·µm⁶/µs. The basis is `CONVENTIONS.state_order`:
+index b = Σᵢ sᵢ·2^(N-1-i), with sᵢ = 0 for g and 1 for r, so atom 0 is the most significant bit.
+
+Within cell k (length `dt`, cells back to back from t = 0), atom i feels the constant
+single-atom Hamiltonian, in the (g, r) basis:
+
+    hᵢ = [[ 0,                     omega[b,k,i]·e^{-i·phase[b,k]}/2 ],
+          [ omega[b,k,i]·e^{+i·phase[b,k]}/2,    -detuning[b,k,i]   ]]
+
+plus the interaction diagonal V = Σ_{i<j} c6/|rᵢ - rⱼ|⁶·sᵢsⱼ. An atom with `omega` = 0 in
+every cell stays in g and never interacts: that's how the front end masks out empty sites and
+badly prepared atoms. The `dense` method evolves exactly this cell model, and every other
+method converges to it.
+"""
+
+import math
+from dataclasses import dataclass, field
+from typing import Literal
+
+import torch
+
+from cosmiq._errors import FormatError
+
+Method = Literal["auto", "split", "krylov", "dense"]
+Backend = Literal["auto", "torch-ref", "torch-kron", "triton"]
+Precision = Literal["auto", "single", "double"]
+Gradient = Literal["auto", "adjoint", "checkpoint", "none"]
+
+
+@dataclass(frozen=True, eq=False)
+class Problem:
+    """What the engine evolves. Validated on construction (FormatError on a broken shape).
+
+    `omega`, `phase` and `detuning` are float64 and may require grad: the engine returns
+    gradients with respect to them. `positions` never requires grad. All tensors live on one
+    torch device; the engine moves nothing.
+    """
+
+    dt: float
+    """µs: the length of every cell."""
+    omega: torch.Tensor
+    """[B, n_t, N] float64, rad/µs, ≥ 0: Ωᵢ per cell."""
+    phase: torch.Tensor
+    """[B, n_t] float64, rad: the global laser phase φ per cell."""
+    detuning: torch.Tensor
+    """[B, n_t, N] float64, rad/µs: Δᵢ per cell (global, local and noise terms already summed)."""
+    positions: torch.Tensor
+    """[P, N, 2] float64, µm, with P = 1 (shared by every row) or P = B (one per row)."""
+    c6: float
+    """rad·µm⁶/µs."""
+    initial: torch.Tensor | None = None
+    """[B, D] complex, normalised per row, or None for |g…g⟩. May require grad (Stage 3)."""
+
+    def __post_init__(self) -> None:
+        if not (isinstance(self.dt, float) and math.isfinite(self.dt) and self.dt > 0):
+            raise FormatError(f"dt must be a positive, finite float of µs, got {self.dt!r}")
+        if not (isinstance(self.c6, float) and math.isfinite(self.c6) and self.c6 > 0):
+            raise FormatError(f"c6 must be a positive, finite float, got {self.c6!r}")
+        omega, phase, detuning, positions = self.omega, self.phase, self.detuning, self.positions
+        for name, tensor, dims in (
+            ("omega", omega, 3),
+            ("phase", phase, 2),
+            ("detuning", detuning, 3),
+            ("positions", positions, 3),
+        ):
+            if not isinstance(tensor, torch.Tensor) or tensor.dtype != torch.float64:
+                raise FormatError(f"{name} must be a float64 tensor")
+            if tensor.dim() != dims:
+                raise FormatError(f"{name} must have {dims} dimensions, got {tuple(tensor.shape)}")
+        batch, cells, atoms = omega.shape
+        if batch < 1 or cells < 1 or atoms < 1:
+            raise FormatError(
+                f"omega must be [B, n_t, N] with every size >= 1, got {(batch, cells, atoms)}"
+            )
+        if tuple(detuning.shape) != (batch, cells, atoms):
+            raise FormatError(
+                f"detuning must be {(batch, cells, atoms)}, got {tuple(detuning.shape)}"
+            )
+        if tuple(phase.shape) != (batch, cells):
+            raise FormatError(f"phase must be {(batch, cells)}, got {tuple(phase.shape)}")
+        if positions.shape[0] not in (1, batch) or tuple(positions.shape[1:]) != (atoms, 2):
+            raise FormatError(
+                f"positions must be [1 or {batch}, {atoms}, 2], got {tuple(positions.shape)}"
+            )
+        if positions.requires_grad:
+            raise FormatError("positions are fixed numbers; they can't require grad")
+        devices = {t.device for t in (omega, phase, detuning, positions)}
+        if self.initial is not None:
+            initial = self.initial
+            if not isinstance(initial, torch.Tensor) or not initial.is_complex():
+                raise FormatError("initial must be a complex tensor")
+            if tuple(initial.shape) != (batch, 2**atoms):
+                raise FormatError(
+                    f"initial must be {(batch, 2**atoms)}, got {tuple(initial.shape)}"
+                )
+            devices.add(initial.device)
+        if len(devices) != 1:
+            raise FormatError(
+                f"every tensor must be on one device, got {sorted(map(str, devices))}"
+            )
+        for name, tensor in (
+            ("omega", omega),
+            ("phase", phase),
+            ("detuning", detuning),
+            ("positions", positions),
+        ):
+            if not bool(torch.isfinite(tensor.detach()).all()):
+                raise FormatError(f"{name} holds a non-finite value")
+        if bool((omega.detach() < 0).any()):
+            raise FormatError("omega must be >= 0")
+
+    @property
+    def batch_size(self) -> int:
+        return int(self.omega.shape[0])
+
+    @property
+    def n_cells(self) -> int:
+        return int(self.omega.shape[1])
+
+    @property
+    def n_atoms(self) -> int:
+        return int(self.omega.shape[2])
+
+
+@dataclass(frozen=True)
+class EngineOptions:
+    """How to evolve. The engine resolves every "auto" and reports what it chose."""
+
+    method: Method = "auto"
+    """"auto": `split` whenever a gradient may be needed (D36); otherwise `split` unless the
+    error control needs more than the device class's `n_sub_max` substeps, then `krylov`."""
+    backend: Backend = "auto"
+    """For `split`. "auto": `torch-kron`, or `triton` when it has proved itself (plan §4.5)."""
+    precision: Precision = "auto"
+    """"auto": double on the CPU; single storage with float64 phases and reductions on CUDA."""
+    gradient: Gradient = "auto"
+    """"auto": the reversible adjoint, falling back to checkpointing (at most 64 saved states)
+    when the certificate fails. "none" refuses inputs that require grad."""
+    tol: float | None = None
+    """The error target, (4/3)·‖ψ_n - ψ_2n‖₂ at the end of the run. None: 1e-6 in double,
+    1e-4 in single."""
+    max_memory: int | None = None
+    """Bytes the engine may use. None: 80% of free GPU memory, or half the machine's RAM."""
+
+
+@dataclass(eq=False)
+class EngineInfo:
+    """What the engine did. `certificate` and `gradient_mode` are filled in by the backward
+    pass, so read them after `loss.backward()`."""
+
+    method: str
+    backend: str | None
+    dtype: str
+    """"complex128" or "complex64"."""
+    n_sub: int | None
+    """Substeps per cell (`split`), None otherwise."""
+    error_estimate: float | None
+    re_estimated: bool
+    """True when this run re-ran the error control."""
+    estimate_seconds: float
+    """Time spent on the error control (step doubling costs about 3x one forward pass)."""
+    wall_seconds: float
+    peak_memory: int | None
+    """Bytes, when the device reports it."""
+    notes: tuple[str, ...] = ()
+    """Every fallback or automatic choice, in plain words ("triton off: self-test not run")."""
+    certificate: float | None = None
+    """‖ψ₀^rebuilt - ψ₀‖₂ from the adjoint's backward sweep."""
+    gradient_mode: str | None = None
+    """"adjoint" or "checkpoint", once a backward pass has run."""
+
+
+@dataclass(eq=False)
+class Evolution:
+    """The engine's answer. `state` is ψ(T), [B, D], complex64 or complex128, differentiable
+    with respect to the problem's `omega`, `phase`, `detuning` and `initial`."""
+
+    state: torch.Tensor
+    info: EngineInfo = field(repr=False)

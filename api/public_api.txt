@@ -8,6 +8,7 @@ cosmiq.ConstraintError
 cosmiq.CosmiqDeprecationWarning
 cosmiq.CosmiqError
 cosmiq.Drive
+cosmiq.Emulator
 cosmiq.FormatError
 cosmiq.GlobalDrive
 cosmiq.LocalDetuning
@@ -31,6 +32,16 @@ cosmiq.devices.check_register
 cosmiq.devices.discretize
 cosmiq.devices.get
 cosmiq.devices.strictest
+cosmiq.emulator.EmulationReport
+cosmiq.emulator.EmulationResult
+cosmiq.emulator.Emulator
+cosmiq.emulator.NoiseModel
+cosmiq.emulator.Observable
+cosmiq.emulator.correlation
+cosmiq.emulator.density
+cosmiq.emulator.diagonal
+cosmiq.emulator.probabilities
+cosmiq.emulator.projector
 cosmiq.export.shots_to_braket_bits
 cosmiq.export.to_braket_ahs
 cosmiq.export.to_pulser

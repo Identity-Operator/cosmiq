@@ -6,6 +6,7 @@ import math
 import os
 import re
 from dataclasses import replace
+from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,7 @@ import torch
 from cosmiq import Drive, FormatError, GlobalDrive, Register, Schedule, formats, pwc, pwl
 from cosmiq._wire import ScheduleData
 from cosmiq.devices import DeviceSpec, available, check, discretize, get
+from cosmiq.emulator import NoiseModel
 from cosmiq.formats import _canonical, _models
 from reference._schedules import amplitude, batched, channel, detuning, schedule, with_channel
 
@@ -131,6 +133,89 @@ def test_device_documents_are_strict() -> None:
     spec = formats.loads(json.dumps(doc))
     assert isinstance(spec, DeviceSpec)
     assert spec.geometry.half_width == 37.0
+
+
+def test_device_documents_round_trip_byte_for_byte() -> None:
+    for name in available():
+        text = formats.dumps(get(name))
+        assert formats.dumps(formats.loads(text)) == text
+        assert '"valid_from":"2026-10-25T00:00:00Z"' in text
+        # DeviceSpec reads the same text directly too (the registry loads its files so).
+        assert DeviceSpec.model_validate_json(text) == get(name)
+
+
+def _device(change: Any) -> str:
+    doc = json.loads(formats.dumps(get("cosmiq-ref-1")))
+    change(doc["calibration"])
+    return json.dumps(doc)
+
+
+def test_the_calibration_dates_are_parsed_in_utc() -> None:
+    spec = formats.loads(_device(lambda c: c.update(valid_from="2026-10-25T02:00:00+02:00")))
+    assert isinstance(spec, DeviceSpec)
+    assert spec.calibration.valid_from == datetime(2026, 10, 25, tzinfo=UTC)
+    assert spec.calibration.valid_from.tzinfo is UTC
+    until = formats.loads(_device(lambda c: c.update(valid_until="2026-11-01T00:00Z")))
+    assert isinstance(until, DeviceSpec)
+    assert until.calibration.valid_until == datetime(2026, 11, 1, tzinfo=UTC)
+    assert '"valid_until":"2026-11-01T00:00:00Z"' in formats.dumps(until)
+
+
+def test_calibration_units_may_spell_micro_with_mu() -> None:
+    # cosmiq's own messages write µs and µm, so a spec may too: the micro sign or the Greek mu.
+    def micro(c: dict[str, Any]) -> None:
+        c["values"]["coherence.t1_rydberg"]["unit"] = "\u00b5s"
+        c["values"]["thermal.position_sigma"]["unit"] = "\u03bcm"
+
+    spec = formats.loads(_device(micro))
+    assert isinstance(spec, DeviceSpec)
+    assert spec.calibration.values["coherence.t1_rydberg"].unit == "\u00b5s"  # kept as written
+
+
+def test_the_schema_lists_the_calibration_keys() -> None:
+    values = formats.schema("device")["$defs"]["Calibration"]["properties"]["values"]
+    assert values["propertyNames"]["enum"] == sorted(NoiseModel.KEYS)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda c: c.update(valid_from="2026-10-25T00:00:00"), "has no time zone; end it with Z"),
+        (lambda c: c.update(valid_from="25/10/2026"), "'25/10/2026' is not an ISO 8601 date"),
+        (lambda c: c.update(valid_from=1761350400), "an ISO 8601 date and time.*not int"),
+        (lambda c: c.update(valid_until="2026-10-24T00:00:00Z"), "valid_until must be after"),
+        (
+            lambda c: c["values"].update(
+                {"spam.false_postive": c["values"]["spam.false_positive"]}
+            ),
+            "unknown calibration key 'spam.false_postive'; did you mean 'spam.false_positive'",
+        ),
+        (
+            lambda c: c["values"].update(nonsense={"value": 1.0, "unit": "x"}),
+            "unknown calibration key 'nonsense'; see NoiseModel.KEYS",
+        ),
+        (
+            lambda c: c["values"]["thermal.doppler_sigma"].update(unit="kHz"),
+            "'thermal.doppler_sigma' is in 'kHz', but cosmiq reads it in 'rad/us'",
+        ),
+        (
+            lambda c: c["values"]["spam.false_negative"].update(value=7.0),
+            r"'spam.false_negative' is 7.0, outside \[0, 1\] probability",
+        ),
+        (
+            lambda c: c["values"]["laser.waist"].update(value=0.0),
+            r"'laser.waist' is 0.0, outside \(0, ∞\) um",
+        ),
+        (
+            lambda c: c["values"]["laser.amplitude_sigma"].update(value=-0.1),
+            r"'laser.amplitude_sigma' is -0.1, outside \[0, ∞\) relative",
+        ),
+    ],
+)
+def test_calibrations_use_known_keys_units_and_ranges(change: Any, message: str) -> None:
+    # A typo in a key would otherwise mean "no noise of that kind", silently.
+    with pytest.raises(FormatError, match=message):
+        formats.loads(_device(change))
 
 
 def _doc(data: ScheduleData | None = None) -> dict[str, Any]:

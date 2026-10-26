@@ -1,0 +1,135 @@
+"""`krylov` (WP3, agent A; plan §3, D36): exp(-i·H·dt)·ψ per cell by Lanczos. Forward-only.
+
+Each cell's H is diag(V - Σᵢ Δᵢsᵢ) plus the drive's flips, applied atom by atom. Lanczos runs
+for every row at once, with a mask per row: a row stops at the first dimension whose a
+posteriori estimate β₀·β_m·|[exp(-i·h·T_m)·e₁]_m| (Saad 1992) is within the cell's share of
+`tol`, and keeps its own coefficients. A cell no dimension up to `M_MAX` resolves is split in
+halves until it is. The tridiagonal T and every inner product and norm are float64.
+"""
+
+import torch
+
+from cosmiq.emulator._contracts import Problem
+from cosmiq.emulator._dense import initial_state
+from cosmiq.emulator._hamiltonian import bit_sum
+from cosmiq.emulator._memory import KRYLOV_M_MAX
+from cosmiq.emulator._precision import (
+    KRYLOV_ROUNDING,
+    real_dtype,
+    renormalize,
+    rounding_error,
+    row_dots,
+    row_norms,
+)
+
+M_MAX = KRYLOV_M_MAX
+MAX_PIECES = 1 << 16
+
+
+def evolve_krylov(
+    problem: Problem, v: torch.Tensor, dtype: torch.dtype, tol: float
+) -> tuple[torch.Tensor, float]:
+    """ψ(T) [B, D] and its error estimate: the cells' Lanczos estimates summed, plus the
+    rounding over every exponential. Runs without autograd."""
+    batch, cells, atoms = problem.batch_size, problem.n_cells, problem.n_atoms
+    psi = initial_state(problem, dtype).detach().clone()
+    norms = row_norms(psi)
+    diag = torch.empty(batch, 1 << atoms, dtype=real_dtype(dtype), device=psi.device)
+    share = tol / cells
+    pieces, total, exponentials = 1, 0.0, 0
+    for k in range(cells):
+        bit_sum(-problem.detuning[:, k].detach().to(diag.dtype), diag).add_(v)
+        omega = problem.omega[:, k].detach()
+        flip = torch.polar(omega / 2, problem.phase[:, k, None].detach().expand_as(omega))
+        hamiltonian = _Hamiltonian(diag, flip.to(dtype))
+        while True:
+            out, error, used = psi, 0.0, 0
+            for _ in range(pieces):
+                result = lanczos(hamiltonian, out, problem.dt / pieces, share / pieces)
+                if result is None:
+                    break
+                out, piece_error, piece_used = result
+                error, used = error + piece_error, max(used, piece_used)
+            else:
+                break
+            if pieces >= MAX_PIECES:
+                raise RuntimeError(f"krylov couldn't resolve cell {k} in {MAX_PIECES} pieces")
+            pieces *= 2
+        psi, total, exponentials = out, total + error, exponentials + pieces
+        if pieces > 1 and 3 * used <= M_MAX:
+            pieces //= 2
+    if dtype == torch.complex64:
+        renormalize(psi, norms)  # the unitary steps keep the norm: drop the rounding's drift
+    return psi, total + rounding_error(atoms, exponentials, dtype, KRYLOV_ROUNDING)
+
+
+class _Hamiltonian:
+    """H·w for one cell: the diagonal, plus Ωᵢe^{±iφ}/2 between g and r of each atom."""
+
+    def __init__(self, diag: torch.Tensor, flip: torch.Tensor) -> None:
+        self.diag, self.flip, self.flip_conj = diag, flip, flip.conj().resolve_conj()
+
+    def __call__(self, w: torch.Tensor) -> torch.Tensor:
+        out = self.diag * w
+        atoms = self.flip.shape[1]
+        for i in range(atoms):
+            shape = (w.shape[0], 1 << i, 2, 1 << (atoms - 1 - i))
+            src, dst = w.view(shape), out.view(shape)
+            dst[:, :, 0].addcmul_(self.flip_conj[:, i, None, None], src[:, :, 1])
+            dst[:, :, 1].addcmul_(self.flip[:, i, None, None], src[:, :, 0])
+        return out
+
+
+def lanczos(
+    apply: _Hamiltonian, psi: torch.Tensor, h: float, tol: float
+) -> tuple[torch.Tensor, float, int] | None:
+    """exp(-i·H·h)·ψ for every row, the largest row's estimate and the dimension used, or
+    None when some row needs more than M_MAX."""
+    batch, device = psi.shape[0], psi.device
+    beta0 = row_norms(psi)
+    basis = [psi / torch.where(beta0 > 0, beta0, 1.0).to(psi.dtype)[:, None]]
+    alphas: list[torch.Tensor] = []
+    betas: list[torch.Tensor] = []
+    active = torch.ones(batch, dtype=torch.bool, device=device)
+    coeffs = torch.zeros(batch, M_MAX, dtype=torch.complex128, device=device)
+    errors = torch.zeros(batch, dtype=torch.float64, device=device)
+    for j in range(M_MAX):
+        w = apply(basis[j])
+        if j > 0:
+            w -= betas[-1].to(w.dtype)[:, None] * basis[j - 1]
+        alpha = row_dots(basis[j], w).real
+        w -= alpha.to(w.dtype)[:, None] * basis[j]
+        beta = row_norms(w)
+        alphas.append(alpha)
+        betas.append(beta)
+        y = _exp_tridiagonal(alphas, betas[:-1], h)
+        estimate = beta0 * beta * y[:, -1].abs()
+        done = active & (estimate <= tol)
+        coeffs[done, : j + 1] = y[done]
+        errors[done] = estimate[done]
+        active &= ~done
+        if not bool(active.any()):
+            break
+        scale = torch.where(active, beta, 1.0).reciprocal() * active
+        basis.append(w * scale.to(w.dtype)[:, None])
+    else:
+        return None
+    out = torch.zeros_like(psi)
+    weights = coeffs * beta0[:, None]
+    for j, vector in enumerate(basis):
+        out += weights[:, j, None].to(psi.dtype) * vector
+    return out, float(errors.max()), len(basis)
+
+
+def _exp_tridiagonal(
+    alphas: list[torch.Tensor], betas: list[torch.Tensor], h: float
+) -> torch.Tensor:
+    """exp(-i·h·T)·e₁ for every row's tridiagonal T (float64), [B, m] complex128."""
+    t = torch.diag_embed(torch.stack(alphas, -1))
+    if betas:
+        off = torch.stack(betas, -1)
+        t = t + torch.diag_embed(off, 1) + torch.diag_embed(off, -1)
+    values, vectors = torch.linalg.eigh(t)
+    phases = torch.polar(torch.ones_like(values), -h * values)
+    y: torch.Tensor = (vectors * (phases * vectors[:, 0, :])[:, None, :]).sum(-1)
+    return y.to(torch.complex128)

@@ -12,6 +12,7 @@ from cosmiq import (
     CapabilityError,
     ConstraintError,
     Drive,
+    FormatError,
     GlobalDrive,
     LocalDetuning,
     Register,
@@ -279,3 +280,18 @@ def _register_data(register: Register) -> Any:
     from cosmiq._wire import ScheduleData
 
     return ScheduleData(register.positions, register.labels, {}, None, None, 1)
+
+
+def test_discretize_takes_a_bundled_id_and_refuses_anything_else() -> None:
+    schedule = _schedule(omega=10.0004)
+    by_id, report = discretize(schedule, "cosmiq-ref-1")
+    by_spec, same = discretize(schedule, REF)
+    assert by_id.device == "cosmiq-ref-1"
+    assert report == same
+    assert torch.equal(by_id.channels["amplitude"].values, by_spec.channels["amplitude"].values)
+    with pytest.raises(FormatError, match=r"no bundled device 'aquila'.*or pass a DeviceSpec"):
+        discretize(schedule, "aquila")
+    with pytest.raises(TypeError, match="a DeviceSpec or a bundled device's id, not int"):
+        discretize(schedule, 3)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="needs a Schedule, not ScheduleData"):
+        discretize(schedule.to_data(), REF)  # type: ignore[arg-type]

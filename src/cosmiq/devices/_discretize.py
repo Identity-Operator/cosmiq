@@ -28,10 +28,11 @@ import numpy as np
 import numpy.typing as npt
 import torch
 
-from cosmiq._errors import CapabilityError, ConstraintError, Violation
+from cosmiq._errors import CapabilityError, ConstraintError, FormatError, Violation
 from cosmiq._register import Register
 from cosmiq._schedule import Channel, Schedule
 from cosmiq._wire import CHANNEL_ORDER, ChannelName, Floats
+from cosmiq.devices._registry import cached
 from cosmiq.devices._spec import DeviceSpec
 
 _SHOWN = 20
@@ -304,12 +305,17 @@ def round_register(register: Register, spec: DeviceSpec) -> tuple[Register, tupl
 
 
 def discretize(
-    schedule: Schedule, spec: DeviceSpec, *, exact: bool = False
+    schedule: Schedule, spec: DeviceSpec | str, *, exact: bool = False
 ) -> tuple[Schedule, DiscretizationReport]:
     """`exact=True` raises ConstraintError on any non-zero rounding.
 
-    The result targets `spec` (its `device` is the spec's id). Rounding that makes two
-    atoms coincide raises ConstraintError (R3), since no register can hold them."""
+    `spec` is a DeviceSpec or a bundled device's id ("cosmiq-ref-1"); an id that isn't
+    bundled raises FormatError naming the ones that are, and anything else TypeError. The
+    result targets `spec` (its `device` is the spec's id). Rounding that makes two atoms
+    coincide raises ConstraintError (R3), since no register can hold them."""
+    if not isinstance(schedule, Schedule):
+        raise TypeError(f"discretize needs a Schedule, not {type(schedule).__name__}")
+    spec = _spec(spec)
     groups: list[_Group | None] = []
     clock = _Grid("R12", "timing.clock_period", spec.timing.clock_period, "µs")
     batched = schedule.batch_size > 1
@@ -352,6 +358,19 @@ def discretize(
         schedule, register=register, channels=channels, local_weights=weights, device=spec.device.id
     )
     return result, DiscretizationReport._deferred(found)
+
+
+def _spec(spec: object) -> DeviceSpec:
+    if isinstance(spec, DeviceSpec):
+        return spec
+    if isinstance(spec, str):
+        try:
+            return cached(spec)
+        except KeyError as error:  # the registry's documented error; here it's bad input
+            raise FormatError(f"{error.args[0]}; or pass a DeviceSpec") from None
+    raise TypeError(
+        f"spec must be a DeviceSpec or a bundled device's id, not {type(spec).__name__}"
+    )
 
 
 def _coincident(atoms: tuple[int, ...], names: str, grid: _Grid, spec: DeviceSpec) -> Violation:

@@ -29,18 +29,34 @@ MHz: float = 2 * math.pi
 kHz: float = 2 * math.pi * 1e-3  # noqa: N816 (the unit's real spelling)
 
 
-def format_frequency(value: float) -> str:
+def format_frequency(value: float, *, versus: float | None = None) -> str:
     """An angular frequency for people, in both units: "15.708 rad/µs (2π·2.500 MHz)".
 
     Three decimals; magnitudes below 0.01 or from 1e7 up switch to scientific notation, so a
     resolution such as 1e-6 rad/µs doesn't print as zero. The sign goes in front of 2π.
+
+    `versus` is a value shown beside this one, such as the limit it's compared with. When the
+    two differ but their MHz parts would print the same, the MHz part gets the digits that
+    tell them apart: 15.707 rad/µs against the limit 2π·2.5 MHz is "(2π·2.4998 MHz)".
     """
     value = float(value) + 0.0  # -0.0 prints as 0
     sign = "-" if value < 0 else ""
-    return f"{_number(value)} rad/µs ({sign}2π·{_number(abs(value) / MHz)} MHz)"
+    digits = _distinct_digits(value / MHz, None if versus is None else float(versus) / MHz)
+    return f"{_number(value)} rad/µs ({sign}2π·{_number(abs(value) / MHz, digits)} MHz)"
 
 
-def _number(x: float) -> str:
+def _distinct_digits(a: float, b: float | None) -> int:
+    """The decimals (3 at least, 12 at most) that make `a` and `b` print differently; 3 when
+    there is no `b`, when they are equal, or equal at 12 decimals (float noise)."""
+    if b is None or a == b or not (math.isfinite(a) and math.isfinite(b)):
+        return 3
+    for digits in range(3, 13):
+        if _number(a, digits) != _number(b, digits):
+            return digits
+    return 3
+
+
+def _number(x: float, digits: int = 3) -> str:
     if x == 0 or not math.isfinite(x) or 1e-2 <= abs(x) < 1e7:
-        return f"{x:.3f}"
-    return f"{x:.3e}"
+        return f"{x:.{digits}f}"
+    return f"{x:.{digits}e}"

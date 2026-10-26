@@ -29,10 +29,10 @@
 [R4] atom q1 at (6.01, 0.0) µm is off the 0.05 µm position grid
   fix: discretise first (cosmiq.devices.discretize)
 ## R6
-[R6] Ω = 15.708 rad/µs (2π·2.500 MHz) (exactly 15.708) at t = 0.100 µs is above the maximum 15.708 rad/µs (2π·2.500 MHz) (exactly 15.707963267948966)
-  fix: keep Ω at most 15.707 rad/µs (2π·2.500 MHz), the largest value on the device's Ω grid inside the limit
-[R6] Ω = 15.708 rad/µs (2π·2.500 MHz) (exactly 15.708) at t = 0.900 µs is above the maximum 15.708 rad/µs (2π·2.500 MHz) (exactly 15.707963267948966)
-  fix: keep Ω at most 15.707 rad/µs (2π·2.500 MHz), the largest value on the device's Ω grid inside the limit
+[R6] Ω = 15.708 rad/µs (2π·2.50001 MHz) (exactly 15.708) at t = 0.100 µs is above the maximum 15.708 rad/µs (2π·2.50000 MHz) (exactly 15.707963267948966)
+  fix: keep Ω at most 15.707 rad/µs (2π·2.4998 MHz), the largest value on the device's Ω grid inside the limit
+[R6] Ω = 15.708 rad/µs (2π·2.50001 MHz) (exactly 15.708) at t = 0.900 µs is above the maximum 15.708 rad/µs (2π·2.50000 MHz) (exactly 15.707963267948966)
+  fix: keep Ω at most 15.707 rad/µs (2π·2.4998 MHz), the largest value on the device's Ω grid inside the limit
 ## R7
 [R7] Ω = -1.000 rad/µs (-2π·0.159 MHz) at t = 0.100 µs is below the minimum 0.000 rad/µs (2π·0.000 MHz)
   fix: Ω is never negative: make it >= 0
@@ -42,11 +42,11 @@
 [R8] Ω is 2.000 rad/µs (2π·0.318 MHz) at the end (t = 1.000 µs), not 0
   fix: ramp Ω up from 0 at the start and back down to 0 at the end
 ## R9 max
-[R9] Δ = 125.664 rad/µs (2π·20.000 MHz) (exactly 125.664) at t = 1.000 µs is above the maximum 125.664 rad/µs (2π·20.000 MHz) (exactly 125.66370614359172)
-  fix: keep Δ within [-125.664 rad/µs (-2π·20.000 MHz), 125.664 rad/µs (2π·20.000 MHz)], the grid values closest to the limits
+[R9] Δ = 125.664 rad/µs (2π·20.00005 MHz) (exactly 125.664) at t = 1.000 µs is above the maximum 125.664 rad/µs (2π·20.00000 MHz) (exactly 125.66370614359172)
+  fix: keep Δ within [-125.664 rad/µs (-2π·19.99999998 MHz), 125.664 rad/µs (2π·19.99999998 MHz)], the grid values closest to the limits
 ## R9 min
-[R9] Δ = -125.664 rad/µs (-2π·20.000 MHz) (exactly -125.664) at t = 0.000 µs is below the minimum -125.664 rad/µs (-2π·20.000 MHz) (exactly -125.66370614359172)
-  fix: keep Δ within [-125.664 rad/µs (-2π·20.000 MHz), 125.664 rad/µs (2π·20.000 MHz)], the grid values closest to the limits
+[R9] Δ = -125.664 rad/µs (-2π·20.00005 MHz) (exactly -125.664) at t = 0.000 µs is below the minimum -125.664 rad/µs (-2π·20.00000 MHz) (exactly -125.66370614359172)
+  fix: keep Δ within [-125.664 rad/µs (-2π·19.99999998 MHz), 125.664 rad/µs (2π·19.99999998 MHz)], the grid values closest to the limits
 ## R10 amplitude
 [R10] Ω changes by 15.000 rad/µs (2π·2.387 MHz) in 0.052 µs (t = 0.000 … 0.052 µs): a slew of 288.462 rad/µs² (2π·45.910 MHz/µs), above the maximum 200.000 rad/µs² (2π·31.831 MHz/µs)
   fix: spread this change over at least 0.075 µs, or make it smaller
@@ -100,10 +100,10 @@
 [R18] δ = 1.000 rad/µs (2π·0.159 MHz) at t = 0.800 µs is above the maximum 0.000 rad/µs (2π·0.000 MHz)
   fix: the local detuning is never positive (δ <= 0); shift every atom up with the global Δ instead
 ## R18 min
-[R18] δ = -125.664 rad/µs (-2π·20.000 MHz) (exactly -125.664) at t = 0.200 µs is below the minimum -125.664 rad/µs (-2π·20.000 MHz) (exactly -125.66370614359172)
-  fix: keep δ at least -125.664 rad/µs (-2π·20.000 MHz), the grid value closest to the limit
-[R18] δ = -125.664 rad/µs (-2π·20.000 MHz) (exactly -125.664) at t = 0.800 µs is below the minimum -125.664 rad/µs (-2π·20.000 MHz) (exactly -125.66370614359172)
-  fix: keep δ at least -125.664 rad/µs (-2π·20.000 MHz), the grid value closest to the limit
+[R18] δ = -125.664 rad/µs (-2π·20.00005 MHz) (exactly -125.664) at t = 0.200 µs is below the minimum -125.664 rad/µs (-2π·20.00000 MHz) (exactly -125.66370614359172)
+  fix: keep δ at least -125.664 rad/µs (-2π·19.99999998 MHz), the grid value closest to the limit
+[R18] δ = -125.664 rad/µs (-2π·20.00005 MHz) (exactly -125.664) at t = 0.800 µs is below the minimum -125.664 rad/µs (-2π·20.00000 MHz) (exactly -125.66370614359172)
+  fix: keep δ at least -125.664 rad/µs (-2π·19.99999998 MHz), the grid value closest to the limit
 ## R18 sites
 [R18] 2 atoms have a non-zero local weight, more than the local detuning can address (1)
   fix: give at most 1 of them a non-zero weight
@@ -115,9 +115,9 @@
   fix: start every channel at t = 0
 ## RT order
 [RT] amplitude: time 2 (0.500 µs) is not after time 1 (0.500 µs)
-  fix: breakpoint times must increase strictly
+  fix: breakpoint times must increase strictly: keep them at least one clock period (0.004 µs) apart, so that rounding onto the clock can't make two meet, and the minimum segment (0.052 µs) apart for R13
 ## rounding
-[R6] Ω = 15.708 rad/µs (2π·2.500 MHz) (exactly 15.708) at t = 0.100 µs is above the maximum 15.708 rad/µs (2π·2.500 MHz) (exactly 15.707963267948966) (it was 15.708 rad/µs (2π·2.500 MHz) (exactly 15.707963267948966) before discretisation) (caused by discretisation)
-  fix: keep Ω at most 15.707 rad/µs (2π·2.500 MHz), the largest value on the device's Ω grid inside the limit
-[R6] Ω = 15.708 rad/µs (2π·2.500 MHz) (exactly 15.708) at t = 0.900 µs is above the maximum 15.708 rad/µs (2π·2.500 MHz) (exactly 15.707963267948966) (it was 15.708 rad/µs (2π·2.500 MHz) (exactly 15.707963267948966) before discretisation) (caused by discretisation)
-  fix: keep Ω at most 15.707 rad/µs (2π·2.500 MHz), the largest value on the device's Ω grid inside the limit
+[R6] Ω = 15.708 rad/µs (2π·2.50001 MHz) (exactly 15.708) at t = 0.100 µs is above the maximum 15.708 rad/µs (2π·2.50000 MHz) (exactly 15.707963267948966) (it was 15.708 rad/µs (2π·2.500 MHz) (exactly 15.707963267948966) before discretisation) (caused by discretisation)
+  fix: keep Ω at most 15.707 rad/µs (2π·2.4998 MHz), the largest value on the device's Ω grid inside the limit
+[R6] Ω = 15.708 rad/µs (2π·2.50001 MHz) (exactly 15.708) at t = 0.900 µs is above the maximum 15.708 rad/µs (2π·2.50000 MHz) (exactly 15.707963267948966) (it was 15.708 rad/µs (2π·2.500 MHz) (exactly 15.707963267948966) before discretisation) (caused by discretisation)
+  fix: keep Ω at most 15.707 rad/µs (2π·2.4998 MHz), the largest value on the device's Ω grid inside the limit

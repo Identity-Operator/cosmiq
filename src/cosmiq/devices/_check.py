@@ -29,7 +29,8 @@ import numpy.typing as npt
 from cosmiq._errors import CapabilityError, FormatError, Violation
 from cosmiq._wire import CHANNEL_ORDER, ChannelData, ChannelName, Floats, ScheduleData
 from cosmiq.devices._spec import DeviceSpec, Geometry, LocalDetuningLimits
-from cosmiq.units import format_frequency
+from cosmiq.units import _distinct_digits, format_frequency
+from cosmiq.units import _number as _mhz_number
 
 if TYPE_CHECKING:
     from cosmiq._schedule import Schedule
@@ -616,13 +617,17 @@ def _number(x: float) -> str:
     return f"{x:.3e}"
 
 
-def _quantity(value: float, unit: str) -> str:
+def _quantity(value: float, unit: str, versus: float | None = None) -> str:
+    """`value` in its unit; a frequency (or a slew) also in MHz, with the MHz digits that
+    tell it apart from `versus` (the limit it's shown with: cosmiq.units.format_frequency)."""
     value = float(value) + 0.0  # -0.0 prints as 0
     if unit == "rad/µs":
-        return format_frequency(value)
+        return format_frequency(value, versus=versus)
     if unit == "rad/µs²":
         sign = "-" if value < 0 else ""
-        return f"{_number(value)} rad/µs² ({sign}2π·{_number(abs(value) / _TWO_PI)} MHz/µs)"
+        mhz = value / _TWO_PI
+        digits = _distinct_digits(mhz, None if versus is None else float(versus) / _TWO_PI)
+        return f"{_number(value)} rad/µs² ({sign}2π·{_mhz_number(abs(mhz), digits)} MHz/µs)"
     return f"{_number(value)} {unit}".rstrip()
 
 
@@ -641,9 +646,10 @@ def _shown(value: float, unit: str) -> str:
 
 
 def _versus(value: float, limit: float, unit: str) -> tuple[str, str]:
-    """A value and the limit it broke, exact where they would print the same."""
-    a, b = _quantity(value, unit), _quantity(limit, unit)
-    if a == b:
+    """A value and the limit it broke, exact where they would print the same (and with the
+    MHz digits that tell them apart)."""
+    a, b = _quantity(value, unit, limit), _quantity(limit, unit, value)
+    if _number(float(value) + 0.0) == _number(float(limit) + 0.0):
         return f"{a} (exactly {float(value)!r})", f"{b} (exactly {float(limit)!r})"
     return a, b
 
@@ -848,10 +854,8 @@ def _range(
     symbol, unit = _SYMBOL[name], _UNIT[name]
     low_in = _grid_inside(low, step, upper=False)
     high_in = _grid_inside(high, step, upper=True)
-    fix = (
-        f"keep {symbol} within [{_quantity(low_in, unit)}, {_quantity(high_in, unit)}], the "
-        f"grid values closest to the limits"
-    )
+    shown = f"{_quantity(low_in, unit, low)}, {_quantity(high_in, unit, high)}"
+    fix = f"keep {symbol} within [{shown}], the grid values closest to the limits"
     return (
         _Bound(rule, f"{path}.min", low, upper=False, fix=fix),
         _Bound(rule, f"{path}.max", high, upper=True, fix=fix),
@@ -872,8 +876,8 @@ def _limits(spec: DeviceSpec, local: LocalDetuningLimits | None) -> dict[Channel
                     f"{path}.amplitude.max",
                     amp.max,
                     upper=True,
-                    fix=f"keep Ω at most {_quantity(amp_max_in, 'rad/µs')}, the largest value "
-                    f"on the device's Ω grid inside the limit",
+                    fix=f"keep Ω at most {_quantity(amp_max_in, 'rad/µs', amp.max)}, the "
+                    f"largest value on the device's Ω grid inside the limit",
                 ),
             ),
             resolution_field=f"{path}.amplitude.resolution",
@@ -903,8 +907,8 @@ def _limits(spec: DeviceSpec, local: LocalDetuningLimits | None) -> dict[Channel
                     "analog.rydberg_local.min",
                     local.min,
                     upper=False,
-                    fix=f"keep δ at least {_quantity(low_in, 'rad/µs')}, the grid value "
-                    f"closest to the limit",
+                    fix=f"keep δ at least {_quantity(low_in, 'rad/µs', local.min)}, the grid "
+                    f"value closest to the limit",
                 ),
                 _Bound(
                     "R18",
@@ -988,7 +992,10 @@ def _time_rules(
             "RT",
             f"{name}: time {k + 1} ({_shown(times[k + 1], 'µs')}) is not after time {k} "
             f"({_shown(times[k], 'µs')})",
-            "breakpoint times must increase strictly",
+            f"breakpoint times must increase strictly: keep them at least one clock period "
+            f"({_step(spec.timing.clock_period, 'µs')}) apart, so that rounding onto the clock "
+            f"can't make two meet, and the minimum segment "
+            f"({_step(spec.timing.min_segment, 'µs')}) apart for R13",
             channel=name,
             index=int(k + 1),
             t_start=float(times[k]),

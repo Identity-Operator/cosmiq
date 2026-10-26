@@ -366,8 +366,38 @@ def test_sample_defaults_to_the_device_clock() -> None:
 
 
 def test_sample_allows_float_noise_in_the_duration() -> None:
-    schedule = Schedule.from_drive(PAIR, cq.Drive(sweep()))
+    flat = cq.GlobalDrive(amplitude=cq.constant(3.0, 1.0), detuning=cq.constant(3.0, 0.0))
+    schedule = Schedule.from_drive(PAIR, cq.Drive(flat))
     assert cq.sample(schedule, 3.0 / 7).t.shape == (7,)
+    # 3 * 0.1 is 0.30000000000000004: on the grid, within the tolerance.
+    noisy = cq.GlobalDrive(
+        amplitude=cq.pwl([0.0, 3 * 0.1, 0.6], [0.0, 1.0, 0.0]), detuning=cq.constant(0.6, 0.0)
+    )
+    assert cq.sample(Schedule.from_drive(PAIR, cq.Drive(noisy)), 0.1).t.shape == (6,)
+
+
+@pytest.mark.parametrize(
+    ("drive", "message"),
+    [
+        (
+            sweep(),
+            r"amplitude breakpoint 1 \(t = 0.248 µs\) is off the dt = 0.1 µs grid, so the cell "
+            r"around it would be sampled wrong; fix: put the breakpoints on multiples of dt",
+        ),
+        (
+            cq.GlobalDrive(
+                amplitude=cq.constant(3.0, 1.0),
+                detuning=cq.constant(3.0, 0.0),
+                phase=cq.pwc([0.0, 1.25, 3.0], [0.0, 1.0]),
+            ),
+            r"phase segment edge 1 \(t = 1.25 µs\) is off the dt = 0.1 µs grid",
+        ),
+    ],
+)
+def test_sample_refuses_breakpoints_off_the_grid(drive: cq.GlobalDrive, message: str) -> None:
+    # A 1 µs pulse with 0.1 µs ramps at dt = 0.25 would lose its ramps (build-sequence.md).
+    with pytest.raises(FormatError, match=message):
+        cq.sample(Schedule.from_drive(PAIR, cq.Drive(drive)), 0.1)
 
 
 def test_gradcheck_through_sampling_and_batched_indexing() -> None:

@@ -37,3 +37,25 @@ def test_format_frequency_shows_rad_per_us_and_mhz(value: float, text: str) -> N
 
 def test_format_frequency_accepts_ints() -> None:
     assert format_frequency(2) == "2.000 rad/µs (2π·0.318 MHz)"
+
+
+@pytest.mark.parametrize(
+    ("value", "versus", "text"),
+    [
+        # 15.707 is the largest 0.001 step inside 2π·2.5 MHz: 2π·2.49985 MHz, not 2π·2.500.
+        (15.707, 2.5 * MHz, "15.707 rad/µs (2π·2.4998 MHz)"),
+        (2.5 * MHz, 15.707, "15.708 rad/µs (2π·2.5000 MHz)"),
+        (15.708, 2.5 * MHz, "15.708 rad/µs (2π·2.50001 MHz)"),
+        (-15.708, -2.5 * MHz, "-15.708 rad/µs (-2π·2.50001 MHz)"),
+        # Different MHz text already, or the same value, or float noise: three decimals.
+        (10.0, 2.5 * MHz, "10.000 rad/µs (2π·1.592 MHz)"),
+        (2.5 * MHz, 2.5 * MHz, "15.708 rad/µs (2π·2.500 MHz)"),
+        (2.5 * MHz, 2.5 * MHz * (1 + 1e-15), "15.708 rad/µs (2π·2.500 MHz)"),
+        (2.5 * MHz, math.nan, "15.708 rad/µs (2π·2.500 MHz)"),
+        (1e-6, 1.0000001e-6, "1.000e-06 rad/µs (2π·1.591549e-07 MHz)"),
+    ],
+)
+def test_format_frequency_shows_the_mhz_digits_that_tell_two_values_apart(
+    value: float, versus: float, text: str
+) -> None:
+    assert format_frequency(value, versus=versus) == text

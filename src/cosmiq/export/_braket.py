@@ -162,10 +162,12 @@ def shots_to_braket_bits(
     lost = (labels == LOST) & (pre == 1)
     if loss == "error" and lost.any():
         shot, atom = (int(i[0]) for i in np.nonzero(lost))
+        count = int(lost.sum())
+        were = "1 atom was" if count == 1 else f"{count} atoms were"
         raise CapabilityError(
-            f"{int(lost.sum())} atoms were lost during the sequence (first: shot {shot}, atom "
-            f"{atom}); Braket's bits read a lost atom as Rydberg, so they can't show it. Pass "
-            f"loss='fold' to write lost atoms as Rydberg, as the hardware would (D11)"
+            f"{were} lost during the sequence (first: shot {shot}, atom {atom}); Braket's "
+            f"bits read a lost atom as Rydberg, so they can't show it. Pass loss='fold' to "
+            f"write lost atoms as Rydberg, as the hardware would (D11)"
         )
     if shots.post is not None:
         post = shots.post
