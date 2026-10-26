@@ -425,13 +425,15 @@ def test_a_site_empty_in_every_trajectory_is_nan_and_nothing_else_is() -> None:
         assert f"q{i} (row 0)" in note
     # A loss over the atoms that were there trains: its gradient is finite.
     loss = rho[~empty].sum() + pairs[together].sum()
-    (grad,) = torch.autograd.grad(loss, [prog.params["omega"]])
+    (grad,) = torch.autograd.grad(loss, [prog.get_parameter("params.omega")])
     assert torch.isfinite(grad)
     # Even the whole sum (NaN itself) leaves finite gradients behind.
     again = Emulator(method="dense").run(
         prog(), observables=[density()], noise=model, trajectories=k, seed=seed
     )
-    (whole,) = torch.autograd.grad(again.expectations["density"].sum(), [prog.params["omega"]])
+    (whole,) = torch.autograd.grad(
+        again.expectations["density"].sum(), [prog.get_parameter("params.omega")]
+    )
     assert torch.isfinite(whole)
     # One trajectory (the audit's case): an empty site is NaN there, and no error is reported.
     single = Emulator(method="dense").run(
