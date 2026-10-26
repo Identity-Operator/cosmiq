@@ -13,12 +13,15 @@ import torch
 from cosmiq._errors import FormatError
 
 CHUNK = 1 << 18
-"""Amplitudes per chunk when a complex64 array is widened to complex128 for a reduction."""
-ROUNDING = 0.5
-"""κ in `split`'s rounding term κ·√N·eps·steps. A state's rounding grows linearly with the
-steps, since the cast operators' rounding is coherent from step to step: split in complex64
-against complex128 at equal n_sub gave κ ≤ 0.21·√N (N = 2-12, smooth and random drives,
-300-48,000 steps), so this is a 2x margin."""
+"""Amplitudes per chunk, all rows together, when a complex64 array is widened to complex128
+for a reduction: its scratch is 4 MiB, whatever B and N are (`column_step`)."""
+ROUNDING = 0.1
+"""κ in `split`'s rounding term κ·√N·eps·layers, for Strang. A state's rounding grows about
+linearly with the rotation layers; with ψ(T) rescaled to ψ₀'s norm in complex64 (most of the
+drift on smooth drives is the norm), complex64 against complex128 at equal n_sub gave
+κ ≤ 0.042 per layer (N = 4-16, smooth and random drives, 300-3,000 cells): a 2.4x margin."""
+ROUNDING_FOURTH = 0.05
+"""The same for the fourth-order scheme, per layer: ≤ 0.021 measured, a 2.4x margin."""
 KRYLOV_ROUNDING = 0.0625
 """The same for `krylov`, per exponential: ≤ 0.031·√N measured (N = 4, 6; 300-3,000 cells)."""
 
@@ -65,16 +68,32 @@ def rounding_error(atoms: int, steps: int, dtype: torch.dtype, kappa: float = RO
     return kappa * math.sqrt(atoms) * torch.finfo(real_dtype(dtype)).eps * steps
 
 
+def column_step(rows: int) -> int:
+    """Columns per chunk of a [rows, D] array, so that a chunk holds at most CHUNK
+    amplitudes."""
+    return max(1, CHUNK // max(1, rows))
+
+
 def row_norms(x: torch.Tensor) -> torch.Tensor:
     """‖x_b‖₂ for every row of [R, D], in float64."""
     if x.dtype == torch.complex128:
         norms: torch.Tensor = torch.linalg.vector_norm(x, dim=-1)
         return norms
     total = torch.zeros(x.shape[0], dtype=torch.float64, device=x.device)
-    for start in range(0, x.shape[-1], CHUNK):
-        part = x[:, start : start + CHUNK].to(torch.complex128)
+    step = column_step(x.shape[0])
+    for start in range(0, x.shape[-1], step):
+        part = x[:, start : start + step].to(torch.complex128)
         total += torch.linalg.vector_norm(part, dim=-1) ** 2
     return total.sqrt()
+
+
+def renormalize(x: torch.Tensor, norms: torch.Tensor) -> torch.Tensor:
+    """x [R, D] scaled in place, row by row, to the float64 norms it should have (rows of
+    norm 0 are left alone). The evolution is unitary, so this is exact in exact arithmetic:
+    in complex64 it removes the rounding's norm drift, which is most of it on smooth drives."""
+    now = row_norms(x)
+    scale = torch.where(now > 0, norms / torch.where(now > 0, now, 1.0), 1.0)
+    return x.mul_(scale.to(x.dtype)[:, None])
 
 
 def row_dots(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
@@ -83,8 +102,9 @@ def row_dots(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
         dots: torch.Tensor = torch.linalg.vecdot(a, b, dim=-1)
         return dots
     total = torch.zeros(a.shape[0], dtype=torch.complex128, device=a.device)
-    for start in range(0, a.shape[-1], CHUNK):
-        stop = start + CHUNK
+    step = column_step(a.shape[0])
+    for start in range(0, a.shape[-1], step):
+        stop = start + step
         total += torch.linalg.vecdot(
             a[:, start:stop].to(torch.complex128), b[:, start:stop].to(torch.complex128), dim=-1
         )

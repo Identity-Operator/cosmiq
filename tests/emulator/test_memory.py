@@ -1,12 +1,14 @@
 """The memory model and the default budget, with the CUDA probe injected."""
 
+import json
 import os
+import subprocess
 import sys
 
 import pytest
 import torch
 
-from cosmiq.emulator import _memory
+from cosmiq.emulator import _memory, _precision, _split
 from cosmiq.emulator._memory import checkpoint_states, default_max_memory, estimate
 
 C64, C128 = torch.complex64, torch.complex128
@@ -51,22 +53,64 @@ def split(atoms: int, batch: int, **kw: object) -> int:
     return estimate(atoms, batch, **base)  # type: ignore[arg-type]
 
 
-def test_split_counts_states_phases_and_v() -> None:
-    state = 16 << 20  # N = 20, B = 1, complex128
-    v = 8 << 20
-    assert split(20, 1) == _memory.OVERHEAD + v + v // 2 + 2 * 2 * state + 5 * state
-    assert split(20, 1, backend="torch-ref") == split(20, 1) + state
-    assert split(20, 1, requires_grad=True) == _memory.OVERHEAD + v + v // 2 + 4 * state + 6 * state
+def test_split_counts_its_arrays() -> None:
+    state, v = 16 << 20, (8 << 20) + (4 << 20)  # N = 20, B = 1, complex128: V and its pairs
+    kron = _split.KronBackend(20)
+    cells = _split.block_cells(kron, 1)
+    readout, build = _memory.READOUT * state, 32 * _precision.CHUNK
+    piece, grad_piece = (n * _split.U_PIECE for n in _memory.PIECE_BYTES)
+    phases = 2 * state  # two phase arrays, each a state here
+    blocks = kron.buffer_bytes(1, C128, 1, cells, backward=False)
+    forward = v + 5 * state + phases + build + blocks + piece + readout
+    assert split(20, 1) == _memory.OVERHEAD + forward
+    backward = 6 * state + 2 * phases + kron.buffer_bytes(1, C128, 1, cells, backward=True)
+    backward += grad_piece + readout
+    assert split(20, 1, requires_grad=True) == _memory.OVERHEAD + backward
+    assert backward > forward - piece + grad_piece
+    ref = _split.RefBackend(20)
+    assert split(20, 1, requires_grad=True, backend="torch-ref") - split(
+        20, 1, requires_grad=True
+    ) == ref.buffer_bytes(1, C128, 1, _split.BLOCK, backward=True) - kron.buffer_bytes(
+        1, C128, 1, cells, backward=True
+    )
     assert split(20, 1, dtype=C64) < split(20, 1)
     assert split(20, 4, shared_positions=False) > 4 * split(20, 1) - 4 * _memory.OVERHEAD
 
 
-def test_checkpointing_adds_its_states() -> None:
+@pytest.mark.parametrize(("grad", "weights"), [(False, 1), (True, 1), (False, 3), (True, 3)])
+def test_the_per_cell_arrays_grow_with_n_t_and_nothing_else_does(grad: bool, weights: int) -> None:
+    # Past 32 cells (a block) and 8192 / (W·B·N) cells (a piece of u), only they grow.
+    def at(cells: int) -> int:
+        return split(20, 2, requires_grad=grad, rotation_weights=weights, n_cells=cells)
+
+    entry = weights * _memory.U_BYTES[grad] + _memory.INPUT_BYTES[grad]
+    assert at(1000) - at(500) == 500 * 2 * 20 * entry
+    assert at(10) < at(500)  # fewer cells than a block or a piece fill
+    assert split(20, 2, requires_grad=grad, rotation_weights=weights) < at(500)
+
+
+def test_complex64_counts_its_widened_chunks() -> None:
+    state = 2 * (1 << 20) * 8  # N = 20, B = 2, complex64
+    single = split(20, 2, dtype=C64, requires_grad=True)
+    kron = _split.KronBackend(20)
+    cells = _split.block_cells(kron, 2)
+    wide = 16 * _precision.CHUNK
+    backward = 6 * state + 2 * 2 * (1 << 20) * 8 + wide
+    backward += kron.buffer_bytes(2, C64, 1, cells, backward=True)
+    backward += _memory.PIECE_BYTES[1] * _split.U_PIECE + _memory.READOUT * state
+    assert single == _memory.OVERHEAD + backward
+
+
+def test_checkpointing_adds_its_buffers_and_marks() -> None:
     assert checkpoint_states(None) == checkpoint_states(1024) == 64
-    assert checkpoint_states(15) == 4 + 4
+    assert checkpoint_states(15) == 15  # stored whole
     grad = split(16, 2, requires_grad=True)
     with_marks = split(16, 2, requires_grad=True, checkpoint=True, n_steps=100)
-    assert with_marks - grad == 20 * 2 * (1 << 16) * 16
+    kron = _split.KronBackend(16)
+    forward_blocks = kron.buffer_bytes(2, C128, 1, _split.block_cells(kron, 2), backward=False)
+    assert with_marks - grad == (2 + 20) * 2 * (1 << 16) * 16 + forward_blocks
+    few = split(16, 2, requires_grad=True, checkpoint=True, n_steps=100, slots=8)
+    assert few < with_marks
 
 
 def test_dense_and_krylov() -> None:
@@ -83,14 +127,236 @@ def test_dense_and_krylov() -> None:
         dtype=C128,
         n_cells=10,
     )
-    assert graph - dense == 2 * 2 * 256 * 256 * 16 * 10
+    inputs = 10 * 2 * 8 * _memory.INPUT_BYTES[1]
+    assert graph - dense == 2 * 2 * 256 * 256 * 16 * 10 + inputs
     krylov = estimate(
         20, 1, shared_positions=True, requires_grad=False, method="krylov", backend="", dtype=C128
     )
     assert krylov > (_memory.KRYLOV_M_MAX + 3) * (16 << 20)
+    single = estimate(
+        20, 1, shared_positions=True, requires_grad=False, method="krylov", backend="", dtype=C64
+    )
+    assert krylov - single > (_memory.KRYLOV_M_MAX + 3) * (8 << 20)
+
+
+def test_the_capacity_is_the_device_total_on_cuda(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Properties:
+        total_memory = 10_000
+
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda device: Properties())
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (1_000, 10_000))
+    cuda = torch.device("cuda")
+    assert _memory.capacity(cuda) == 8_000  # whatever is free
+    assert default_max_memory(cuda) == 800
+    assert _memory.capacity(torch.device("cpu")) == default_max_memory(torch.device("cpu"))
 
 
 def test_each_phase_array_counts_twice_with_a_gradient() -> None:
     plain = split(20, 1, requires_grad=True)
     five = split(20, 1, requires_grad=True, phase_arrays=5)
     assert five - plain == 2 * 3 * (16 << 20)  # three more arrays, and their conjugates
+
+
+def test_the_checkpoint_plan_is_capped() -> None:
+    assert _memory.checkpoint_plan(1) == (1, 2)
+    assert _memory.checkpoint_plan(64) == (1, 64)
+    assert _memory.checkpoint_plan(100) == (2, 10)
+    assert _memory.checkpoint_plan(1500) == (3, 12)
+    for n in (10, 1000, 10**5, 10**8):
+        levels, fan = _memory.checkpoint_plan(n, 16)
+        assert fan**levels >= n
+        assert levels * fan <= 16 or fan == 2
+    assert checkpoint_states(None) == _memory.CHECKPOINT_SLOTS
+
+
+# The measured peak, in a fresh interpreter: the most tensor memory live at once over the run
+# and its backward pass, from the profiler's allocation records (the CPU's max_memory_allocated,
+# which is what CUDA reports). The OS's figures add the allocator's slack on top: macOS's RSS
+# keeps freed pages until they're reclaimed, and its footprint keeps freed blocks under 1 MiB
+# in libmalloc's regions, by amounts that vary from run to run.
+PROBE = r"""
+import gc, json, os, sys
+import torch
+from cosmiq.emulator import _engine, _memory, _split
+from cosmiq.emulator._contracts import EngineOptions, Problem
+
+cfg = json.loads(sys.argv[1])
+torch.set_num_threads(1)
+if cfg.get("orders"):
+    _engine.ORDERS = tuple(cfg["orders"])
+F64 = torch.float64
+
+
+def problem(atoms, cells, grad):
+    g = torch.Generator().manual_seed(0)
+    batch, rows = cfg["batch"], 1 if cfg["shared"] else cfg["batch"]
+    grid = torch.stack([7.0 * torch.arange(atoms, dtype=F64), torch.zeros(atoms, dtype=F64)], 1)
+    omega = 10 * torch.rand(batch, cells, atoms, generator=g, dtype=F64)
+    return Problem(
+        dt=0.01,
+        omega=omega.requires_grad_(grad),
+        phase=torch.zeros(batch, cells, dtype=F64),
+        detuning=10 * torch.rand(batch, cells, atoms, generator=g, dtype=F64) - 5,
+        positions=grid[None] + 0.05 * torch.randn(rows, atoms, 2, generator=g, dtype=F64),
+        c6=5420158.53,
+    )
+
+
+grad = cfg["gradient"] != "none"
+options = EngineOptions(
+    method="split",
+    backend=cfg["backend"],
+    precision=cfg["precision"],
+    gradient=cfg["gradient"],
+    tol=cfg["tol"],
+)
+
+
+def run(p):
+    evolution = _engine.evolve(p, options)
+    loss = (evolution.state.abs() ** 2 * torch.arange(evolution.state.shape[1])).sum()
+    if grad:
+        loss.backward()
+    return evolution
+
+
+def allocated(p):
+    # The run's peak of live tensor bytes, from the profiler's allocation records: the CPU's
+    # max_memory_allocated.
+    import tempfile
+    from torch.profiler import ProfilerActivity, profile
+
+    with profile(activities=[ProfilerActivity.CPU], profile_memory=True) as prof:
+        evolution = run(p)
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "trace.json")
+        prof.export_chrome_trace(path)
+        with open(path) as f:
+            events = json.load(f)["traceEvents"]
+    records = sorted((e for e in events if e.get("name") == "[memory]"), key=lambda e: e["ts"])
+    live = top = 0
+    for record in records:
+        live += record["args"]["Bytes"]
+        top = max(top, live)
+    return evolution, top
+
+
+run(problem(6, 2, grad))
+gc.collect()
+p = problem(cfg["atoms"], cfg["cells"], grad)
+evolution, measured = allocated(p)
+info = evolution.info
+scheme = _split.FOURTH if any(n.startswith("order 4") for n in info.notes) else _split.STRANG
+dtype = torch.complex64 if info.dtype == "complex64" else torch.complex128
+sizes = dict(
+    shared_positions=cfg["shared"],
+    requires_grad=grad,
+    method="split",
+    backend=cfg["backend"],
+    dtype=dtype,
+    n_cells=cfg["cells"],
+    phase_arrays=len(scheme.phase_weights),
+    rotation_weights=len(scheme.rotation_weights),
+)
+if info.gradient_mode == "checkpoint":
+    steps = cfg["cells"] * info.n_sub * scheme.stages
+    engine = _memory.estimate(cfg["atoms"], cfg["batch"], n_steps=steps, checkpoint=True, **sizes)
+else:
+    engine = _memory.estimate(cfg["atoms"], cfg["batch"], **sizes)
+front = _engine.memory_estimate(
+    cfg["atoms"],
+    cfg["batch"],
+    shared_positions=cfg["shared"],
+    requires_grad=grad,
+    options=options,
+    device=torch.device("cpu"),
+    n_cells=cfg["cells"],
+)
+state = cfg["batch"] * (1 << cfg["atoms"]) * torch.empty((), dtype=dtype).element_size()
+print(json.dumps({
+    "measured": measured,
+    "engine": engine - _memory.OVERHEAD,
+    "estimate": front - _memory.OVERHEAD,
+    "state": state,
+    "mode": info.gradient_mode,
+    "order": scheme.order,
+}))
+"""
+
+
+PARALLEL = max(2, min(6, (os.cpu_count() or 2) // 2))
+
+
+def peaks(configs: list[dict[str, object]]) -> list[dict[str, float]]:
+    """Each config's measured peak and the model's figures (bytes beyond OVERHEAD), from
+    fresh single-threaded interpreters, PARALLEL at a time."""
+    env = {**os.environ, "OMP_NUM_THREADS": "1"}
+    results: list[dict[str, float]] = []
+    for first in range(0, len(configs), PARALLEL):
+        procs = [
+            subprocess.Popen(  # noqa: S603 (our own interpreter and code)
+                [sys.executable, "-c", PROBE, json.dumps(cfg)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=env,
+            )
+            for cfg in configs[first : first + PARALLEL]
+        ]
+        for proc in procs:
+            out, err = proc.communicate(timeout=600)
+            assert proc.returncode == 0, err
+            results.append(json.loads(out.strip().splitlines()[-1]))
+    return results
+
+
+def config(**kw: object) -> dict[str, object]:
+    base: dict[str, object] = {
+        "atoms": 16,
+        "batch": 2,
+        "cells": 4,
+        "shared": True,
+        "backend": "torch-kron",
+        "precision": "double",
+        "gradient": "adjoint",
+        "tol": 1e-4,
+    }
+    return {**base, **kw}
+
+
+PEAKS = [
+    config(backend=backend, precision=precision, gradient=gradient)
+    for backend in ("torch-kron", "torch-ref")
+    for precision in ("double", "single")
+    for gradient in ("adjoint", "checkpoint")
+] + [
+    config(gradient="none"),
+    config(shared=False, precision="single"),
+    config(orders=[4], tol=1e-6),  # the fourth-order scheme's phases and weights
+    config(atoms=10, batch=64, cells=2),  # the operands and accumulators outgrow the states
+]
+
+
+def test_the_estimates_bound_the_measured_peak() -> None:
+    for cfg, result in zip(PEAKS, peaks(PEAKS), strict=True):
+        assert result["mode"] == (None if cfg["gradient"] == "none" else cfg["gradient"])
+        if cfg.get("orders"):
+            assert result["order"] == cfg["orders"][0]  # type: ignore[index]
+        assert result["measured"] <= result["engine"] <= result["estimate"], (cfg, result)
+
+
+def test_the_peak_is_flat_in_n_t_apart_from_the_per_cell_arrays() -> None:
+    runs = [
+        config(atoms=14, batch=1, cells=cells, precision="single", gradient=gradient)
+        for gradient in ("adjoint", "checkpoint")
+        for cells in (10, 100)
+    ]
+    results = peaks(runs)
+    for short, long in (results[:2], results[2:]):
+        assert short["measured"] <= short["engine"]
+        assert long["measured"] <= long["engine"]
+        # Ten times the cells: the peak grows by no more than what the model adds for them
+        # (the per-cell arrays, the bounded buffers filling up, and checkpointing's capped
+        # marks), plus a state; a state-sized array per cell would be 90 states.
+        growth = long["measured"] - short["measured"]
+        assert growth <= long["engine"] - short["engine"] + long["state"], (short, long)

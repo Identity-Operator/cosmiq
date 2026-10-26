@@ -1,6 +1,8 @@
 """The reversible adjoint (WP4, agent A; plan §3, audit B1): one autograd Function per run.
 
-Forward: integrate, and keep only ψ(T) (plus the per-cell u and ψ₀, which are inputs).
+Forward: integrate, and keep only ψ(T). It, ψ₀, u and the phases are tensors autograd saves,
+so they're freed after the backward pass (unless the graph is retained); the `Run` the graph
+holds keeps none of them.
 
 Backward, given λ = torch's `grad_output` for ψ(T): sweep the steps in reverse, applying each
 step's inverse to ψ and λ together. The sweep carries ψ̄ (conjugated), so that the
@@ -16,22 +18,25 @@ uᵢ(Ωᵢ, φ, Δᵢ, b·τ): no hand-written gradient formula. The backward pa
 differentiable once: a second-order gradient through it is refused, not silently zero.
 
 The sweep also rebuilds ψ₀, so ‖ψ₀^rebuilt - ψ₀‖₂ (the worst row) is the certificate. Above
-the dtype's limit, `gradient="auto"` recomputes the gradient by √n checkpointing over the
-n = n_t·n_sub·S steps (S stages a substep): ψ is stored every ⌈√n⌉ steps, and each block is
-recomputed forward, so that path never uses an inverse.
+the dtype's limit, `gradient="auto"` recomputes the gradient by checkpointing over the
+n = n_t·n_sub·S steps (S stages a substep): states recomputed forward from stored marks, so
+that path never uses an inverse. Its marks are capped (`_memory.CHECKPOINT_SLOTS`), so its
+memory doesn't grow with n_t: √n marks while they fit, more levels of recomputation after.
 """
 
 import functools
 import math
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from typing import Any, cast
 
 import torch
 from torch.autograd.function import once_differentiable
 
 from cosmiq.emulator._contracts import EngineInfo
-from cosmiq.emulator._precision import row_norms
-from cosmiq.emulator._split import Steps
+from cosmiq.emulator._memory import CHECKPOINT_SLOTS, checkpoint_plan
+from cosmiq.emulator._precision import column_step, renormalize, row_norms
+from cosmiq.emulator._split import Steps, finish
 
 
 @dataclass
@@ -50,11 +55,34 @@ class Run:
     max_memory: int
     precomputed: torch.Tensor | None = None
     """ψ(T), when the error control already computed it."""
+    slots: int = CHECKPOINT_SLOTS
+    """States the checkpoint path may store at once."""
+    _given: bool = field(default=False, init=False)
 
-    def basis(self, like: torch.Tensor) -> torch.Tensor:
+    def pack(self) -> list[torch.Tensor]:
+        """ψ₀, u and the phases, for autograd to save: it frees them after the backward pass
+        (unless the graph is retained), while the run, which the graph keeps until it's
+        dropped, holds none of them until `unpack`."""
+        self._given = self.initial is not None
+        tensors = ([] if self.initial is None else [self.initial]) + self.steps.pack()
+        self.initial = self.precomputed = None
+        return tensors
+
+    def unpack(self, tensors: Sequence[torch.Tensor]) -> None:
+        rest = list(tensors)
+        self.initial = rest.pop(0) if self._given else None
+        self.steps.unpack(rest)
+
+    def release(self) -> None:
+        self.initial = None
+        self.steps.release()
+
+    def start_state(self) -> torch.Tensor:
+        """ψ₀, as a tensor of its own (the integration overwrites it)."""
         if self.initial is not None:
-            return self.initial
-        psi = torch.zeros_like(like)
+            return self.initial.clone()
+        u = self.steps.u
+        psi = torch.zeros(u.shape[1], 1 << u.shape[3], dtype=self.steps.dtype, device=u.device)
         psi[:, 0] = 1.0
         return psi
 
@@ -69,12 +97,11 @@ class SplitFunction(torch.autograd.Function):
         if run.precomputed is not None:
             state = run.precomputed
         else:
-            steps = run.steps
-            batch, size = int(steps.u.shape[1]), 1 << int(steps.u.shape[3])
-            x = run.basis(torch.empty(batch, size, dtype=steps.dtype, device=u.device)).clone()
-            state = steps.forward(x, 0, steps.count)
+            start = run.start_state()
+            norms = row_norms(start)
+            state = finish(run.steps.forward(start, 0, run.steps.count), norms)
         ctx.run, ctx.u_shape = run, u.shape
-        ctx.save_for_backward(state)
+        ctx.save_for_backward(state, *run.pack())
         return state
 
     @staticmethod
@@ -83,42 +110,53 @@ class SplitFunction(torch.autograd.Function):
         ctx: Any, grad: torch.Tensor
     ) -> tuple[torch.Tensor | None, torch.Tensor | None, None]:
         run = cast(Run, ctx.run)
-        (state,) = ctx.saved_tensors
-        need_u = bool(ctx.needs_input_grad[0])
-        info = run.info
-        if run.mode == "checkpoint":
-            grad_u, lam0 = checkpoint_backward(run, state, grad, need_u)
-            info.gradient_mode = "checkpoint"
-        else:
-            grad_u, pair = adjoint_backward(run.steps, state, grad, need_u)
-            lam0 = pair[1]
-            certificate = float(row_norms(pair[0] - run.basis(state).conj()).max())
-            info.certificate, info.gradient_mode = certificate, "adjoint"
-            if certificate > run.limit:
-                if run.mode == "auto":
-                    if run.checkpoint_bytes > run.max_memory:
-                        raise MemoryError(
-                            f"the adjoint's certificate {certificate:.1e} is above"
-                            f" {run.limit:.0e}, and the √n checkpoint fallback needs about"
-                            f" {run.checkpoint_bytes / 2**30:.2f} GiB, more than max_memory"
-                            f" ({run.max_memory / 2**30:.2f} GiB); use precision='double'"
-                            " or a smaller batch"
-                        )
-                    grad_u, lam0 = checkpoint_backward(run, state, grad, need_u)
-                    info.gradient_mode = "checkpoint"
-                    note = (
-                        f"certificate {certificate:.1e} above {run.limit:.0e}: the gradient"
-                        " was recomputed by √n checkpointing"
+        state, *tensors = ctx.saved_tensors
+        run.unpack(tensors)
+        try:
+            return _backward(ctx, run, state, grad)
+        finally:
+            run.release()
+
+
+def _backward(
+    ctx: Any, run: Run, state: torch.Tensor, grad: torch.Tensor
+) -> tuple[torch.Tensor | None, torch.Tensor | None, None]:
+    need_u = bool(ctx.needs_input_grad[0])
+    info = run.info
+    if run.mode == "checkpoint":
+        grad_u, lam0 = checkpoint_backward(run, state, grad, need_u)
+        info.gradient_mode = "checkpoint"
+    else:
+        grad_u, pair = adjoint_backward(run.steps, state, grad, need_u)
+        certificate = rebuild_error(pair[0], run.initial)
+        info.certificate, info.gradient_mode = certificate, "adjoint"
+        lam0 = pair[1]
+        if certificate > run.limit:
+            if run.mode == "auto":
+                del pair, lam0, grad_u  # the fallback needs their memory
+                if run.checkpoint_bytes > run.max_memory:
+                    raise MemoryError(
+                        f"the adjoint's certificate {certificate:.1e} is above"
+                        f" {run.limit:.0e}, and the checkpoint fallback needs about"
+                        f" {run.checkpoint_bytes / 2**30:.2f} GiB, more than max_memory"
+                        f" ({run.max_memory / 2**30:.2f} GiB); use precision='double'"
+                        " or a smaller batch"
                     )
-                else:
-                    note = (
-                        f"certificate {certificate:.1e} above {run.limit:.0e}; gradient='adjoint'"
-                        " keeps the adjoint's gradient"
-                    )
-                info.notes = (*info.notes, note)
-        lam = lam0 if ctx.needs_input_grad[1] else None
-        shaped = None if grad_u is None else grad_u.reshape(ctx.u_shape)
-        return shaped, lam, None
+                grad_u, lam0 = checkpoint_backward(run, state, grad, need_u)
+                info.gradient_mode = "checkpoint"
+                note = (
+                    f"certificate {certificate:.1e} above {run.limit:.0e}: the gradient"
+                    " was recomputed by checkpointing"
+                )
+            else:
+                note = (
+                    f"certificate {certificate:.1e} above {run.limit:.0e}; gradient='adjoint'"
+                    " keeps the adjoint's gradient"
+                )
+            info.notes = (*info.notes, note)
+    lam = lam0 if ctx.needs_input_grad[1] else None
+    shaped = None if grad_u is None else grad_u.reshape(ctx.u_shape)
+    return shaped, lam, None
 
 
 def adjoint_backward(
@@ -135,25 +173,54 @@ def adjoint_backward(
 def checkpoint_backward(
     run: Run, state: torch.Tensor, grad: torch.Tensor, need_u: bool
 ) -> tuple[torch.Tensor | None, torch.Tensor]:
-    """The same cotangents, from states recomputed forward instead of rebuilt by inverses."""
+    """The same cotangents, from states recomputed forward instead of rebuilt by inverses,
+    storing at most `run.slots` states (`_memory.checkpoint_plan`)."""
     steps = run.steps
-    count = steps.count
-    block = math.ceil(math.sqrt(count))
+    _, fan = checkpoint_plan(steps.count, run.slots)
     with torch.no_grad():
-        marks: dict[int, torch.Tensor] = {}
-        x = run.basis(state).clone()
-        for start in range(0, count, block):
-            marks[start] = x.clone()
-            x = steps.forward(x, start, min(start + block, count))
-        del x
         sweep = _Sweep(steps, _pair(state, grad), need_u)
-        for start in reversed(range(0, count, block)):
-            stop = min(start + block, count)
-            kept: dict[int, torch.Tensor] = {}
-            steps.forward(marks.pop(start), start, stop, functools.partial(_keep, kept))
-            sweep.back(stop, start, kept)
+        _reverse(steps, sweep, run.start_state(), 0, steps.count, fan)
         grad_u, pair = sweep.finish()
     return grad_u, pair[1]
+
+
+def _reverse(
+    steps: Steps, sweep: "_Sweep", x: torch.Tensor, start: int, stop: int, fan: int
+) -> None:
+    """Undo steps [start, stop), given x, the state before `start` (overwritten): at most
+    `fan` steps are stored whole; longer ranges are cut in `fan` pieces, whose starting
+    states are kept while the pieces are undone, last first."""
+    if stop - start <= fan:
+        kept: dict[int, torch.Tensor] = {}
+        steps.forward(x, start, stop, functools.partial(_keep, kept))
+        sweep.back(stop, start, kept)
+        return
+    piece = math.ceil((stop - start) / fan)
+    marks = []
+    for first in range(start, stop, piece):
+        marks.append((first, x.clone()))
+        x = steps.forward(x, first, min(first + piece, stop))
+    del x
+    while marks:
+        first, mark = marks.pop()
+        _reverse(steps, sweep, mark, first, min(first + piece, stop), fan)
+
+
+def rebuild_error(rebuilt_bar: torch.Tensor, initial: torch.Tensor | None) -> float:
+    """The certificate ‖ψ₀^rebuilt - ψ₀‖₂ of the worst row, from conj(ψ₀^rebuilt) [B, D], a
+    chunk at a time."""
+    total = torch.zeros(rebuilt_bar.shape[0], dtype=torch.float64, device=rebuilt_bar.device)
+    step = column_step(rebuilt_bar.shape[0])
+    for begin in range(0, rebuilt_bar.shape[1], step):
+        part = rebuilt_bar[:, begin : begin + step]
+        if initial is not None:
+            diff = part - initial[:, begin : begin + step].conj()
+        else:
+            diff = part.clone()
+            if begin == 0:
+                diff[:, 0] -= 1.0
+        total += row_norms(diff) ** 2
+    return float(total.sqrt().max())
 
 
 def _pair(state: torch.Tensor, grad: torch.Tensor) -> torch.Tensor:
@@ -180,6 +247,11 @@ class _Sweep:
         self.runner = backend.back_runner(pair)
         weights, batch, atoms = len(steps.u), int(pair.shape[1]), int(steps.u.shape[3])
         self.grad_u = torch.zeros_like(steps.u) if need_u else None
+        # complex64: ψ̄ and λ are rescaled to their norms after every cell (both are kept by
+        # the unitary steps), so the rounding's norm drift doesn't build up.
+        self.norms = (
+            [row_norms(pair[0]), row_norms(pair[1])] if pair.dtype == torch.complex64 else None
+        )
         self.acc = backend.new_acc(weights, batch, atoms, pair.device) if need_u else None
         self.parts = [
             None if self.acc is None else backend.weight_acc(self.acc, w) for w in range(weights)
@@ -202,9 +274,14 @@ class _Sweep:
             weight = steps.weight[stage]
             self._phase(self.end if j == last else self.post[stage])
             runner.back(steps.op(cell, weight, inverse=True), self.parts[weight])
-            if self.grad_u is not None and j % steps.per_cell == 0:
-                self.grad_u[:, :, cell] = steps.backend.traces(self.acc) @ steps.u[:, :, cell]
-                steps.backend.zero(self.acc)
+            if j % steps.per_cell == 0:
+                if self.grad_u is not None:
+                    traces = steps.backend.traces(self.acc)
+                    self.grad_u[:, :, cell] = traces @ steps.u[:, :, cell]
+                    steps.backend.zero(self.acc)
+                if self.norms is not None:
+                    for half, norms in zip(runner.state, self.norms, strict=True):
+                        renormalize(half, norms)
 
     def finish(self) -> tuple[torch.Tensor | None, torch.Tensor]:
         self._phase(self.start)

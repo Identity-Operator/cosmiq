@@ -23,24 +23,45 @@ import itertools
 import math
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import cast
 
 import torch
+import torch.utils.checkpoint
 
 from cosmiq._errors import FormatError
 from cosmiq.emulator import _kron
 from cosmiq.emulator._hamiltonian import phase_factor, single_atom_u
-from cosmiq.emulator._precision import rounding_error, row_norms
+from cosmiq.emulator._precision import (
+    ROUNDING,
+    ROUNDING_FOURTH,
+    renormalize,
+    rounding_error,
+    row_norms,
+)
 
 BLOCK = 32
-"""Cells whose factors are built in one batched op."""
+"""Cells whose factors are built in one batched op, at most."""
+BLOCK_BYTES = 1 << 22
+"""A block's operands, at most (fewer cells for a large batch): a run keeps one block per
+rotation weight, forward and inverse, whatever n_t is."""
+BUILD_BYTES = 36
+"""Bytes per operand entry of the block being built: its complex128 products, their cast or
+reordered copy, and the smaller products they're made from."""
+U_PIECE = 1 << 13
+"""(weight, row, cell, atom) entries of uᵢ built at once: the closed form's temporaries (and,
+with a gradient, its recomputed graph) stay a few MiB whatever n_t is (`scheme_u`)."""
 PROBE_ANGLE = 1.0
 """The probe's n keeps max(|Ω|, |Δᵢ|, the largest local field)·τ at or below this."""
 ASYMPTOTIC = 0.05
 """A probe pair whose estimate is above this isn't trusted to extrapolate; n grows 4x."""
 N_SUB_LIMIT = 1 << 20
+TRUNCATION_MARGIN = 1.1
+"""The truncation term's safety factor: Richardson's estimate is the leading term only, and
+uniform antiblockade or fast-Δ drives showed the actual error up to 1.01x it."""
+REF_CHUNK = 1 << 14
+"""Amplitudes per piece of `torch-ref`'s backward reductions."""
 
 
 @dataclass(frozen=True)
@@ -136,7 +157,59 @@ class Phases:
 def scheme_u(
     omega: torch.Tensor, phase: torch.Tensor, detuning: torch.Tensor, tau: float, scheme: Scheme
 ) -> torch.Tensor:
-    """uᵢ for every rotation weight, [W, B, n_t, N, 2, 2], in one batched closed form."""
+    """uᵢ for every rotation weight, [W, B, n_t, N, 2, 2], without autograd: built a piece of
+    cells at a time (`u_pieces`), so the closed form's temporaries don't grow with n_t."""
+    batch, cells, atoms = omega.shape
+    out = torch.empty(
+        len(scheme.rotation_weights),
+        batch,
+        cells,
+        atoms,
+        2,
+        2,
+        dtype=torch.complex128,
+        device=omega.device,
+    )
+    with torch.no_grad():
+        for piece in u_pieces(omega, scheme):
+            out[:, :, piece] = _u_piece(
+                omega[:, piece], phase[:, piece], detuning[:, piece], tau, scheme
+            )
+    return out
+
+
+def tracked_scheme_u(
+    omega: torch.Tensor, phase: torch.Tensor, detuning: torch.Tensor, tau: float, scheme: Scheme
+) -> torch.Tensor:
+    """`scheme_u` with autograd, for a gradient run: the same pieces, each checkpointed, so the
+    closed form's graph isn't kept but recomputed in backward, a piece at a time (about 40
+    [W, B, cells, N] intermediates each). The values are bitwise `scheme_u`'s."""
+    pieces = [
+        torch.utils.checkpoint.checkpoint(
+            _u_piece,
+            omega[:, piece],
+            phase[:, piece],
+            detuning[:, piece],
+            tau,
+            scheme,
+            use_reentrant=False,
+            preserve_rng_state=False,
+        )
+        for piece in u_pieces(omega, scheme)
+    ]
+    return pieces[0] if len(pieces) == 1 else torch.cat(pieces, 2)
+
+
+def u_pieces(omega: torch.Tensor, scheme: Scheme) -> list[slice]:
+    """The cells of each piece of u: at most U_PIECE entries (or one cell)."""
+    batch, cells, atoms = omega.shape
+    step = max(1, U_PIECE // max(1, len(scheme.rotation_weights) * batch * atoms))
+    return [slice(c, c + step) for c in range(0, cells, step)]
+
+
+def _u_piece(
+    omega: torch.Tensor, phase: torch.Tensor, detuning: torch.Tensor, tau: float, scheme: Scheme
+) -> torch.Tensor:
     weights = torch.tensor(scheme.rotation_weights, dtype=omega.dtype, device=omega.device)
     return single_atom_u(omega, phase, detuning, tau * weights[:, None, None, None])
 
@@ -175,6 +248,20 @@ class Backend(ABC):
     into one operand per cell."""
 
     name = ""
+
+    @abstractmethod
+    def cell_entries(self, rows: int) -> int:
+        """Complex entries of one cell's operands, for `rows` rows."""
+
+    def buffer_bytes(
+        self, batch: int, dtype: torch.dtype, weights: int, cells: int, *, backward: bool
+    ) -> int:
+        """At most the bytes of the backend's own buffers in a forward run (or, `backward`, in
+        the reverse sweep of a pair): a block of `cells` cells' operands per rotation weight,
+        with the complex128 products of the one being built, and the sweep's accumulators."""
+        block = cells * self.cell_entries(2 * batch if backward else batch)
+        item = torch.empty((), dtype=dtype).element_size()
+        return (weights - 1) * block * item + block * BUILD_BYTES
 
     @abstractmethod
     def ops(self, u: torch.Tensor, dtype: torch.dtype) -> list[object]:
@@ -303,10 +390,22 @@ class _RefBackRunner(BackRunner):
     def back(self, op: object, acc: object | None) -> None:
         if acc is not None:
             for i in range(self.atoms):
-                view = _atom_view(self.layers.state, self.atoms, i).to(torch.complex128)
-                # Gᵢ[j, k] = Σ_{a,m} λ[a, j, m]·ψ̄[a, k, m]
-                _tensor(acc)[:, i] += (view[1] @ view[0].transpose(-1, -2)).sum(1)
+                view = _atom_view(self.layers.state, self.atoms, i)
+                _ref_reduce(_tensor(acc)[:, i], view[1], view[0])
         self.layers.apply(_pairs(op))
+
+
+def _ref_reduce(acc: torch.Tensor, lam: torch.Tensor, psi_bar: torch.Tensor) -> None:
+    """acc[j, k] += Σ_{a,m} λ[a, j, m]·ψ̄[a, k, m] for [B, A, 2, M] views, in complex128, a
+    piece of at most REF_CHUNK amplitudes at a time (so no state-sized temporaries)."""
+    above, below = lam.shape[1], lam.shape[3]
+    m_step = min(below, max(1, REF_CHUNK // 2))
+    a_step = max(1, REF_CHUNK // (2 * m_step))
+    for a0 in range(0, above, a_step):
+        for m0 in range(0, below, m_step):
+            piece = (slice(None), slice(a0, a0 + a_step), slice(None), slice(m0, m0 + m_step))
+            wide = lam[piece].to(torch.complex128), psi_bar[piece].to(torch.complex128)
+            acc += torch.einsum("bajm,bakm->bjk", *wide)
 
 
 class RefBackend(Backend):
@@ -317,6 +416,18 @@ class RefBackend(Backend):
 
     def __init__(self, atoms: int) -> None:
         self.atoms = atoms
+
+    def cell_entries(self, rows: int) -> int:
+        return rows * self.atoms * 4
+
+    def buffer_bytes(
+        self, batch: int, dtype: torch.dtype, weights: int, cells: int, *, backward: bool
+    ) -> int:
+        total = super().buffer_bytes(batch, dtype, weights, cells, backward=backward)
+        if not backward:
+            return total
+        size = 1 << self.atoms  # the reductions' pieces, widened, and einsum's copies of them
+        return total + weights * batch * self.atoms * 64 + 64 * batch * min(size, REF_CHUNK)
 
     def ops(self, u: torch.Tensor, dtype: torch.dtype) -> list[object]:
         return _ref_coeffs(u, dtype)
@@ -377,6 +488,23 @@ class KronBackend(Backend):
 
     def __init__(self, atoms: int) -> None:
         self.plan = _kron.groups(atoms)
+
+    def cell_entries(self, rows: int) -> int:
+        return rows * sum(1 << 2 * k for _, k in self.plan)  # the 2^k x 2^k factors
+
+    def buffer_bytes(
+        self, batch: int, dtype: torch.dtype, weights: int, cells: int, *, backward: bool
+    ) -> int:
+        total = super().buffer_bytes(batch, dtype, weights, cells, backward=backward)
+        if not backward:
+            return total
+        total += weights * 16 * self.cell_entries(batch)  # the accumulators G_g
+        if dtype == torch.complex64:  # each group's float32 runs, in both layouts
+            atoms = sum(k for _, k in self.plan)
+            for _, k in self.plan:
+                rows = (1 << atoms) >> k
+                total += 2 * batch * max(1, rows // _kron.REDUCE_ROWS) * 8 << 2 * k
+        return total
 
     def ops(self, u: torch.Tensor, dtype: torch.dtype) -> list[object]:
         mats = [m.to(dtype) for m in _kron.kron_factors(u, self.plan)]
@@ -441,32 +569,56 @@ class Steps:
         dtype: torch.dtype,
         scheme: Scheme = STRANG,
     ) -> None:
-        self.backend, self.phases, self.n_sub, self.dtype = backend, phases, n_sub, dtype
+        self.backend, self.n_sub, self.dtype = backend, n_sub, dtype
         self.scheme = scheme
-        self.u = u if u.dim() == 6 else u[None]
-        """[W, B, n_t, N, 2, 2]: uᵢ per rotation weight."""
         weights = scheme.rotation_weights
         self.weight = [weights.index(b) for b in scheme.rotations]
         """Each stage's rotation weight."""
         self.post_weights = [*scheme.phases[1:-1], scheme.merged]
         """Each stage's following phase weight (the last stage's merges with the next)."""
-        self.post = [phases[c] for c in self.post_weights]
-        self.start, self.end = phases[scheme.phases[0]], phases[scheme.phases[-1]]
         self.stages = scheme.stages
-        self.n_cells = int(self.u.shape[2])
         self.per_cell = n_sub * self.stages
-        self.count = self.n_cells * self.per_cell
+        self._phase_weights = list(phases.arrays)
         self._blocks: dict[tuple[bool, int], tuple[int, list[object]]] = {}
+        self.unpack([u, *phases.arrays.values()])
+        self.n_cells = int(self.u.shape[2])
+        self.count = self.n_cells * self.per_cell
+        self.block = block_cells(backend, int(self.u.shape[1]))
+        """Cells a block."""
+
+    def unpack(self, tensors: Sequence[torch.Tensor]) -> None:
+        """Take u ([B, n_t, N, 2, 2] or [W, ...]) and the phase arrays (in `pack`'s order)."""
+        u, *arrays = tensors
+        self.u = u if u.dim() == 6 else u[None]
+        """[W, B, n_t, N, 2, 2]: uᵢ per rotation weight."""
+        self.phases = Phases(dict(zip(self._phase_weights, arrays, strict=True)))
+        self.post = [self.phases[c] for c in self.post_weights]
+        scheme = self.scheme
+        self.start, self.end = self.phases[scheme.phases[0]], self.phases[scheme.phases[-1]]
+
+    def pack(self) -> list[torch.Tensor]:
+        """u and the phase arrays, which the steps then let go of (`release`): a gradient run
+        hands them to autograd to save, and `unpack`s them for its backward pass."""
+        tensors = [self.u, *self.phases.arrays.values()]
+        self.release()
+        return tensors
+
+    def release(self) -> None:
+        """Drop u, the phases and the operands built from them."""
+        del self.u, self.phases, self.post, self.start, self.end
+        self._blocks.clear()
 
     def op(self, cell: int, weight: int, *, inverse: bool = False) -> object:
         """Cell `cell`'s operand for a rotation weight; the last block built is kept, per
         weight, forward and inverse."""
-        block, key = cell // BLOCK, (inverse, weight)
+        size = self.block
+        block, key = cell // size, (inverse, weight)
         if key not in self._blocks or self._blocks[key][0] != block:
-            u = self.u[weight, :, block * BLOCK : (block + 1) * BLOCK]
+            self._blocks.pop(key, None)  # its memory, before the next block is built
+            u = self.u[weight, :, block * size : (block + 1) * size]
             make = self.backend.inverse_ops if inverse else self.backend.ops
             self._blocks[key] = (block, make(u, self.dtype))
-        return self._blocks[key][1][cell % BLOCK]
+        return self._blocks[key][1][cell % size]
 
     def after(self, j: int) -> torch.Tensor:
         """The phase that follows step j."""
@@ -491,6 +643,13 @@ class Steps:
         return runner.state
 
 
+def block_cells(backend: Backend, batch: int) -> int:
+    """Cells a block of operands: BLOCK, or fewer when a cell's operands for the backward's
+    pair (2B rows, in complex128) are large, so a block stays within BLOCK_BYTES (or one
+    cell)."""
+    return max(1, min(BLOCK, BLOCK_BYTES // max(1, 16 * backend.cell_entries(2 * batch))))
+
+
 def integrate(
     backend: Backend,
     u: torch.Tensor,
@@ -502,7 +661,14 @@ def integrate(
     """ψ(T) from ψ₀ [B, D], without autograd."""
     steps = Steps(backend, u, phases, n_sub, psi0.dtype, scheme)
     with torch.no_grad():
-        return steps.forward(psi0.clone(), 0, steps.count)
+        return finish(steps.forward(psi0.clone(), 0, steps.count), row_norms(psi0))
+
+
+def finish(state: torch.Tensor, norms: torch.Tensor) -> torch.Tensor:
+    """A run's last step: in complex64, ψ(T) rescaled to ψ₀'s norms (`renormalize`)."""
+    if state.dtype == torch.complex64:
+        renormalize(state, norms)
+    return state
 
 
 @dataclass(frozen=True)
@@ -517,6 +683,9 @@ class Choice:
     """The n of the probe pair the estimate came from."""
     meets: bool
     """False when no n_sub brings the estimate within tol (rounding grows with the steps)."""
+    minimal: int
+    """The smallest n_sub that meets tol (or the best one): n_sub is larger only when a probe
+    run with more substeps was used for free."""
     settled: bool = True
     """False when the probe pair wasn't in the asymptotic range and wasn't allowed to grow:
     then n_sub is only a guess."""
@@ -524,8 +693,10 @@ class Choice:
 
 def rounding_rate(atoms: int, n_cells: int, dtype: torch.dtype, scheme: Scheme = STRANG) -> float:
     """The rounding term per substep of every cell: a run of n_sub substeps carries
-    rounding_rate·n_sub (`_precision.rounding_error`, per rotation layer)."""
-    return rounding_error(atoms, n_cells * scheme.stages, dtype)
+    rounding_rate·n_sub (`_precision.rounding_error`, per rotation layer, with the scheme's
+    measured κ)."""
+    kappa = ROUNDING_FOURTH if scheme.order == 4 else ROUNDING
+    return rounding_error(atoms, n_cells * scheme.stages, dtype, kappa)
 
 
 def choose_n_sub(
@@ -538,6 +709,7 @@ def choose_n_sub(
     order: int = 2,
     reach: float = 1.0,
     grow: bool = True,
+    inflate: bool = True,
 ) -> Choice:
     """The smallest n_sub whose estimate, truncation a/n^p plus rounding·n, meets `tol`, from
     a probe pair run on this very problem (or the probe's own n or 2n when that's no smaller
@@ -546,7 +718,9 @@ def choose_n_sub(
     p = `order`; `bound` is max|Ω|, max|Δᵢ| and the largest local field (rad/µs), and `reach`
     the largest rotation
     weight of a substep (the probe keeps reach·τ·max(bound) ≤ PROBE_ANGLE). A pair outside
-    the asymptotic range grows n 4x, unless `grow` is False (a quick look). Nothing is
+    the asymptotic range grows n 4x, unless `grow` is False (a quick look). With `inflate`
+    False (a gradient run, whose backward pays for every step), a probe run is used only
+    when its n is the smallest. The truncation carries a TRUNCATION_MARGIN. Nothing is
     remembered between calls, so the answer depends only on the problem, `tol`, the method
     and the dtype."""
     start = time.perf_counter()
@@ -559,7 +733,8 @@ def choose_n_sub(
         if settled or not grow or 4 * n > N_SUB_LIMIT:
             break
         n *= 4
-    a = error * float(n) ** p
+    a = TRUNCATION_MARGIN * error * float(n) ** p
+    best = max(1, math.ceil(n * (TRUNCATION_MARGIN * error / tol) ** (1 / p)))
 
     def total(m: int) -> float:
         return a / float(m) ** p + rounding * m
@@ -582,13 +757,13 @@ def choose_n_sub(
             f" {n}); loosen tol, or use method='krylov' when no gradient is needed"
         )
     # A probe run with at least n_sub substeps that still meets tol is free: use it.
-    state = None
+    minimal, state = best, None
     for m, run_state in ((n, coarse), (2 * n, fine)):
-        if m == best or (meets and best < m and total(m) <= tol):
+        if m == best or (inflate and meets and best < m and total(m) <= tol):
             best, state = m, run_state
             break
     seconds = time.perf_counter() - start
-    return Choice(best, total(best), seconds, state, n, meets, settled)
+    return Choice(best, total(best), seconds, state, n, meets, minimal, settled)
 
 
 def drive_bound(

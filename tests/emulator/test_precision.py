@@ -16,6 +16,7 @@ from cosmiq.emulator._precision import (
     row_norms,
     storage_dtype,
 )
+from cosmiq.emulator._split import finish
 
 C64, C128 = torch.complex64, torch.complex128
 
@@ -60,7 +61,42 @@ def test_norms_and_dots_are_float64_in_both_dtypes(monkeypatch: pytest.MonkeyPat
 
 def test_the_rounding_model_is_linear_in_the_steps() -> None:
     eps = torch.finfo(torch.float32).eps
-    assert rounding_error(9, 1000, C64) == pytest.approx(0.5 * 3 * eps * 1000)
+    assert rounding_error(9, 1000, C64) == pytest.approx(_precision.ROUNDING * 3 * eps * 1000)
     assert rounding_error(9, 2000, C64) == pytest.approx(2 * rounding_error(9, 1000, C64))
     assert rounding_error(9, 1000, C64, kappa=0.0625) == pytest.approx(0.0625 * 3 * eps * 1000)
     assert rounding_error(9, 1000, C128) < 1e-12
+
+
+def test_a_chunk_holds_at_most_chunk_amplitudes_over_all_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert _precision.column_step(1) == _precision.CHUNK
+    assert _precision.column_step(0) == _precision.CHUNK
+    assert _precision.column_step(4) == _precision.CHUNK // 4
+    assert _precision.column_step(2 * _precision.CHUNK) == 1  # one column of many rows
+    monkeypatch.setattr(_precision, "CHUNK", 6)
+    assert _precision.column_step(4) == 1
+
+
+def test_renormalize_restores_each_rows_norm_and_leaves_zero_rows() -> None:
+    g = torch.Generator().manual_seed(2)
+    x = torch.randn(3, 16, dtype=C128, generator=g)
+    x[1] = 0.0
+    target = torch.tensor([1.0, 2.0, 0.5], dtype=torch.float64)
+    single = x.to(C64)
+    out = _precision.renormalize(single, target)
+    assert out is single  # in place
+    assert torch.allclose(row_norms(out), torch.tensor([1.0, 0.0, 0.5], dtype=torch.float64))
+    assert bool((out[1] == 0).all())
+    direction = x[2] / x[2].norm()
+    assert torch.allclose(out[2].to(C128) / 0.5, direction, atol=1e-6)
+
+
+def test_a_complex64_run_ends_at_its_start_norm() -> None:
+    g = torch.Generator().manual_seed(3)
+    drifted = (1 + 1e-4) * torch.randn(2, 8, dtype=C64, generator=g)
+    norms = torch.tensor([3.0, 4.0], dtype=torch.float64)
+    assert torch.allclose(row_norms(finish(drifted, norms)), norms, rtol=1e-7)
+    double = torch.randn(2, 8, dtype=C128, generator=g)
+    kept = double.clone()
+    assert torch.equal(finish(double, norms), kept)  # complex128 isn't rescaled

@@ -16,6 +16,7 @@ from cosmiq.emulator._memory import KRYLOV_M_MAX
 from cosmiq.emulator._precision import (
     KRYLOV_ROUNDING,
     real_dtype,
+    renormalize,
     rounding_error,
     row_dots,
     row_norms,
@@ -32,6 +33,7 @@ def evolve_krylov(
     rounding over every exponential. Runs without autograd."""
     batch, cells, atoms = problem.batch_size, problem.n_cells, problem.n_atoms
     psi = initial_state(problem, dtype).detach().clone()
+    norms = row_norms(psi)
     diag = torch.empty(batch, 1 << atoms, dtype=real_dtype(dtype), device=psi.device)
     share = tol / cells
     pieces, total, exponentials = 1, 0.0, 0
@@ -56,6 +58,8 @@ def evolve_krylov(
         psi, total, exponentials = out, total + error, exponentials + pieces
         if pieces > 1 and 3 * used <= M_MAX:
             pieces //= 2
+    if dtype == torch.complex64:
+        renormalize(psi, norms)  # the unitary steps keep the norm: drop the rounding's drift
     return psi, total + rounding_error(atoms, exponentials, dtype, KRYLOV_ROUNDING)
 
 

@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from cosmiq._errors import FormatError
-from cosmiq.emulator import _engine, _memory, _precision, _split, _triton
+from cosmiq.emulator import _adjoint, _engine, _memory, _precision, _split, _triton
 from cosmiq.emulator._contracts import EngineOptions, Problem
 from cosmiq.emulator._engine import evolve, memory_estimate
 
@@ -149,11 +149,9 @@ def test_auto_goes_to_krylov_when_split_needs_too_many_substeps(
 
 def test_auto_stays_split_when_krylov_cannot_fit(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_engine, "N_SUB_MAX", {"cpu": 2})
-    p = chain(3)
-    options = EngineOptions(tol=1e-9)
-    need = memory_estimate(
-        3, 2, shared_positions=True, requires_grad=False, options=options, device=p.omega.device
-    )
+    p = chain(12)
+    need = _engine._need(p, "split", "torch-kron", C128, False, _split.FOURTH)
+    assert need < _engine._need(p, "krylov", "", C128, False)  # its 30 vectors
     info = evolve(p, EngineOptions(tol=1e-9, max_memory=need + 1)).info
     assert info.method == "split"
     assert any("krylov's vectors don't fit max_memory" in n for n in info.notes)
@@ -206,6 +204,7 @@ def test_memory_errors_name_the_estimate() -> None:
         requires_grad=True,
         options=EngineOptions(),
         device=torch.device("cpu"),
+        n_cells=4,
     )
     with pytest.raises(MemoryError, match="split, checkpoint"):
         evolve(p, EngineOptions(gradient="checkpoint", max_memory=need + 1))
@@ -216,11 +215,13 @@ def test_memory_estimate_follows_the_options() -> None:
 
     def bytes_for(options: EngineOptions, grad: bool = False, device: torch.device = cpu) -> int:
         return memory_estimate(
-            10, 4, shared_positions=True, requires_grad=grad, options=options, device=device
+            16, 4, shared_positions=True, requires_grad=grad, options=options, device=device
         )
 
     split = bytes_for(EngineOptions())
-    assert bytes_for(EngineOptions(method="split", backend="torch-ref")) > split
+    assert bytes_for(EngineOptions(method="split", backend="torch-ref"), grad=True) != bytes_for(
+        EngineOptions(), grad=True
+    )  # each backend counts its own buffers
     assert bytes_for(EngineOptions(), device=torch.device("cuda")) < split  # complex64
     assert bytes_for(EngineOptions(method="dense", precision="single")) > split
     assert bytes_for(EngineOptions(method="krylov")) > split
@@ -233,25 +234,31 @@ def test_memory_estimate_follows_the_options() -> None:
         bytes_for(EngineOptions(method="exact"))  # type: ignore[arg-type]
 
 
-def test_memory_estimate_sizes_checkpoints_from_n_cells() -> None:
-    cpu, options = torch.device("cpu"), EngineOptions(gradient="checkpoint", tol=1e-6)
+def test_memory_estimate_counts_the_cells_and_the_checkpoint_cap() -> None:
+    cpu = torch.device("cpu")
 
-    def bytes_for(n_cells: int | None, batch: int = 2) -> int:
+    def bytes_for(n_cells: int, gradient: str = "checkpoint") -> int:
         return memory_estimate(
             3,
-            batch,
+            2,
             shared_positions=True,
             requires_grad=True,
-            options=options,
+            options=EngineOptions(gradient=gradient, tol=1e-6),  # type: ignore[arg-type]
             device=cpu,
             n_cells=n_cells,
         )
 
+    # 500 cells: past a block (32) and a piece of u (8192 entries / (3 weights x 2 x 3)).
+    per_cell = 3 * 2 * 3 * _memory.U_BYTES[1] + 2 * 3 * _memory.INPUT_BYTES[1]
+    assert bytes_for(1000) - bytes_for(500) == 500 * per_cell
+    assert bytes_for(1000, "adjoint") - bytes_for(500, "adjoint") == 500 * per_cell
+    # n_sub isn't known here: checkpointing counts the cap on its stored states.
     state = 2 * 8 * 16
-    base = bytes_for(None) - _memory.checkpoint_states(None) * state
-    assert bytes_for(4) == base + _memory.checkpoint_states(4 * _engine.ASSUMED_N_SUB) * state
-    evolve(chain(3), options)  # nothing a run does changes the estimate
-    assert bytes_for(4) == base + _memory.checkpoint_states(4 * _engine.ASSUMED_N_SUB) * state
+    marks = bytes_for(500) - bytes_for(500, "adjoint")
+    forward_blocks = _split.KronBackend(3).buffer_bytes(2, C128, 3, 32, backward=False)
+    assert marks == (2 + _memory.CHECKPOINT_SLOTS) * state + forward_blocks
+    evolve(chain(3), EngineOptions(gradient="checkpoint", tol=1e-6))  # a run changes nothing
+    assert bytes_for(500) - bytes_for(500, "adjoint") == marks
     exact = _memory.estimate(
         3,
         2,
@@ -445,10 +452,136 @@ def test_auto_takes_krylov_in_single_for_many_atoms(monkeypatch: pytest.MonkeyPa
 
 def test_better_meets_first_then_cost_then_error() -> None:
     def choice(n_sub: int, error: float, meets: bool) -> _split.Choice:
-        return _split.Choice(n_sub, error, 0.0, None, 1, meets)
+        return _split.Choice(n_sub, error, 0.0, None, 1, meets, n_sub)
 
     strang, fourth = _split.STRANG, _split.FOURTH
     assert _engine._better(choice(9, 1e-3, True), fourth, choice(5, 1e-5, False), strang)
     assert not _engine._better(choice(2, 1e-7, True), fourth, choice(11, 1e-7, True), strang)
     assert _engine._better(choice(1, 1e-7, True), fourth, choice(7, 1e-7, True), strang)
     assert _engine._better(choice(1, 1e-3, False), fourth, choice(7, 2e-3, False), strang)
+
+
+def test_auto_on_cuda_takes_a_tol_only_double_can_reach(monkeypatch: pytest.MonkeyPatch) -> None:
+    cuda_policy(monkeypatch)
+    p = chain(3, cells=10)
+    evolution = evolve(p, EngineOptions(tol=1e-9))  # below complex64's floor, 1.2e-6
+    info = evolution.info
+    assert info.dtype == "complex128"
+    assert any(n.endswith("; using double") for n in info.notes)
+    assert info.error_estimate is not None
+    assert info.error_estimate <= 1e-9
+    exact = evolve(p, EngineOptions(method="dense")).state
+    assert float((evolution.state - exact).norm(dim=-1).max()) <= 1e-9
+    with pytest.raises(FormatError, match=r"at least 1\.2e-06 in complex64"):
+        evolve(p, EngineOptions(precision="single", tol=1e-9))
+    with pytest.raises(FormatError, match="in complex128"):
+        evolve(p, EngineOptions(tol=1e-16))
+
+
+def test_the_choices_weigh_the_capacity_and_the_free_memory_only_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cuda_policy(monkeypatch)
+    cells, tol = RUNS["split"]
+    p = long_run(cells=cells)
+    fourth = _split.FOURTH
+    single = _engine._need(p, "split", "torch-kron", C64, False, fourth)
+    double = _engine._need(p, "split", "torch-kron", C128, False, fourth)
+    monkeypatch.setattr(_memory, "capacity", lambda device: 1 << 40)
+    seen = []
+    for free in (double + 1, 1 << 40):
+        monkeypatch.setattr(_memory, "default_max_memory", lambda device, free=free: free)
+        evolution = evolve(p, EngineOptions(method="split", tol=tol))
+        info = evolution.info
+        seen.append((info.dtype, info.n_sub, info.notes, evolution.state))
+    assert seen[0][0] == "complex128"  # complex64 can't meet tol over 3,000 cells
+    assert seen[0][:3] == seen[1][:3]
+    assert torch.equal(seen[0][3], seen[1][3])
+    # With too little free memory for the double the choice asks for: refused, not changed.
+    monkeypatch.setattr(_memory, "default_max_memory", lambda device: single + 1)
+    with pytest.raises(MemoryError, match="complex128"):
+        evolve(p, EngineOptions(method="split", tol=tol))
+
+
+def test_the_checkpoint_slots_follow_the_capacity(monkeypatch: pytest.MonkeyPatch) -> None:
+    p = chain(3, cells=30, grad=True)
+    runs: list[_adjoint.Run] = []
+    real = _adjoint.SplitFunction.apply
+
+    def spy(u: torch.Tensor, initial: torch.Tensor | None, run: _adjoint.Run) -> torch.Tensor:
+        runs.append(run)
+        state: torch.Tensor = real(u, initial, run)  # type: ignore[no-untyped-call,unused-ignore]
+        return state
+
+    monkeypatch.setattr(_adjoint.SplitFunction, "apply", spy)
+    evolve(p, EngineOptions(gradient="checkpoint"))
+    assert runs[-1].slots == _memory.CHECKPOINT_SLOTS
+    adjoint = _memory.estimate(
+        3,
+        2,
+        shared_positions=True,
+        requires_grad=True,
+        method="split",
+        backend="torch-kron",
+        dtype=C128,
+        n_cells=30,
+    )
+    state = 2 * 8 * 16
+    monkeypatch.setattr(_memory, "capacity", lambda device: adjoint + 10 * state)
+    monkeypatch.setattr(_memory, "default_max_memory", lambda device: adjoint)
+    with pytest.raises(MemoryError):  # 10 slots fit the capacity, not the free memory
+        evolve(p, EngineOptions(gradient="checkpoint"))
+    monkeypatch.setattr(_memory, "default_max_memory", lambda device: 1 << 40)
+    evolution = evolve(p, EngineOptions(gradient="checkpoint"))
+    assert runs[-1].slots == 10
+    (evolution.state.abs() ** 2)[:, 1:].sum().backward()
+    assert evolution.info.gradient_mode == "checkpoint"
+
+
+def test_a_gradient_run_takes_the_smallest_n_sub(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[bool] = []
+    real = _split.choose_n_sub
+
+    def spy(**kw: object) -> _split.Choice:
+        seen.append(bool(kw["inflate"]))
+        return real(**kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(_split, "choose_n_sub", spy)
+    evolve(chain(3, grad=True), EngineOptions(tol=1e-7))
+    assert seen
+    assert not any(seen)  # its backward pays for every step
+    seen.clear()
+    evolve(chain(3), EngineOptions(tol=1e-7))
+    assert seen
+    assert all(seen)  # a forward run takes a free probe state
+
+
+def recorded_seconds(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    seconds: list[float] = []
+    real = _split.choose_n_sub
+
+    def spy(**kw: object) -> _split.Choice:
+        choice = real(**kw)  # type: ignore[arg-type]
+        seconds.append(choice.seconds)
+        return choice
+
+    monkeypatch.setattr(_split, "choose_n_sub", spy)
+    return seconds
+
+
+def test_the_estimate_seconds_include_the_complex64_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cuda_policy(monkeypatch)
+    seconds = recorded_seconds(monkeypatch)
+    cells, tol = RUNS["split"]
+    info = evolve(long_run(cells=cells), EngineOptions(method="split", tol=tol)).info
+    assert info.dtype == "complex128"
+    assert len(seconds) >= 2  # complex64's estimate, then complex128's
+    assert info.estimate_seconds == pytest.approx(sum(seconds), rel=1e-12)
+    seconds.clear()
+    monkeypatch.setattr(_engine, "KRYLOV_SINGLE_FROM", 2)
+    info = evolve(long_run(cells=300), EngineOptions(tol=2e-5)).info
+    assert info.method == "krylov"
+    assert seconds
+    assert info.estimate_seconds == pytest.approx(sum(seconds), rel=1e-12)

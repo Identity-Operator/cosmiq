@@ -6,7 +6,7 @@ import pytest
 import torch
 
 from cosmiq._errors import FormatError
-from cosmiq.emulator import _hamiltonian
+from cosmiq.emulator import _precision
 from cosmiq.emulator._hamiltonian import (
     bit_sum,
     couplings,
@@ -134,8 +134,9 @@ def test_u_has_a_finite_gradient_at_zero_drive() -> None:
 
 
 def test_phases_are_reduced_in_float64_then_cast(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(_hamiltonian, "CHUNK", 3)  # several chunks
+    monkeypatch.setattr(_precision, "CHUNK", 6)  # two rows: 3 columns a chunk
     v = torch.tensor([[0.0, 1e4, 3.3e4, 7.7e5, 12.5, 2.0e6, 1.0, 4.4e4]], dtype=F64)
+    v = torch.cat([v, v.flip(-1) * 1.7])
     for dtype in (torch.complex128, torch.complex64):
         out = phase_factor(v, 0.002, dtype)
         assert out.dtype == dtype

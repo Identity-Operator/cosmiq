@@ -3,6 +3,7 @@ with the front end; the bodies are agent A's.
 """
 
 import time
+from dataclasses import dataclass, replace
 
 import torch
 
@@ -27,8 +28,6 @@ needed: from this many atoms, `krylov` in complex64 instead of split in complex1
 3090 measured it 1.6-2.1x faster from N = 20, and 35-45x more accurate; slower at N = 16)."""
 ORDERS = (2, 4)
 """The split orders `evolve` weighs: order 4 when its estimate needs fewer rotation layers."""
-ASSUMED_N_SUB = 16
-"""memory_estimate's n_sub: the real one comes from the error control on the problem."""
 N_SUB_MAX = {"cpu": 512, "cuda": 64}
 """`method="auto"` without gradients: above this many substeps per cell, `krylov` instead
 of `split`. Per device class. CPU (Intel i7, torch 2.2, N = 6-14, 4-6 µm): a Krylov cell
@@ -47,8 +46,9 @@ def evolve(problem: Problem, options: EngineOptions | None = None) -> Evolution:
 
     - Gradients: when any of `omega`, `phase`, `detuning` or `initial` requires grad, the
       returned state is differentiable with respect to them, by the reversible adjoint
-      (`gradient="adjoint"`) or by √n_t checkpointing. The forward pass keeps only ψ(T) and
-      the per-cell inputs, whatever n_t is.
+      (`gradient="adjoint"`) or by checkpointing, which stores at most
+      `_memory.CHECKPOINT_SLOTS` states. The forward pass keeps only ψ(T) and the per-cell
+      inputs, whatever n_t is.
     - The batch is evolved as given: chunking is the front end's job (`memory_estimate`).
     - Raises FormatError for options that contradict the problem (`gradient="none"` with
       inputs that require grad, `dense` above 12 atoms, `krylov` with inputs that require
@@ -71,19 +71,20 @@ def evolve(problem: Problem, options: EngineOptions | None = None) -> Evolution:
     if options.method == "dense":
         check_size(problem.n_atoms)
     tol = default_tol(dtype) if options.tol is None else options.tol
-    if not tol >= finest_tol(dtype):
+    # Under "auto", a tol only complex128 can reach moves the run to double, below.
+    floor_dtype = C128 if options.precision == "auto" else dtype
+    if not tol >= finest_tol(floor_dtype):
         raise FormatError(
-            f"tol must be at least {finest_tol(dtype):.1e} in {dtype_name(dtype)}, got {tol!r}"
+            f"tol must be at least {finest_tol(floor_dtype):.1e} in {dtype_name(floor_dtype)},"
+            f" got {tol!r}"
         )
-    budget = (
-        _memory.default_max_memory(device) if options.max_memory is None else options.max_memory
-    )
+    budget = _Memory.of(options, device)
     notes: list[str] = []
     if options.precision == "auto":
         notes.append(f"precision auto: {dtype_name(dtype)} on {device.type}")
     _reset_peak(device)
     if options.method == "dense":
-        _fits(problem, "dense", "", torch.complex128, grad, budget)
+        _fits(problem, "dense", "", torch.complex128, grad, budget.limit)
         if dtype != torch.complex128:
             notes.append("dense always runs in complex128")
         state = evolve_dense(problem)
@@ -109,10 +110,11 @@ def memory_estimate(
     and wraps each chunk in `torch.utils.checkpoint` when a gradient run needs more than one
     chunk.
 
-    `n_cells` (n_t) sizes `gradient="checkpoint"`'s stored states, and dense's autograd
-    graph. Checkpointing stores about 2·√(n_t·n_sub) states, and n_sub comes from the error
-    control on the problem's values, so this counts `ASSUMED_N_SUB`; `evolve` checks the
-    exact figure. Without `n_cells`, the run counts as 1024 steps."""
+    `n_cells` (n_t) sizes the per-cell arrays (uᵢ and its cotangent, [W, B, n_t, N]) and
+    dense's autograd graph; without it, they aren't counted. `gradient="checkpoint"` stores at
+    most `_memory.CHECKPOINT_SLOTS` states (`_memory.checkpoint_plan`); n_sub comes from the
+    error control on the problem's values, so this counts the cap, and `evolve` checks the
+    exact figure."""
     _check_options(options)
     dtype = storage_dtype(options.precision, device)
     method = options.method
@@ -121,7 +123,7 @@ def memory_estimate(
     elif method == "auto":
         method = "split"
     backend = "torch-ref" if options.backend == "torch-ref" else "torch-kron"
-    n_steps = None if n_cells is None else n_cells * ASSUMED_N_SUB
+    schemes = (_split.STRANG, _split.FOURTH)
     return _memory.estimate(
         n_atoms,
         batch_size,
@@ -131,9 +133,9 @@ def memory_estimate(
         backend=backend,
         dtype=dtype,
         n_cells=n_cells,
-        n_steps=n_steps,
         checkpoint=requires_grad and options.gradient == "checkpoint",
-        phase_arrays=max(len(s.phase_weights) for s in (_split.STRANG, _split.FOURTH)),
+        phase_arrays=max(len(s.phase_weights) for s in schemes),
+        rotation_weights=max(len(s.rotation_weights) for s in schemes),
     )
 
 
@@ -143,15 +145,22 @@ def _split_or_krylov(
     dtype: torch.dtype,
     tol: float,
     grad: bool,
-    budget: int,
+    budget: "_Memory",
     start: float,
     notes: list[str],
+    spent: float = 0.0,
 ) -> Evolution:
+    """`spent`: error-control seconds of an earlier attempt (complex64, before double)."""
     atoms, device = problem.n_atoms, problem.omega.device
     estimator: _split.Backend = (
         _split.RefBackend(atoms) if options.backend == "torch-ref" else _split.KronBackend(atoms)
     )
-    _fits(problem, "split", estimator.name, dtype, grad, budget)
+    fourth, strang = _split.FOURTH, _split.STRANG
+    four = (
+        4 in ORDERS
+        and _need(problem, "split", estimator.name, dtype, grad, fourth) <= budget.capacity
+    )
+    _fits(problem, "split", estimator.name, dtype, grad, budget.limit, fourth if four else strang)
     v = interaction_diagonal(problem.positions, problem.c6)
     omega, phase, detuning = (
         problem.omega.detach(),
@@ -179,17 +188,17 @@ def _split_or_krylov(
             order=scheme.order,
             reach=scheme.reach,
             grow=grow,
+            inflate=not grad,
         )
 
-    fourth, strang = _split.FOURTH, _split.STRANG
-    four = 4 in ORDERS and _need(problem, "split", estimator.name, dtype, grad, fourth) <= budget
     # With order 4 on the table, one Strang pair tells whether it's worth a look.
     scheme, choice = strang, estimate(strang, grow=not four)
-    seconds = choice.seconds
-    if four and choice.n_sub > fourth.stages:
+    seconds = spent + choice.seconds
+    if four and (2 not in ORDERS or choice.minimal > fourth.stages):
         other = estimate(fourth)
         seconds += other.seconds
-        if not choice.settled and not _better(other, fourth, choice, scheme):
+        if 2 in ORDERS and not choice.settled and not _better(other, fourth, choice, scheme):
+            choice = replace(choice, state=None)  # its memory, for the next probes
             choice = estimate(strang)  # Strang may win: settle its estimate first
             seconds += choice.seconds
         if 2 not in ORDERS or _better(other, fourth, choice, scheme):
@@ -199,12 +208,14 @@ def _split_or_krylov(
             notes.append(_compare(scheme, choice, fourth, other))
     else:
         if not choice.settled:
+            choice = replace(choice, state=None)
             choice = estimate(strang)
             seconds += choice.seconds
         notes.append(f"order 2 ({scheme.name}): n_sub {choice.n_sub}")
     notes.append(f"n_sub estimated: probe pair at {choice.probe} and {2 * choice.probe}")
     n_sub = choice.n_sub
     layers = n_sub * scheme.stages
+    needed = choice.minimal * scheme.stages  # what this order costs, without a free probe run
     if not choice.meets:
         why = _above(dtype, layers * problem.n_cells, "steps", choice.error, tol)
         if (
@@ -212,31 +223,33 @@ def _split_or_krylov(
             and options.method == "auto"
             and not grad
             and atoms >= KRYLOV_SINGLE_FROM
-            and _need(problem, "krylov", "", dtype, False) <= budget
+            and _need(problem, "krylov", "", dtype, False) <= budget.capacity
         ):
             notes.append(f"{why}; using krylov in {dtype_name(dtype)}")
-            return _krylov(problem, options, dtype, tol, budget, start, notes, v)
+            return _krylov(problem, options, dtype, tol, budget, start, notes, v, seconds)
         if (
             _to_double(options, dtype)
-            and _need(problem, "split", estimator.name, C128, grad) <= budget
+            and _need(problem, "split", estimator.name, C128, grad) <= budget.capacity
         ):
             notes.append(f"{why}; using double")
-            return _split_or_krylov(problem, options, C128, tol, grad, budget, start, notes)
+            return _split_or_krylov(
+                problem, options, C128, tol, grad, budget, start, notes, seconds
+            )
         notes.append(why)
     if options.method == "auto":
         limit = N_SUB_MAX.get(device.type, N_SUB_MAX["cpu"])
         if grad:
             notes.append("method auto: split, since inputs require grad (n_sub uncapped)")
-        elif layers > limit and _need(problem, "krylov", "", dtype, False) <= budget:
-            notes.append(f"method auto: krylov, since split needs {layers} layers a cell > {limit}")
-            return _krylov(problem, options, dtype, tol, budget, start, notes, v)
-        elif layers > limit:
+        elif needed > limit and _need(problem, "krylov", "", dtype, False) <= budget.capacity:
+            notes.append(f"method auto: krylov, since split needs {needed} layers a cell > {limit}")
+            return _krylov(problem, options, dtype, tol, budget, start, notes, v, seconds)
+        elif needed > limit:
             notes.append(
-                f"method auto: split with {layers} layers a cell > {limit}, since krylov's"
+                f"method auto: split with {needed} layers a cell > {limit}, since krylov's"
                 " vectors don't fit max_memory"
             )
         else:
-            notes.append(f"method auto: split ({layers} layers a cell <= {limit})")
+            notes.append(f"method auto: split ({needed} layers a cell <= {limit})")
     backend = estimator
     if options.backend in ("auto", "triton"):
         use, why = _triton.gate(
@@ -253,23 +266,35 @@ def _split_or_krylov(
     phases = _split.Phases.build(v, problem.dt / n_sub, dtype, scheme)
     mode = options.gradient
     steps_count = layers * problem.n_cells
+    sizes = {
+        "shared_positions": problem.positions.shape[0] == 1,
+        "requires_grad": True,
+        "method": "split",
+        "backend": backend.name,
+        "dtype": dtype,
+        "n_cells": problem.n_cells,
+        "phase_arrays": len(scheme.phase_weights),
+        "rotation_weights": len(scheme.rotation_weights),
+    }
+    adjoint_bytes = _memory.estimate(atoms, problem.batch_size, **sizes)  # type: ignore[arg-type]
+    state_bytes = problem.batch_size * (1 << atoms) * torch.empty((), dtype=dtype).element_size()
+    spare = (budget.capacity - adjoint_bytes) // state_bytes
+    slots = int(max(4, min(_memory.CHECKPOINT_SLOTS, spare)))
     checkpoint_bytes = _memory.estimate(
         atoms,
         problem.batch_size,
-        shared_positions=problem.positions.shape[0] == 1,
-        requires_grad=True,
-        method="split",
-        backend=backend.name,
-        dtype=dtype,
         n_steps=steps_count,
         checkpoint=True,
-        phase_arrays=len(scheme.phase_weights),
+        slots=slots,
+        **sizes,  # type: ignore[arg-type]
     )
-    if grad and mode == "checkpoint" and checkpoint_bytes > budget:
-        raise MemoryError(_too_big(checkpoint_bytes, budget, problem, "split, checkpoint", dtype))
+    if grad and mode == "checkpoint" and checkpoint_bytes > budget.limit:
+        raise MemoryError(
+            _too_big(checkpoint_bytes, budget.limit, problem, "split, checkpoint", dtype)
+        )
     state: torch.Tensor
     if grad:
-        u = _split.scheme_u(
+        u = _split.tracked_scheme_u(
             problem.omega, problem.phase, problem.detuning, problem.dt / n_sub, scheme
         )
         steps = _split.Steps(backend, u.detach(), phases, n_sub, dtype, scheme)
@@ -282,8 +307,9 @@ def _split_or_krylov(
             mode=mode,
             limit=certificate_limit(dtype),
             checkpoint_bytes=checkpoint_bytes,
-            max_memory=budget,
+            max_memory=budget.limit,
             precomputed=choice.state if backend is estimator else None,
+            slots=slots,
         )
         state = SplitFunction.apply(u, initial, payload)  # type: ignore[no-untyped-call,unused-ignore]  # typed in torch >= 2.5 stubs
     else:
@@ -304,34 +330,38 @@ def _krylov(
     options: EngineOptions,
     dtype: torch.dtype,
     tol: float,
-    budget: int,
+    budget: "_Memory",
     start: float,
     notes: list[str],
     v: torch.Tensor | None = None,
+    spent: float = 0.0,
 ) -> Evolution:
-    _fits(problem, "krylov", "", dtype, False, budget)
+    _fits(problem, "krylov", "", dtype, False, budget.limit)
     if v is None:
         v = interaction_diagonal(problem.positions, problem.c6)
     with torch.no_grad():
         state, error = evolve_krylov(problem, v, dtype, tol)
     if error > tol:
         why = _above(dtype, problem.n_cells, "cells", error, tol)
-        if _to_double(options, dtype) and _need(problem, "krylov", "", C128, False) <= budget:
+        if (
+            _to_double(options, dtype)
+            and _need(problem, "krylov", "", C128, False) <= budget.capacity
+        ):
             notes.append(f"{why}; using double")
-            return _krylov(problem, options, C128, tol, budget, start, notes, v)
+            return _krylov(problem, options, C128, tol, budget, start, notes, v, spent)
         notes.append(why)
     info = _info("krylov", None, dtype, start, problem.omega.device, notes)
-    info.error_estimate = error
+    info.error_estimate, info.estimate_seconds = error, spent
     return Evolution(state, info)
 
 
 def _better(a: _split.Choice, sa: _split.Scheme, b: _split.Choice, sb: _split.Scheme) -> bool:
-    """Whether a beats b: meeting tol first, then fewer rotation layers (or, when neither
-    meets it, the smaller estimate)."""
+    """Whether a beats b: meeting tol first, then fewer rotation layers at each one's
+    smallest n_sub (or, when neither meets it, the smaller estimate)."""
     if a.meets != b.meets:
         return a.meets
     if a.meets:
-        return a.n_sub * sa.stages < b.n_sub * sb.stages
+        return a.minimal * sa.stages < b.minimal * sb.stages
     return a.error < b.error
 
 
@@ -339,9 +369,25 @@ def _compare(
     chosen: _split.Scheme, c: _split.Choice, other: _split.Scheme, o: _split.Choice
 ) -> str:
     return (
-        f"order {chosen.order} ({chosen.name}): n_sub {c.n_sub}, {c.n_sub * chosen.stages}"
-        f" rotation layers a cell, against order {other.order}'s {o.n_sub * other.stages}"
+        f"order {chosen.order} ({chosen.name}): n_sub {c.n_sub}, {c.minimal * chosen.stages}"
+        f" rotation layers a cell, against order {other.order}'s {o.minimal * other.stages}"
     )
+
+
+@dataclass(frozen=True)
+class _Memory:
+    """`limit` refuses a run that can't fit (MemoryError); `capacity`, a figure that doesn't
+    change from call to call, is what the choices of method, order and precision weigh, so
+    they don't depend on how much memory happens to be free."""
+
+    limit: int
+    capacity: int
+
+    @classmethod
+    def of(cls, options: EngineOptions, device: torch.device) -> "_Memory":
+        if options.max_memory is not None:
+            return cls(options.max_memory, options.max_memory)
+        return cls(_memory.default_max_memory(device), _memory.capacity(device))
 
 
 def _to_double(options: EngineOptions, dtype: torch.dtype) -> bool:
@@ -396,13 +442,20 @@ def _need(
         dtype=dtype,
         n_cells=problem.n_cells,
         phase_arrays=len(scheme.phase_weights),
+        rotation_weights=len(scheme.rotation_weights),
     )
 
 
 def _fits(
-    problem: Problem, method: str, backend: str, dtype: torch.dtype, grad: bool, budget: int
+    problem: Problem,
+    method: str,
+    backend: str,
+    dtype: torch.dtype,
+    grad: bool,
+    budget: int,
+    scheme: _split.Scheme = _split.STRANG,
 ) -> None:
-    need = _need(problem, method, backend, dtype, grad)
+    need = _need(problem, method, backend, dtype, grad, scheme)
     if need > budget:
         raise MemoryError(_too_big(need, budget, problem, method, dtype))
 

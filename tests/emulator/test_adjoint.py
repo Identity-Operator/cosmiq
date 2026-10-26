@@ -7,10 +7,11 @@ from collections.abc import Callable
 import pytest
 import torch
 
-from cosmiq.emulator import _split
+from cosmiq.emulator import _adjoint, _precision, _split
 from cosmiq.emulator._adjoint import Run, SplitFunction
 from cosmiq.emulator._contracts import EngineInfo
 from cosmiq.emulator._hamiltonian import interaction_diagonal, single_atom_u
+from cosmiq.emulator._precision import row_norms
 from cosmiq.emulator._split import BackRunner, KronBackend, Phases, RefBackend, Steps, ref_rotate
 
 F64, C64, C128 = torch.float64, torch.complex64, torch.complex128
@@ -177,7 +178,7 @@ def test_the_certificate_catches_an_injected_error_and_checkpointing_fixes_it() 
     assert record.certificate is not None
     assert record.certificate > 1e-8
     assert record.gradient_mode == "checkpoint"
-    assert "recomputed by √n checkpointing" in record.notes[-1]
+    assert "recomputed by checkpointing" in record.notes[-1]
     assert torch.allclose(fixed, clean, atol=1e-12)
     record = info()
     state = function_split(leaf, psi0, phases, _DriftingKron(3), mode="adjoint", record=record)
@@ -207,12 +208,42 @@ def test_checkpointing_handles_runs_that_are_not_a_square() -> None:
         assert torch.allclose(a, b, atol=1e-12)
 
 
-def test_the_default_initial_state_is_all_ground() -> None:
-    u, _, phases = setup(1, 1, 1, per_row=False, seed=11)
+def test_the_start_state_is_its_own_tensor_and_all_ground_by_default() -> None:
+    u, psi0, phases = setup(1, 1, 1, per_row=False, seed=11)
     run = Run(Steps(KronBackend(1), u, phases, N_SUB, C128), None, info(), "auto", 1e-8, 0, 0)
-    assert torch.equal(
-        run.basis(torch.empty(1, 2, dtype=C128)), torch.tensor([[1.0, 0.0]], dtype=C128)
+    assert torch.equal(run.start_state(), torch.tensor([[1.0, 0.0]], dtype=C128))
+    given = Run(Steps(KronBackend(1), u, phases, N_SUB, C128), psi0, info(), "auto", 1e-8, 0, 0)
+    start = given.start_state()
+    assert torch.equal(start, psi0)
+    assert start.data_ptr() != psi0.data_ptr()
+
+
+def test_the_certificate_is_taken_a_chunk_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_precision, "CHUNK", 6)  # 2 rows: 3 columns a chunk
+    g = torch.Generator().manual_seed(14)
+    initial = torch.randn(2, 8, dtype=C128, generator=g)
+    rebuilt = initial + 1e-6 * torch.randn(2, 8, dtype=C128, generator=g)
+    expected = float((rebuilt - initial).norm(dim=-1).max())
+    assert _adjoint.rebuild_error(rebuilt.conj(), initial) == pytest.approx(expected, rel=1e-12)
+    ground = torch.zeros(2, 8, dtype=C128)
+    ground[:, 0] = 1.0
+    near = ground + 1e-7 * torch.randn(2, 8, dtype=C128, generator=g)
+    assert _adjoint.rebuild_error(near.conj(), None) == pytest.approx(
+        float((near - ground).norm(dim=-1).max()), rel=1e-9
     )
+
+
+@pytest.mark.parametrize("slots", [4, 6, 64])
+def test_checkpointing_with_few_slots_gives_the_same_gradient(slots: int) -> None:
+    u, psi0, phases = setup(2, 9, 1, per_row=False, seed=15)  # 27 steps: 1 to 3 levels
+    leaves = [u.detach().requires_grad_(), psi0.clone().requires_grad_()]
+    expected = torch.autograd.grad(loss_of(autograd_split(leaves[0], leaves[1], phases)), leaves)
+    steps = Steps(KronBackend(2), u.detach(), phases, N_SUB, C128)
+    run = Run(steps, leaves[1], info(), "checkpoint", 1e-8, 1 << 20, 1 << 40, slots=slots)
+    state = SplitFunction.apply(leaves[0], leaves[1], run)  # type: ignore[no-untyped-call,unused-ignore]
+    got = torch.autograd.grad(loss_of(state), leaves)
+    for a, b in zip(got, expected, strict=True):
+        assert torch.allclose(a, b, atol=1e-12)
 
 
 def test_a_second_order_gradient_is_refused() -> None:
@@ -272,3 +303,53 @@ def test_fourth_order_cotangents_are_autograds(
     for a, b in zip(got, expected, strict=True):
         assert torch.allclose(a, b, atol=1e-12)
     assert record.gradient_mode == mode
+
+
+@pytest.mark.parametrize("mode", ["adjoint", "checkpoint"])
+def test_the_run_holds_no_tensors_after_the_backward_and_a_retained_graph_repeats(
+    mode: str,
+) -> None:
+    u, psi0, phases = setup(2, 5, 2, per_row=False, seed=16)
+    leaves = [u.detach().requires_grad_(), psi0.clone().requires_grad_()]
+    steps = Steps(KronBackend(2), leaves[0].detach(), phases, N_SUB, C128)
+    run = Run(steps, leaves[1], info(), mode, 1e-8, 1 << 20, 1 << 40)
+    state = SplitFunction.apply(leaves[0], leaves[1], run)  # type: ignore[no-untyped-call,unused-ignore]
+    # Autograd holds ψ(T), ψ₀, u and the phases; the run, which the graph keeps, holds none.
+    assert run.initial is None
+    assert not hasattr(steps, "u")
+    assert not hasattr(steps, "phases")
+    loss = loss_of(state)
+    first = torch.autograd.grad(loss, leaves, retain_graph=True)
+    assert run.initial is None
+    assert not hasattr(steps, "u")
+    second = torch.autograd.grad(loss, leaves)  # the saved tensors are still there
+    for a, b in zip(first, second, strict=True):
+        assert torch.equal(a, b)
+    with pytest.raises(RuntimeError, match=r"freed|backward through the graph a second time"):
+        torch.autograd.grad(loss, leaves)
+
+
+def test_complex64_backward_rescales_the_pair_after_every_cell(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    u, psi0, phases = setup(3, 6, 2, per_row=False, seed=17)
+    seen: list[int] = []
+    real = _precision.renormalize
+
+    def spy(x: torch.Tensor, norms: torch.Tensor) -> torch.Tensor:
+        seen.append(x.shape[0])
+        return real(x, norms)
+
+    monkeypatch.setattr(_adjoint, "renormalize", spy)
+    steps = Steps(KronBackend(3), u, phases.to(C64), N_SUB, C64)
+    state = _split.integrate(KronBackend(3), u, psi0.to(C64), phases.to(C64), N_SUB)
+    grad = torch.randn(state.shape, dtype=C64, generator=torch.Generator().manual_seed(1))
+    _, pair = _adjoint.adjoint_backward(steps, state, grad, need_u=True)
+    assert seen == [2] * 12  # ψ̄ and λ, after each of the 6 cells
+    assert torch.allclose(row_norms(pair[0]), row_norms(psi0), rtol=1e-6)
+    assert torch.allclose(row_norms(pair[1]), row_norms(grad), rtol=1e-6)
+    seen.clear()
+    _adjoint.adjoint_backward(
+        Steps(KronBackend(3), u, phases, N_SUB, C128), state.to(C128), grad, True
+    )
+    assert seen == []  # complex128 isn't rescaled

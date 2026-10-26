@@ -141,8 +141,8 @@ class EngineOptions:
     precision: Precision = "auto"
     """"auto": double on the CPU; single storage with float64 phases and reductions on CUDA."""
     gradient: Gradient = "auto"
-    """"auto": the reversible adjoint, falling back to √n_t checkpointing when the certificate
-    fails. "none" refuses inputs that require grad."""
+    """"auto": the reversible adjoint, falling back to checkpointing (at most 64 saved states)
+    when the certificate fails. "none" refuses inputs that require grad."""
     tol: float | None = None
     """The error target, (4/3)·‖ψ_n - ψ_2n‖₂ at the end of the run. None: 1e-6 in double,
     1e-4 in single."""

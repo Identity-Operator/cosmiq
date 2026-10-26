@@ -15,9 +15,10 @@ features:
     order p, against ``tol`` (1e-6 in complex128, 1e-4 in complex64). On every call, probe
     pairs on the problem itself measure the truncation of each order, and the order that
     needs fewer rotation layers runs; a probe run that already meets ``tol`` is the answer.
-    The estimate adds the state's rounding, which grows linearly with the number of steps
-    (most visibly in complex64), and the number of substeps is the smallest whose total
-    meets ``tol``. When none does, it's the one with the smallest total. Nothing is cached,
+    The truncation term carries a 1.1 safety factor, and the estimate adds the state's
+    rounding, which grows linearly with the number of steps (most visibly in complex64; a
+    complex64 run is rescaled to its starting norm, which removes most of it), and the number
+    of substeps is the smallest whose total meets ``tol``. When none does, it's the one with the smallest total. Nothing is cached,
     so a result depends only on the problem and the options. ``method="auto"`` uses
     ``split``, and switches to ``krylov`` only for runs without gradients that would need
     too many substeps.
@@ -27,15 +28,22 @@ features:
     of each cell's 2x2 factors, which autograd differentiates in closed form. The backward
     pass costs about 3-4x the forward. Every backward pass reports a certificate,
     ‖ψ₀^rebuilt − ψ₀‖₂. When it's above 1e-8 (complex128) or 1e-4 (complex64), the gradient
-    is recomputed by √n checkpointing, which ``gradient="checkpoint"`` also forces.
+    is recomputed by checkpointing, which ``gradient="checkpoint"`` also forces; it stores
+    at most 64 states, with more levels of recomputation for longer runs. Memory doesn't grow
+    with the number of cells beyond the per-cell inputs: the closed-form factors are built
+    and differentiated a piece at a time, and the tensors the backward pass needs are freed
+    after it.
   - |
     A precision policy and a memory model: complex128 on the CPU, complex64 storage with
     float64 phases, norms and reductions on CUDA, MPS refused. When complex64's rounding
     would keep the estimate above ``tol``, ``precision="auto"`` runs ``krylov`` in complex64
     from 20 atoms when no gradient is needed (faster than double on an RTX 3090, and more
     accurate), and complex128 otherwise; an explicit ``precision="single"`` keeps complex64
-    and says so in the report. The engine estimates the memory a batch needs and refuses
-    one that can't fit (by default 80% of the free CUDA memory, or half of the RAM).
+    and says so in the report. The engine estimates the memory a batch needs (states, the
+    per-cell arrays and its bounded buffers; tests check it against the measured peak) and
+    refuses one that can't fit (by default 80% of the free CUDA memory, or half of the RAM).
+    Its choices of method, order and precision weigh a fixed figure (80% of the device's
+    total memory, or ``max_memory``), so they don't depend on how much happens to be free.
   - |
     An optional fused Triton kernel for the split step on CUDA. It's used only after a
     one-time self-test against ``torch-kron``, and, for ``backend="auto"``, only at sizes

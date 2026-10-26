@@ -7,7 +7,7 @@ import pytest
 import torch
 
 from cosmiq._errors import FormatError
-from cosmiq.emulator import _split
+from cosmiq.emulator import _precision, _split
 from cosmiq.emulator._contracts import EngineOptions, Problem
 from cosmiq.emulator._dense import evolve_dense, initial_state
 from cosmiq.emulator._engine import evolve
@@ -134,33 +134,33 @@ def choose(
 
 def test_the_probe_sizes_n_sub_to_tol_on_every_call() -> None:
     calls: list[int] = []
-    first = choose(1.1e-4, 1e-8, calls)
+    first = choose(1e-4, 1e-8, calls)
     assert calls == [1, 2]
-    assert (first.n_sub, first.probe) == (105, 1)
-    assert first.error == pytest.approx(1.1e-4 / 105**2)
+    assert (first.n_sub, first.probe, first.minimal) == (105, 1, 105)
+    assert first.error == pytest.approx(_split.TRUNCATION_MARGIN * 1e-4 / 105**2)
     assert first.error <= 1e-8
     assert first.state is None
     assert first.seconds >= 0.0
-    again = choose(1.1e-4, 1e-8, calls)  # nothing is remembered: the same work, the same answer
+    again = choose(1e-4, 1e-8, calls)  # nothing is remembered: the same work, the same answer
     assert calls == [1, 2, 1, 2]
     assert (again.n_sub, again.error) == (first.n_sub, first.error)
 
 
 def test_rounding_moves_n_sub_up_to_meet_tol() -> None:
-    # Truncation alone needs 11 (1.1e-4/11² < tol); with 1e-8 of rounding a substep, 11
+    # Truncation alone (with its 1.1 margin) needs 11; with 1e-8 of rounding a substep, 11
     # misses, and 12 is the smallest that meets it.
-    choice = choose(1.1e-4, 1e-6, [], rounding=1e-8)
+    choice = choose(1e-4, 1e-6, [], rounding=1e-8)
     assert choice.meets
     assert choice.n_sub == 12
     assert choice.error == pytest.approx(1.1e-4 / 144 + 12e-8)
 
 
 def test_when_rounding_wins_the_smallest_estimate_is_chosen() -> None:
-    # 1e-4/n² + 1e-8·n is smallest near (2e-4/1e-8)^(1/3) ≈ 27.1, at 4.07e-7: above tol.
+    # 1.1e-4/n² + 1e-8·n is smallest near (2.2e-4/1e-8)^(1/3) ≈ 28, at 4.2e-7: above tol.
     choice = choose(1e-4, 1e-7, [], rounding=1e-8)
     assert not choice.meets
-    assert choice.n_sub == 27
-    assert choice.error == pytest.approx(1e-4 / 27**2 + 27e-8)
+    assert choice.n_sub == 28
+    assert choice.error == pytest.approx(1.1e-4 / 28**2 + 28e-8)
     assert choice.error > 1e-7
     exact = choose(0.0, 1e-7, [], rounding=1e-6)  # nothing to truncate: one substep
     assert (exact.n_sub, exact.meets) == (1, False)
@@ -168,9 +168,11 @@ def test_when_rounding_wins_the_smallest_estimate_is_chosen() -> None:
 
 
 def test_the_rounding_rate_is_the_precision_model() -> None:
-    assert _split.rounding_rate(4, 3000, C64) == pytest.approx(
-        0.5 * 2 * torch.finfo(torch.float32).eps * 3000
-    )
+    eps = torch.finfo(torch.float32).eps
+    rate = _split.rounding_rate(4, 3000, C64)
+    assert rate == pytest.approx(_precision.ROUNDING * 2 * eps * 3000)
+    fourth = _split.rounding_rate(4, 3000, C64, _split.FOURTH)
+    assert fourth == pytest.approx(_precision.ROUNDING_FOURTH * 2 * eps * 3000 * 6)  # 6 layers
     assert _split.rounding_rate(4, 3000, C128) < 1e-11
 
 
@@ -185,9 +187,9 @@ def test_the_probe_pair_is_reused_when_it_is_the_answer() -> None:
 
 def test_a_probe_far_from_the_asymptotic_range_grows_by_four() -> None:
     calls: list[int] = []
-    choice = choose(1.0, 1.1e-6, calls)
+    choice = choose(1.0, 1.2e-6, calls)
     assert calls == [1, 2, 4, 8, 16, 32]
-    assert (choice.n_sub, choice.probe) == (954, 16)
+    assert (choice.n_sub, choice.probe) == (958, 16)
 
 
 def test_the_probe_starts_from_the_largest_frequency() -> None:
@@ -337,22 +339,32 @@ def test_order_four_richardson() -> None:
         bound=(1.0, 1.0, 0.0), dt=0.004, tol=1e-9, rounding=1e-30, run=run_n, order=4
     )
     assert calls == [1, 2]
-    assert choice.n_sub == math.ceil((3e-6 / 1e-9) ** 0.25)  # 8
-    assert choice.error == pytest.approx(3e-6 / 8**4)
+    assert choice.n_sub == math.ceil((1.1 * 3e-6 / 1e-9) ** 0.25)  # 8
+    assert choice.error == pytest.approx(1.1 * 3e-6 / 8**4)
 
 
 def test_a_probe_run_that_already_meets_tol_is_used() -> None:
     # n_sub 3 is enough; the probe's fine run (4) is there and meets tol too.
     up = choose(5e-6, 1e-6, [], bound=(500.0, 0.0, 0.0))  # probe at 2 and 4
-    assert (up.probe, up.n_sub) == (2, 4)
+    assert (up.probe, up.minimal, up.n_sub) == (2, 3, 4)
     assert up.state is not None
-    assert up.error == pytest.approx(5e-6 / 16)
+    assert up.error == pytest.approx(1.1 * 5e-6 / 16)
     # n_sub 1 is enough; the probe's coarse run (2) is the cheapest one there.
     down = choose(1e-7, 1e-6, [], bound=(500.0, 0.0, 0.0))
     assert (down.n_sub, down.state is not None) == (2, True)
-    # With heavy rounding the fine run would miss tol (1.14e-6 at 4): n_sub 3, run afresh.
-    fresh = choose(2e-6, 1e-6, [], bound=(500.0, 0.0, 0.0), rounding=2.53e-7)
+    # With heavy rounding the fine run would miss tol at 4: n_sub 3, run afresh.
+    fresh = choose(2e-6, 1e-6, [], bound=(500.0, 0.0, 0.0), rounding=2.3e-7)
     assert (fresh.n_sub, fresh.state) == (3, None)
+    # A gradient run doesn't take the larger probe run either: its backward would pay for it.
+    exact = choose_n_sub(
+        bound=(500.0, 0.0, 0.0),
+        dt=0.004,
+        tol=1e-6,
+        rounding=1e-30,
+        run=synthetic(5e-6, []),
+        inflate=False,
+    )
+    assert (exact.minimal, exact.n_sub, exact.state) == (3, 3, None)
 
 
 def test_a_quick_look_does_not_grow() -> None:
@@ -368,3 +380,95 @@ def test_a_quick_look_does_not_grow() -> None:
     assert calls == [1, 2]
     assert not quick.settled
     assert choose(1e-4, 1e-6, []).settled
+
+
+def test_u_is_built_in_pieces_and_its_tracked_version_matches_bitwise(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    p = random_problem(3, 7, 2, per_row=False, seed=31)
+    tau, scheme = p.dt / 2, _split.FOURTH
+    whole = _split.scheme_u(p.omega, p.phase, p.detuning, tau, scheme)
+    assert len(_split.u_pieces(p.omega, scheme)) == 1
+    monkeypatch.setattr(_split, "U_PIECE", 40)  # 3 weights x 2 rows x 3 atoms: 2 cells a piece
+    assert [s.start for s in _split.u_pieces(p.omega, scheme)] == [0, 2, 4, 6]
+    pieces = _split.scheme_u(p.omega, p.phase, p.detuning, tau, scheme)
+    assert whole.shape == (3, 2, 7, 3, 2, 2)
+    assert torch.allclose(pieces, whole, rtol=0, atol=1e-15)
+    leaves = [x.clone().requires_grad_() for x in (p.omega, p.phase, p.detuning)]
+    tracked = _split.tracked_scheme_u(leaves[0], leaves[1], leaves[2], tau, scheme)
+    assert torch.equal(tracked, pieces)  # the same pieces: the gradient run's u is the probe's
+    weights = torch.randn(tracked.shape, dtype=C128, generator=torch.Generator().manual_seed(1))
+    got = torch.autograd.grad((tracked * weights).real.sum(), leaves)
+    plain = [x.clone().requires_grad_() for x in (p.omega, p.phase, p.detuning)]
+    taus = tau * torch.tensor(scheme.rotation_weights, dtype=F64)[:, None, None, None]
+    direct = single_atom_u(plain[0], plain[1], plain[2], taus)
+    expected = torch.autograd.grad((direct * weights).real.sum(), plain)
+    for a, b in zip(got, expected, strict=True):
+        assert torch.allclose(a, b, rtol=0, atol=1e-12)
+    monkeypatch.setattr(_split, "U_PIECE", 1)  # one cell a piece, whatever its size
+    assert len(_split.u_pieces(p.omega, scheme)) == 7
+
+
+def test_a_block_holds_fewer_cells_when_a_cell_is_large() -> None:
+    kron = KronBackend(10)  # two groups of 5 atoms: 2 x 32 x 32 entries a row
+    assert kron.cell_entries(3) == 3 * 2 * 1024
+    assert _split.block_cells(kron, 1) == min(_split.BLOCK, _split.BLOCK_BYTES // (16 * 2 * 2048))
+    assert _split.block_cells(kron, 64) == 1  # a cell's pair alone is above BLOCK_BYTES
+    assert _split.block_cells(RefBackend(4), 2) == _split.BLOCK
+    assert RefBackend(4).cell_entries(2) == 2 * 4 * 4
+
+
+def test_the_buffers_each_backend_counts() -> None:
+    kron, ref = KronBackend(16), RefBackend(16)
+    entries, build = kron.cell_entries(2), _split.BUILD_BYTES
+    # The other weights' blocks, and the one being built.
+    assert kron.buffer_bytes(2, C128, 3, 5, backward=False) == 5 * entries * (2 * 16 + build)
+    pair = kron.buffer_bytes(2, C128, 1, 5, backward=True)
+    assert pair == 5 * 2 * entries * build + 16 * entries  # the inverse block, G_g
+    # complex64 adds each group's float32 runs (4 groups of 4 atoms: 4096 rows, 4 runs).
+    single = kron.buffer_bytes(2, C64, 2, 5, backward=True)
+    runs = 4 * 2 * 2 * 4 * 8 * 256
+    assert single == 5 * 2 * entries * (8 + build) + 2 * 16 * entries + runs
+    pieces = 64 * 2 * min(1 << 16, _split.REF_CHUNK)
+    assert ref.buffer_bytes(2, C128, 1, 5, backward=True) == (
+        5 * ref.cell_entries(4) * build + 2 * 16 * 64 + pieces
+    )
+
+
+def test_steps_hand_their_tensors_over_and_take_them_back() -> None:
+    p = random_problem(3, 4, 2, per_row=False, seed=32)
+    v = interaction_diagonal(p.positions, p.c6)
+    u = single_atom_u(p.omega, p.phase, p.detuning, p.dt / 2)
+    phases = Phases.build(v, p.dt / 2, C128)
+    steps = Steps(KronBackend(3), u, phases, 2, C128)
+    expected = steps.forward(initial_state(p, C128), 0, steps.count)
+    tensors = steps.pack()
+    assert tensors[0].shape == (1, *u.shape)
+    assert len(tensors) == 3
+    assert not hasattr(steps, "u")
+    assert not hasattr(steps, "phases")
+    with pytest.raises(AttributeError):
+        steps.op(0, 0)
+    steps.unpack(tensors)
+    assert torch.equal(steps.forward(initial_state(p, C128), 0, steps.count), expected)
+    steps.release()
+    assert not hasattr(steps, "post")
+
+
+def test_torch_ref_reduces_a_piece_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    g = torch.Generator().manual_seed(33)
+    lam = torch.randn(2, 4, 2, 8, dtype=C128, generator=g)  # [B, A, 2, M]
+    psi_bar = torch.randn(2, 4, 2, 8, dtype=C128, generator=g)
+    expected = torch.einsum("bajm,bakm->bjk", lam, psi_bar)
+    for chunk, single in ((1 << 14, False), (6, False), (40, True)):  # one piece, 1 x 3, 2 x 8
+        monkeypatch.setattr(_split, "REF_CHUNK", chunk)
+        acc = torch.zeros(2, 2, 2, dtype=C128)
+        if single:
+            _split._ref_reduce(acc, lam.to(C64), psi_bar.to(C64))
+            reference = torch.einsum(
+                "bajm,bakm->bjk", lam.to(C64).to(C128), psi_bar.to(C64).to(C128)
+            )
+            assert torch.allclose(acc, reference, rtol=0, atol=1e-12)
+        else:
+            _split._ref_reduce(acc, lam, psi_bar)
+            assert torch.allclose(acc, expected, rtol=0, atol=1e-12)

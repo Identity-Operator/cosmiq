@@ -8,7 +8,7 @@ from cosmiq.emulator._contracts import Problem
 from cosmiq.emulator._dense import evolve_dense
 from cosmiq.emulator._hamiltonian import interaction_diagonal
 from cosmiq.emulator._krylov import evolve_krylov
-from cosmiq.emulator._precision import KRYLOV_ROUNDING, rounding_error
+from cosmiq.emulator._precision import KRYLOV_ROUNDING, renormalize, rounding_error
 
 F64, C64, C128 = torch.float64, torch.complex64, torch.complex128
 C6 = 5420158.53
@@ -111,3 +111,23 @@ def test_the_estimate_carries_the_rounding_over_every_exponential() -> None:
     for dtype in (C64, C128):
         _, error = krylov(p, dtype, 1e-4)
         assert error == pytest.approx(rounding_error(3, 50, dtype, KRYLOV_ROUNDING), rel=1e-3)
+
+
+def test_complex64_ends_at_the_start_norm(monkeypatch: pytest.MonkeyPatch) -> None:
+    initial = torch.randn(2, 16, dtype=C128, generator=torch.Generator().manual_seed(9))
+    initial = initial * torch.tensor([[1.0], [0.5]], dtype=F64) / initial.norm(dim=-1, keepdim=True)
+    p = chain(4, 40, 2, seed=10, initial=initial)
+    calls: list[int] = []
+    real = renormalize
+
+    def spy(x: torch.Tensor, norms: torch.Tensor) -> torch.Tensor:
+        calls.append(x.shape[0])
+        return real(x, norms)
+
+    monkeypatch.setattr(_krylov, "renormalize", spy)
+    state, _ = krylov(p, C64, 1e-5)
+    assert calls == [2]  # once, at the end
+    norms = torch.linalg.vector_norm(state.to(C128), dim=-1)
+    assert torch.allclose(norms, torch.tensor([1.0, 0.5], dtype=F64), rtol=1e-7)
+    krylov(p, C128)
+    assert calls == [2]  # complex128 isn't rescaled

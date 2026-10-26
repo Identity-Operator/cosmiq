@@ -13,7 +13,7 @@ import math
 import torch
 
 from cosmiq._errors import FormatError
-from cosmiq.emulator._precision import CHUNK
+from cosmiq.emulator._precision import column_step
 
 TWO_PI = 2.0 * math.pi
 _SERIES_BELOW = 1e-2
@@ -114,9 +114,11 @@ def single_atom_u(
 
 def phase_factor(v: torch.Tensor, scale: float, dtype: torch.dtype) -> torch.Tensor:
     """e^{-i·scale·V}, [P, D] in `dtype`. The angle is taken in float64 and reduced mod 2π
-    before the cast, chunk by chunk, so no float64 D-array beyond V exists."""
+    before the cast, a chunk of at most `_precision.CHUNK` amplitudes at a time, so no
+    float64 D-array beyond V exists."""
     out = torch.empty(v.shape, dtype=dtype, device=v.device)
-    for start in range(0, v.shape[-1], CHUNK):
-        theta = torch.remainder(v[:, start : start + CHUNK] * scale, TWO_PI)
-        out[:, start : start + CHUNK] = torch.polar(torch.ones_like(theta), -theta)
+    step = column_step(v.shape[0])
+    for start in range(0, v.shape[-1], step):
+        theta = torch.remainder(v[:, start : start + step] * scale, TWO_PI)
+        out[:, start : start + step] = torch.polar(torch.ones_like(theta), theta.neg_())
     return out
