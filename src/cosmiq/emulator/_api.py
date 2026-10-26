@@ -26,7 +26,7 @@ import numpy.typing as npt
 import torch
 from torch.utils.checkpoint import checkpoint, set_checkpoint_early_stop
 
-from cosmiq._errors import FormatError
+from cosmiq._errors import CapabilityError, FormatError
 from cosmiq._schedule import Samples, Schedule
 from cosmiq._wire import CHANNEL_ORDER, ScheduleData
 from cosmiq.devices._registry import cached
@@ -50,9 +50,12 @@ K_DEFAULT = 100
 """Trajectories per row in expectation mode, unless `trajectories=` says otherwise."""
 K_MAX = 1000
 """Shot mode: one trajectory per shot up to this many, then several shots per trajectory."""
-FRONT_END_ARRAYS = 3
-"""float64 [D] arrays per trajectory the observables and shots hold: |ψ|², the read
-distribution and one temporary. Added to the engine's estimate when chunking."""
+FRONT_END_ARRAYS = 2
+"""float64 [D] arrays per trajectory the observables and shots hold: |ψ|² and a temporary
+(the sampling's cumulative sum). Added to the engine's estimate when chunking."""
+READ_ARRAYS = 3
+"""More [D] arrays per trajectory while the read distribution is built (`probabilities()`,
+`projector`, `diagonal`): the last one, the next one and its two halves."""
 
 _METHODS = ("auto", "split", "krylov", "dense")
 _BACKENDS = ("auto", "torch-ref", "torch-kron", "triton")
@@ -232,8 +235,9 @@ class Emulator(torch.nn.Module):
         model = _model(noise, spec)
         if keep_state and not model.is_empty:
             raise FormatError(
-                "keep_state needs a noiseless run: every trajectory has its own state; fix: "
-                "drop noise=, or ask for observables"
+                "keep_state is for noiseless runs: with noise, the state alone isn't what the "
+                "device reads (draws per trajectory, then readout errors and loss); fix: drop "
+                "noise=, or ask for observables (probabilities() includes the noise)"
             )
         detach = self.samples_only or self.options.gradient == "none"
         with torch.no_grad() if detach else contextlib.nullcontext():
@@ -373,8 +377,13 @@ class Emulator(torch.nn.Module):
 
         total = batch * k
         size = 1 << n_atoms
-        extra = size * 8 * FRONT_END_ARRAYS if (evaluators or shots is not None) else 0
-        kept = batch * size * 16 if keep_state else 0
+        entries = [
+            (o.name, o.shape(n_atoms), o._weighted(draws.present is not None)) for o in observables
+        ]
+        held, adding = _Sums.footprint(entries, batch, k)
+        arrays = FRONT_END_ARRAYS + (READ_ARRAYS if any(o._full for o in observables) else 0)
+        extra = (size * 8 * arrays if (evaluators or shots is not None) else 0) + adding
+        kept = (batch * size * 16 if keep_state else 0) + held
         n_cells = int(samples.t.shape[0])
         chunk = self._chunk(
             n_atoms, total, n_cells, draws.positions is None, grad, device, extra, kept
@@ -387,7 +396,7 @@ class Emulator(torch.nn.Module):
             )
 
         infos: list[EngineInfo | None] = [None] * len(bounds)
-        sums = _Sums([(o.name, o.shape(n_atoms)) for o in observables], batch, device)
+        sums = _Sums(entries, batch, k, device)
         states: list[torch.Tensor] = []
         rows: list[list[tuple[Any, Any, Any]]] = [[] for _ in range(batch)]
         per_shot = _sampling.Readout(
@@ -434,7 +443,9 @@ class Emulator(torch.nn.Module):
                     rows[b].append(_sampling.sample(p[j], count, draws.seeds[r], filled, per_shot))
             del p, values
 
-        expectations, errors = sums.finish(k)
+        expectations, errors = sums.finish()
+        if draws.present is not None and any(weighted for _, _, weighted in entries):
+            notes += _never_present(draws.present, batch, k, register.labels)
         probability = next(
             (expectations[o.name] for o in observables if o.name == "probabilities"), None
         )
@@ -625,46 +636,117 @@ class _Cells:
 
 
 class _Sums:
-    """Running sums over trajectories, per batch row: each observable's numerator and weight
-    (differentiable), and the detached second moments for the standard error."""
+    """Running sums over trajectories, per batch row: each observable's numerator, its weight
+    when it has one (empty sites left out), and, when K > 1, the detached second moments for
+    the standard error. Accumulated in place: one array of each per observable."""
 
     def __init__(
-        self, shapes: list[tuple[str, tuple[int, ...]]], batch: int, device: torch.device
+        self,
+        entries: list[tuple[str, tuple[int, ...], bool]],
+        batch: int,
+        k: int,
+        device: torch.device,
     ) -> None:
-        self.names = [name for name, _ in shapes]
-        zeros = [
-            torch.zeros(batch, *shape, dtype=torch.float64, device=device) for _, shape in shapes
+        """`entries`: (name, the shape of one row's value, weighted)."""
+        self.names = [name for name, _, _ in entries]
+        self.k = k
+
+        def zeros(shape: tuple[int, ...]) -> torch.Tensor:
+            return torch.zeros(batch, *shape, dtype=torch.float64, device=device)
+
+        self.first = [zeros(shape) for _, shape, _ in entries]
+        self.weight = [zeros(shape) if weighted else None for _, shape, weighted in entries]
+        self.moments = [
+            [zeros(shape) for _ in range(_moments(weighted, k))] for _, shape, weighted in entries
         ]
-        self.first = list(zeros)
-        self.weight = list(zeros)
-        self.moments = [[z, z, z] for z in zeros]
+
+    @staticmethod
+    def footprint(
+        entries: list[tuple[str, tuple[int, ...], bool]], batch: int, k: int
+    ) -> tuple[int, int]:
+        """(bytes the sums hold for the whole run, bytes per trajectory while adding): the
+        accumulators, and the weight and moment products of one chunk."""
+        held = per_row = 0
+        for _, shape, weighted in entries:
+            size = math.prod(shape)
+            held += batch * size * 8 * (1 + weighted + _moments(weighted, k))
+            per_row += size * 8 * (weighted + _moments(weighted, k))
+        return held, per_row
 
     def add(self, rows: torch.Tensor, values: Sequence[tuple[torch.Tensor, Any]]) -> None:
         for i, (num, weight) in enumerate(values):
-            if weight is None:
-                weight = torch.ones_like(num)
-            self.first[i] = self.first[i].index_add(0, rows, num)
-            self.weight[i] = self.weight[i].index_add(0, rows, weight)
-            plain, w = num.detach(), weight.detach()
-            parts = (plain * plain, w * w, plain * w)
-            self.moments[i] = [
-                old.index_add(0, rows, part)
-                for old, part in zip(self.moments[i], parts, strict=True)
-            ]
+            self.first[i].index_add_(0, rows, num)
+            accumulated = self.weight[i]
+            if accumulated is not None:
+                accumulated.index_add_(0, rows, weight)
+            if self.k > 1:
+                plain = num.detach()
+                parts = [plain * plain]
+                if accumulated is not None:
+                    w = weight.detach()
+                    parts += [w * w, plain * w]
+                for total, part in zip(self.moments[i], parts, strict=True):
+                    total.index_add_(0, rows, part)
 
-    def finish(self, k: int) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
+    def finish(self) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
+        """Each value, Σ numerator / Σ weight, and its standard error. Where the weight is 0
+        (a site empty in every trajectory) the value is NaN, and its gradient stays finite:
+        the division only runs where the weight isn't 0."""
+        k = self.k
         values: dict[str, torch.Tensor] = {}
         errors: dict[str, torch.Tensor] = {}
         for i, name in enumerate(self.names):
-            value = self.first[i] / self.weight[i]
-            values[name] = value
+            accumulated = self.weight[i]
+            if accumulated is None:  # weight 1 per trajectory
+                values[name] = self.first[i] / k
+                if k > 1:
+                    mean = values[name].detach()
+                    (squares,) = self.moments[i]
+                    spread = (squares - k * mean * mean).clamp(min=0)
+                    errors[name] = torch.sqrt(spread / (k * (k - 1)))
+                continue
+            seen = accumulated > 0
+            safe = torch.where(seen, accumulated, torch.ones_like(accumulated))
+            nan = torch.full_like(accumulated, math.nan)
+            values[name] = torch.where(seen, self.first[i] / safe, nan)
             if k > 1:
-                ratio = value.detach()
+                ratio = torch.where(seen, values[name].detach(), torch.zeros_like(nan))
                 squares, weights2, cross = self.moments[i]
-                spread = squares - 2 * ratio * cross + ratio * ratio * weights2
-                mean_weight = self.weight[i].detach() / k
-                errors[name] = torch.sqrt(spread.clamp(min=0) / (k * (k - 1))) / mean_weight
+                spread = (squares - 2 * ratio * cross + ratio * ratio * weights2).clamp(min=0)
+                error = torch.sqrt(spread / (k * (k - 1))) / (safe / k)
+                errors[name] = torch.where(seen, error, nan)
         return values, errors
+
+
+def _never_present(present: torch.Tensor, batch: int, k: int, labels: Sequence[str]) -> list[str]:
+    """Notes naming the atoms empty in every trajectory of a row, and counting the pairs
+    never present together: their densities and correlations are NaN."""
+    filled = present.reshape(batch, k, -1)
+    counts = filled.sum(1)
+    together = torch.einsum("bki,bkj->bij", filled, filled)
+    notes = []
+    missing = [(b, i) for b, i in (counts == 0).nonzero().tolist()]
+    if missing:
+        named = [f"{labels[i]} (row {b})" for b, i in missing[:10]]
+        more = f" and {len(missing) - 10} more" if len(missing) > 10 else ""
+        notes.append(
+            f"empty in all {k} trajectories: atom {', '.join(named)}{more}, so its densities "
+            "and correlations are NaN; more trajectories, or fewer vacancies, fix it"
+        )
+    alone = (together == 0) & (counts[:, :, None] > 0) & (counts[:, None, :] > 0)
+    pairs = int(alone.triu(1).sum())
+    if pairs:
+        notes.append(
+            f"{pairs} pair(s) of atoms were never present together, so their correlations are NaN"
+        )
+    return notes
+
+
+def _moments(weighted: bool, k: int) -> int:
+    """How many second moments the standard error needs: Σx², and Σw², Σxw with weights."""
+    if k < 2:
+        return 0
+    return 3 if weighted else 1
 
 
 def _size(count: int) -> str:
@@ -718,7 +800,7 @@ def _model(noise: object, spec: DeviceSpec) -> NoiseModel:
         return NoiseModel.none()
     if isinstance(noise, NoiseModel):
         return noise
-    if noise == "device":
+    if isinstance(noise, str) and noise == "device":
         return NoiseModel.from_spec(spec)
     raise FormatError(f"noise is None, 'device' or a NoiseModel, not {noise!r}")
 
@@ -766,7 +848,8 @@ def _trajectories(
     k = min(shots, K_MAX) if trajectories is None else min(trajectories, shots)
     if k < shots:
         notes.append(
-            f"{shots} shots over {k} trajectories: shots of one trajectory share its noise"
+            f"{shots} shots over {k} trajectories: shots of one trajectory share its noise "
+            "draws, its empty sites and preparation errors included"
         )
     return k
 
@@ -838,12 +921,12 @@ def _cotangent(raw: Any, value: torch.Tensor, name: str) -> torch.Tensor:
             raise FormatError(f"the cotangent of {name!r} must be real")
         tensor = raw.detach().to(torch.float64)
     else:
-        if np.iscomplexobj(raw):
+        if _complex(raw):
             raise FormatError(f"the cotangent of {name!r} must be real")
         try:
             tensor = torch.from_numpy(np.array(raw, dtype=np.float64))
         except (TypeError, ValueError):
-            raise FormatError(f"the cotangent of {name!r} must be numbers") from None
+            raise FormatError(f"the cotangent of {name!r} must be an array of numbers") from None
     if tuple(tensor.shape) != tuple(value.shape):
         raise FormatError(
             f"the cotangent of {name!r} has shape {tuple(tensor.shape)}, but the value has "
@@ -852,6 +935,15 @@ def _cotangent(raw: Any, value: torch.Tensor, name: str) -> torch.Tensor:
     if not bool(torch.isfinite(tensor).all()):
         raise FormatError(f"the cotangent of {name!r} must be finite")
     return tensor.to(value.device)
+
+
+def _complex(values: Any) -> bool:
+    """True for complex numbers; False for anything else, ragged or not numeric (left to
+    the float conversion to refuse)."""
+    try:
+        return bool(np.iscomplexobj(values))
+    except (TypeError, ValueError):
+        return False
 
 
 def _torch_device(device: object) -> torch.device | None:
@@ -864,6 +956,11 @@ def _torch_device(device: object) -> torch.device | None:
     except RuntimeError:
         raise FormatError(f"{device!r} isn't a torch device") from None
     _refuse_mps(chosen)
+    if chosen.type == "cuda" and not torch.cuda.is_available():
+        raise CapabilityError(
+            "device='cuda', but this torch has no CUDA device; fix: device='cpu', or install "
+            "a CUDA build of torch on a machine with a GPU"
+        )
     return chosen
 
 

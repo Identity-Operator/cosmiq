@@ -192,7 +192,9 @@ def test_names_shapes_and_reprs() -> None:
         (lambda: projector([["a"]]), "a string or a sequence of 0/1"),  # type: ignore[list-item]
         (lambda: diagonal(np.array([1j, 2])), "must be real"),
         (lambda: diagonal(torch.tensor([1j])), "must be real"),
-        (lambda: diagonal(["a"]), "must be numbers"),
+        (lambda: diagonal(["a"]), "one vector of numbers"),
+        (lambda: diagonal([[1.0], [1.0, 2.0]]), "one vector of numbers"),
+        (lambda: projector(5), r"a bitstring or a list of them .*not int"),  # type: ignore[arg-type]
         (lambda: diagonal([[1.0]]), "one vector"),
         (lambda: diagonal([float("nan")]), "finite"),
         (lambda: probabilities(allow_large=1), "True or False"),  # type: ignore[arg-type]

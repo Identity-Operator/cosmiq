@@ -18,6 +18,7 @@ import torch
 from cosmiq import Drive, FormatError, GlobalDrive, Register, Schedule, formats, pwc, pwl
 from cosmiq._wire import ScheduleData
 from cosmiq.devices import DeviceSpec, available, check, discretize, get
+from cosmiq.emulator import NoiseModel
 from cosmiq.formats import _canonical, _models
 from reference._schedules import amplitude, batched, channel, detuning, schedule, with_channel
 
@@ -158,6 +159,22 @@ def test_the_calibration_dates_are_parsed_in_utc() -> None:
     assert isinstance(until, DeviceSpec)
     assert until.calibration.valid_until == datetime(2026, 11, 1, tzinfo=UTC)
     assert '"valid_until":"2026-11-01T00:00:00Z"' in formats.dumps(until)
+
+
+def test_calibration_units_may_spell_micro_with_mu() -> None:
+    # cosmiq's own messages write µs and µm, so a spec may too: the micro sign or the Greek mu.
+    def micro(c: dict[str, Any]) -> None:
+        c["values"]["coherence.t1_rydberg"]["unit"] = "\u00b5s"
+        c["values"]["thermal.position_sigma"]["unit"] = "\u03bcm"
+
+    spec = formats.loads(_device(micro))
+    assert isinstance(spec, DeviceSpec)
+    assert spec.calibration.values["coherence.t1_rydberg"].unit == "\u00b5s"  # kept as written
+
+
+def test_the_schema_lists_the_calibration_keys() -> None:
+    values = formats.schema("device")["$defs"]["Calibration"]["properties"]["values"]
+    assert values["propertyNames"]["enum"] == sorted(NoiseModel.KEYS)
 
 
 @pytest.mark.parametrize(

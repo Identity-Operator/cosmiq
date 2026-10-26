@@ -169,6 +169,46 @@ def test_a_model_by_hand() -> None:
         NoiseModel(calibration_id=3)  # type: ignore[arg-type]
 
 
+def test_only_some_noise_values_take_a_gradient() -> None:
+    # A gradient would miss them silently: positions aren't differentiated in Stage 2, and
+    # the probabilities pick discrete outcomes.
+    for key, value in (
+        ("thermal.position_sigma", 0.2),
+        ("filling.vacancy_probability", 0.1),
+        ("spam.preparation_error", 0.1),
+        ("loss.sequence_probability", 0.1),
+    ):
+        trainable = torch.tensor(value, dtype=F64, requires_grad=True)
+        with pytest.raises(FormatError, match=f"{key} can't require grad"):
+            NoiseModel({key: trainable})
+        assert NoiseModel({key: torch.tensor(value, dtype=F64)}).active(key)  # a constant
+    with pytest.raises(FormatError, match="positions aren't differentiated in Stage 2"):
+        NoiseModel({"thermal.position_sigma": torch.tensor(0.2, requires_grad=True)})
+    for key in _noise.DIFFERENTIABLE:
+        value = 30.0 if key == "laser.waist" else 0.1
+        NoiseModel({key: torch.tensor(value, requires_grad=True)}, calibration_id="lab/1")
+    assert set(_noise.READS) >= _noise.DIFFERENTIABLE
+
+
+def test_a_model_takes_a_mapping_and_any_real_number() -> None:
+    for wrong in (["laser.waist"], "laser.waist"):
+        with pytest.raises(TypeError, match="takes a mapping of calibration key to value"):
+            NoiseModel(wrong)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="include takes group or key names, not int"):
+        NoiseModel.from_spec(REF, include=5)  # type: ignore[arg-type]
+    model = NoiseModel({"laser.amplitude_sigma": np.float32(0.25)})  # type: ignore[dict-item]
+    assert model.values["laser.amplitude_sigma"] == 0.25
+    assert model.scaled(np.float32(2.0)).values["laser.amplitude_sigma"] == 0.5  # type: ignore[arg-type]
+
+
+def test_a_calibration_offset_needs_a_calibration_id() -> None:
+    with pytest.raises(FormatError, match=r"drawn once per calibration snapshot.*calibration_id="):
+        NoiseModel({"laser.detuning_offset_sigma": 0.5})
+    off = NoiseModel({"laser.detuning_offset_sigma": 0.0})  # no offset drawn: no id needed
+    assert not off.active("laser.detuning_offset_sigma")
+    assert NoiseModel.from_spec(REF).without("spam").calibration_id == REF.calibration.id
+
+
 def test_local_weight_errors_only_count_with_a_local_detuning() -> None:
     model = NoiseModel({"local.weight_sigma": 0.1})
     assert model.stochastic(has_local=True)
@@ -471,7 +511,9 @@ def test_detuning_noise_and_crosstalk_reach_the_problem(monkeypatch: pytest.Monk
         return real(problem, options)
 
     monkeypatch.setattr(_engine, "evolve", spy)
-    model = NoiseModel({"local.crosstalk": 0.1, "laser.detuning_offset_sigma": 0.5})
+    model = NoiseModel(
+        {"local.crosstalk": 0.1, "laser.detuning_offset_sigma": 0.5}, calibration_id="lab/1"
+    )
     chain = constant(
         [(-7.0, 0.0), (0.0, 0.0), (7.0, 0.0)], 0.0, 0.04, delta=1.0, local=([1.0, 0.0, 0.0], -2.0)
     )

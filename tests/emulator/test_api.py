@@ -12,7 +12,7 @@ import pytest
 import torch
 
 import cosmiq as cq
-from cosmiq import FormatError, formats
+from cosmiq import CapabilityError, FormatError, formats
 from cosmiq._wire import ScheduleData
 from cosmiq.devices import get
 from cosmiq.emulator import (
@@ -22,6 +22,7 @@ from cosmiq.emulator import (
     _api,
     _engine,
     _memory,
+    _noise,
     _observables,
     correlation,
     density,
@@ -187,7 +188,13 @@ def test_the_constructor_checks_its_arguments(arguments: Any, error: Any, messag
         ({"seed": 1.5}, FormatError, "seed must be a whole number >= 0"),
         ({"keep_state": 1}, FormatError, "keep_state must be True or False"),
         ({"noise": "lab"}, FormatError, "noise is None, 'device' or a NoiseModel, not 'lab'"),
-        ({"noise": "device", "keep_state": True}, FormatError, "keep_state needs a noiseless"),
+        ({"noise": "device", "keep_state": True}, FormatError, "keep_state is for noiseless"),
+        (
+            {"noise": NoiseModel({"spam.false_positive": 0.1}), "keep_state": True},
+            FormatError,
+            r"readout errors and loss\); fix: drop noise=",
+        ),
+        ({"noise": np.array([1, 2])}, FormatError, r"noise is None, 'device' or a NoiseModel"),
     ],
 )
 def test_run_checks_its_arguments(arguments: Any, error: Any, message: str) -> None:
@@ -360,7 +367,8 @@ def test_vjp_of_a_schedule_without_slots_is_empty() -> None:
         ([density()], [1.0], TypeError, "cotangents is a mapping"),
         ([density()], {"x": [[1.0, 1.0]]}, FormatError, r"one entry per observable, \['density'\]"),
         ([density()], {"density": [[1.0]]}, FormatError, r"has shape \(1, 1\), but the value"),
-        ([density()], {"density": [["a", "b"]]}, FormatError, "must be numbers"),
+        ([density()], {"density": [["a", "b"]]}, FormatError, "must be an array of numbers"),
+        ([density()], {"density": [[1.0], [1.0, 2.0]]}, FormatError, "an array of numbers"),
         ([density()], {"density": [[1j, 0]]}, FormatError, "must be real"),
         ([density()], {"density": torch.ones(1, 2) * 1j}, FormatError, "must be real"),
         ([density()], {"density": [[math.inf, 0.0]]}, FormatError, "must be finite"),
@@ -376,6 +384,91 @@ def test_vjp_checks_its_arguments(
 def test_vjp_needs_a_loaded_document() -> None:
     with pytest.raises(TypeError, match="vjp needs a ScheduleData"):
         DENSE.vjp(program()(), [density()], {"density": [[1.0, 1.0]]})
+
+
+# --- empty sites (M-1) ----------------------------------------------------------------------------
+
+
+def test_a_site_empty_in_every_trajectory_is_nan_and_nothing_else_is() -> None:
+    prog = cq.program(
+        cq.Register.chain(4, 7.0),
+        lambda p: cq.GlobalDrive(
+            cq.pwl([0.0, 0.1, 0.9, 1.0], [0.0, p["omega"], p["omega"], 0.0]),
+            cq.constant(1.0, 0.0),
+        ),
+        {"omega": 9.0},
+    ).to_target("cosmiq-ref-1")
+    model = NoiseModel({"filling.vacancy_probability": 0.3})
+    k, seed = 2, 1
+    pattern = _noise.draw(
+        model,
+        positions=prog.register.positions,
+        weights=None,
+        batch=1,
+        trajectories=k,
+        root=seed,
+    )
+    assert pattern.present is not None
+    empty = pattern.present.sum(0) == 0
+    assert bool(empty.any())  # this seed leaves at least one site empty throughout
+    result = Emulator(method="dense").run(
+        prog(), observables=[density(), correlation()], noise=model, trajectories=k, seed=seed
+    )
+    rho, pairs = result.expectations["density"][0], result.expectations["correlation"][0]
+    assert torch.equal(torch.isnan(rho), empty)
+    together = (pattern.present.T @ pattern.present) > 0
+    assert torch.equal(torch.isnan(pairs), ~together)
+    error = result.report.standard_error["density"][0]
+    assert torch.equal(torch.isnan(error), empty)
+    note = next(n for n in result.report.notes if n.startswith("empty in all 2 trajectories"))
+    for i in torch.nonzero(empty).flatten().tolist():
+        assert f"q{i} (row 0)" in note
+    # A loss over the atoms that were there trains: its gradient is finite.
+    loss = rho[~empty].sum() + pairs[together].sum()
+    (grad,) = torch.autograd.grad(loss, [prog.params["omega"]])
+    assert torch.isfinite(grad)
+    # Even the whole sum (NaN itself) leaves finite gradients behind.
+    again = Emulator(method="dense").run(
+        prog(), observables=[density()], noise=model, trajectories=k, seed=seed
+    )
+    (whole,) = torch.autograd.grad(again.expectations["density"].sum(), [prog.params["omega"]])
+    assert torch.isfinite(whole)
+    # One trajectory (the audit's case): an empty site is NaN there, and no error is reported.
+    single = Emulator(method="dense").run(
+        prog(), observables=[density()], noise=model, trajectories=1, seed=seed
+    )
+    first = pattern.present[0] == 0
+    assert torch.equal(torch.isnan(single.expectations["density"][0]), first)
+    assert single.report.standard_error == {}
+
+
+def test_pairs_never_present_together_are_noted() -> None:
+    model = NoiseModel({"filling.vacancy_probability": 0.5})
+    positions = np.array([[-7.0, 0.0], [7.0, 0.0]])
+    seed = next(
+        s
+        for s in range(500)
+        if (
+            p := _noise.draw(
+                model, positions=positions, weights=None, batch=1, trajectories=2, root=s
+            ).present
+        )
+        is not None
+        and bool((p.sum(0) > 0).all())
+        and float((p[:, 0] * p[:, 1]).sum()) == 0
+    )
+    result = DENSE.run(
+        flat(atoms=2),
+        spec=REF,
+        observables=[correlation()],
+        noise=model,
+        trajectories=2,
+        seed=seed,
+    )
+    pairs = result.expectations["correlation"][0]
+    assert bool(torch.isnan(pairs[0, 1]))
+    assert not bool(torch.isnan(pairs[0, 0]))
+    assert "1 pair(s) of atoms were never present together" in " ".join(result.report.notes)
 
 
 # --- shot mode --------------------------------------------------------------------------------
@@ -551,6 +644,40 @@ def test_a_gradient_run_in_chunks_is_checkpointed(monkeypatch: pytest.MonkeyPatc
     assert split.report.gradient_mode == "adjoint"
 
 
+def test_the_sums_footprint() -> None:
+    density_entry = ("density", (3,), True)
+    probabilities_entry = ("probabilities", (8,), False)
+    # K = 1: one accumulator each, plus the weights of a weighted one; no moments.
+    assert _api._Sums.footprint([density_entry, probabilities_entry], 2, 1) == (
+        2 * 3 * 8 * 2 + 2 * 8 * 8 * 1,
+        3 * 8 * 1,
+    )
+    # K > 1: Σx², and Σw², Σxw with weights.
+    assert _api._Sums.footprint([density_entry, probabilities_entry], 2, 5) == (
+        2 * 3 * 8 * 5 + 2 * 8 * 8 * 2,
+        3 * 8 * 4 + 8 * 8 * 1,
+    )
+
+
+def test_the_budget_counts_what_the_sums_hold(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 6 atoms: probabilities() over 5 trajectories keeps 2 [B, 64] float64 sums; with every
+    # other cost per trajectory 1 GiB, a budget of 2 GiB plus the per-trajectory arrays fits
+    # two trajectories at once only when the sums aren't counted.
+    calls = big_rows(monkeypatch, per_row=GIB)
+    noise = NoiseModel({"laser.amplitude_sigma": 0.01})
+    observables = [probabilities()]
+    per_row = 64 * 8 * (_api.FRONT_END_ARRAYS + _api.READ_ARRAYS) + 64 * 8
+    budget = 2 * (GIB + per_row) + 10
+    with torch.no_grad():
+        result = Emulator(method="dense", max_memory=budget).run(
+            flat(atoms=6), spec=REF, noise=noise, trajectories=4, seed=1, observables=observables
+        )
+    held, _ = _api._Sums.footprint([("probabilities", (64,), False)], 1, 4)
+    assert held == 64 * 8 * 2
+    assert result.report.chunks == 4  # one at a time: the 1 KiB of sums doesn't fit beside two
+    assert calls
+
+
 def test_a_trajectory_that_cant_fit_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     big_rows(monkeypatch, per_row=10**12)
     with pytest.raises(MemoryError, match=r"one trajectory of 2 atoms needs about.*fix: raise"):
@@ -564,6 +691,12 @@ def test_a_trajectory_that_cant_fit_raises(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 # --- devices --------------------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(torch.cuda.is_available(), reason="checks a machine without CUDA")
+def test_cuda_without_cuda_is_a_capability_error() -> None:
+    with pytest.raises(CapabilityError, match=r"device='cuda', but this torch has no CUDA"):
+        Emulator(device="cuda")
 
 
 def test_a_torch_device_by_name() -> None:

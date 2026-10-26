@@ -17,8 +17,8 @@ trajectories.
 """
 
 import functools
-from collections.abc import Callable, Sequence
-from typing import Any
+from collections.abc import Callable, Iterable, Sequence
+from typing import Any, ClassVar
 
 import numpy as np
 import torch
@@ -129,6 +129,9 @@ class Observable:
     `probabilities()`, `projector(...)` or `diagonal(...)`; `name` keys the result's
     `expectations`."""
 
+    _full: ClassVar[bool] = False
+    """True when it reads the whole read distribution (a [B, 2^N] array per chunk)."""
+
     def __init__(self, name: str) -> None:
         if not isinstance(name, str) or not name:
             raise FormatError(f"an observable's name is a non-empty string, not {name!r}")
@@ -143,6 +146,10 @@ class Observable:
         its per-trajectory evaluation."""
         raise NotImplementedError
 
+    def _weighted(self, present: bool) -> bool:
+        """True when its trajectories carry weights (empty sites left out)."""
+        return False
+
     def __repr__(self) -> str:
         return f"{type(self).__name__.lstrip('_')}(name={self.name!r})"
 
@@ -150,6 +157,9 @@ class Observable:
 class _Density(Observable):
     def shape(self, n_atoms: int) -> tuple[int, ...]:
         return (n_atoms,)
+
+    def _weighted(self, present: bool) -> bool:
+        return present
 
     def bind(self, n_atoms: int, batch: int, device: torch.device) -> Evaluate:
         def evaluate(readout: Readout) -> tuple[torch.Tensor, torch.Tensor | None]:
@@ -164,6 +174,9 @@ class _Correlation(Observable):
     def shape(self, n_atoms: int) -> tuple[int, ...]:
         return (n_atoms, n_atoms)
 
+    def _weighted(self, present: bool) -> bool:
+        return present
+
     def bind(self, n_atoms: int, batch: int, device: torch.device) -> Evaluate:
         def evaluate(readout: Readout) -> tuple[torch.Tensor, torch.Tensor | None]:
             if readout.present is None:
@@ -175,6 +188,8 @@ class _Correlation(Observable):
 
 
 class _Probabilities(Observable):
+    _full = True
+
     def __init__(self, name: str, allow_large: bool) -> None:
         super().__init__(name)
         if not isinstance(allow_large, bool):
@@ -190,10 +205,17 @@ class _Probabilities(Observable):
 
 
 class _Projector(Observable):
+    _full = True
+
     def __init__(self, name: str, bitstrings: Sequence[str | Sequence[int]]) -> None:
         super().__init__(name)
         if isinstance(bitstrings, str):
             bitstrings = [bitstrings]
+        if not isinstance(bitstrings, Iterable):
+            raise FormatError(
+                f'projector() takes a bitstring or a list of them (atom 0 first: "0110"), '
+                f"not {type(bitstrings).__name__}"
+            )
         self.bitstrings = tuple(_bits_of(b) for b in bitstrings)
         if not self.bitstrings:
             raise FormatError("projector() needs at least one bitstring")
@@ -208,6 +230,8 @@ class _Projector(Observable):
 
 
 class _Diagonal(Observable):
+    _full = True
+
     def __init__(self, name: str, weights: Any) -> None:
         super().__init__(name)
         if not callable(weights):
@@ -323,13 +347,17 @@ def _weights_tensor(weights: Any, size: int | None) -> torch.Tensor:
             raise FormatError("diagonal weights must be real")
         tensor = weights.to(torch.float64)
     else:
-        if np.iscomplexobj(weights):
+        try:
+            complex_ = bool(np.iscomplexobj(weights))
+        except (TypeError, ValueError):  # ragged, or not numbers: the conversion says so
+            complex_ = False
+        if complex_:
             raise FormatError("diagonal weights must be real")
         try:
             tensor = torch.from_numpy(np.array(weights, dtype=np.float64))
         except (TypeError, ValueError):
             raise FormatError(
-                f"diagonal weights must be numbers, not {type(weights).__name__}"
+                f"diagonal weights must be one vector of numbers, not this {type(weights).__name__}"
             ) from None
     if tensor.dim() != 1:
         raise FormatError(f"diagonal weights must be one vector, got shape {tuple(tensor.shape)}")

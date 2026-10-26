@@ -138,8 +138,11 @@ model = NoiseModel({"laser.amplitude_sigma": 0.02})  # by hand, in NoiseModel.KE
 ```
 
 A calibration's keys are a fixed vocabulary, each with a unit and a range, checked when a spec
-loads: a typo is an error, not "no noise of that kind". `cosmiq-ref-1-ideal` has no noise, so
-`noise="device"` there gives exactly the noiseless answer.
+loads: a typo is an error, not "no noise of that kind" (units may write µ as `u`, `µ` or `μ`).
+Its `valid_from` and `valid_until` are ISO 8601 times with a time zone, which is required:
+`2026-10-25T00:00:00Z`. `cosmiq-ref-1-ideal` has no noise, so `noise="device"` there gives
+exactly the noiseless answer. A hand-built model with a `laser.detuning_offset_sigma` needs a
+`calibration_id=`, since the offset is drawn once per snapshot, from its id.
 
 | Key                                          | Tier | Model                                                                     |
 | -------------------------------------------- | ---- | ------------------------------------------------------------------------- |
@@ -162,10 +165,25 @@ loads: a typo is an error, not "no noise of that kind". `cosmiq-ref-1-ideal` has
 - **Expectation mode** (no `shots`): the observables are averaged over K trajectories (100 by
   default, `trajectories=` to change it), with the readout map applied exactly. It's
   differentiable: the T1 noise is reparameterised, value + σξ with ξ fixed, so gradients pass to
-  the pulse, and to σ itself when you give it as a tensor that requires grad. The report has the
-  standard error over K.
+  the pulse. The report has the standard error over K.
 - **Shot mode** (`shots=S`): one trajectory per shot up to 1,000, then the shots are spread over
-  them, and the report gives the effective sample size.
+  them, and the report gives the effective sample size. A trajectory's noise is drawn once, so
+  above 1,000 shots the shots of one trajectory share it: its empty sites and preparation
+  errors too, not only its T1 draws.
+
+**Gradients with respect to the noise itself** (to fit a model to data) reach these values,
+when you give them as 0-d tensors that require grad: `laser.amplitude_sigma`, `laser.waist`,
+`laser.detuning_sigma`, `laser.detuning_offset_sigma`, `thermal.doppler_sigma`,
+`local.weight_sigma`, `local.crosstalk`, `spam.false_positive` and `spam.false_negative`.
+The others are refused as trainable tensors, since a
+gradient would silently miss them: `thermal.position_sigma` (positions aren't differentiated in
+this version), and the probabilities of empty sites, preparation errors and loss, which pick
+discrete outcomes.
+
+**A site empty in every trajectory** of a row (likely with few trajectories and many
+vacancies) has no density: its `density()` entry and the `correlation()` entries it's part of
+are NaN, and so are their standard errors, while every other entry and every gradient stays
+finite. The report names those atoms, so a loss over the present ones keeps training.
 
 When nothing in the model is drawn per trajectory (no noise, or only the readout map and
 loss), one evolution per row is exact, and K is 1.

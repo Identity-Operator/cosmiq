@@ -33,3 +33,8 @@ features:
     The batch of rows and trajectories is cut into chunks that fit the memory budget, with
     the engine's ``memory_estimate``; a gradient run in more than one chunk checkpoints each
     chunk.
+  - |
+    A site empty in every trajectory of a row has no density: its ``density()`` entry, the
+    ``correlation()`` entries it's in (and pairs never present together) and their standard
+    errors are NaN, while every other entry and every gradient stays finite. The report
+    names those atoms.

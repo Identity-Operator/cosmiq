@@ -9,8 +9,13 @@ features:
   - |
     Three tiers. T0, classical per shot: empty sites (left out of densities), atoms badly
     prepared (not driven, and read as ground: our model), loss at readout (label 2). T1,
-    quasi-static per trajectory and reparameterised, so gradients pass to the pulse and to
-    the noise values: the Rabi frequency's scale, the beam profile (our model: the beam
+    quasi-static per trajectory and reparameterised, so gradients pass to the pulse, and to
+    these noise values when they're given as tensors that require grad:
+    ``laser.amplitude_sigma``, ``laser.waist``, ``laser.detuning_sigma``,
+    ``laser.detuning_offset_sigma``, ``thermal.doppler_sigma``, ``local.weight_sigma``,
+    ``local.crosstalk`` and the readout errors. A trainable ``thermal.position_sigma``, or a
+    trainable probability of empty sites, preparation errors or loss, is refused: a gradient
+    would silently miss it. The T1 mechanisms are the Rabi frequency's scale, the beam profile (our model: the beam
     propagates along y, so Ωᵢ = Ω·exp(−xᵢ²/w²)), detuning jitter, a calibration offset drawn
     once per snapshot from its id, Doppler shifts, position jitter, local-weight errors and
     crosstalk within 1.5 nearest-neighbour distances. T3, the readout map: on shots, and
@@ -19,7 +24,9 @@ features:
   - |
     Expectation mode averages exact values over K trajectories (100 by default) and reports
     their standard error; shot mode draws one trajectory per shot up to 1,000, then spreads
-    the shots, and reports the effective sample size. A model that draws nothing per
+    the shots (which then share their trajectory's noise, empty sites included), and reports
+    the effective sample size. A hand-built model with ``laser.detuning_offset_sigma`` needs a
+    ``calibration_id``, which seeds the offset. A model that draws nothing per
     trajectory runs once per row, so ``cosmiq-ref-1-ideal`` gives exactly the noiseless
     answer.
   - |

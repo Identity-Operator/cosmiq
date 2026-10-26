@@ -16,6 +16,7 @@ fixed layout: switching a mechanism off or scaling it changes no other draw.
 import difflib
 import hashlib
 import math
+import numbers
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -59,8 +60,26 @@ CROSSTALK_REACH = 1.5
 """Crosstalk reaches atoms within this many nearest-neighbour distances of an addressed one."""
 
 Value = float | torch.Tensor
-"""A noise value: a float, or a 0-d float tensor (which may require grad: fitting a noise
-model is then ordinary training)."""
+"""A noise value: a float, or a 0-d float tensor. Only the keys in `DIFFERENTIABLE` may be
+given as a tensor that requires grad (fitting them is then ordinary training)."""
+
+DIFFERENTIABLE = frozenset(
+    {
+        "laser.amplitude_sigma",
+        "laser.waist",
+        "laser.detuning_sigma",
+        "laser.detuning_offset_sigma",
+        "thermal.doppler_sigma",
+        "local.weight_sigma",
+        "local.crosstalk",
+        "spam.false_positive",
+        "spam.false_negative",
+    }
+)
+"""The noise values a gradient reaches: they enter the Hamiltonian as value + sigma·ξ with ξ
+fixed, or the readout map linearly. Not `thermal.position_sigma` (positions aren't
+differentiated in Stage 2), nor the probabilities of empty sites, preparation errors and
+loss, which pick discrete outcomes."""
 
 
 def child_seed(root: int, *parts: object) -> int:
@@ -88,9 +107,11 @@ class NoiseModel:
     """The noise of a run: calibration values by key, in the units of `NoiseModel.KEYS`.
 
     Build it from a device (`from_spec`), or by hand: `NoiseModel({"laser.amplitude_sigma":
-    0.02})`. Values are checked when it's built (known key, finite, in range); a value may be
-    a 0-d tensor that requires grad. Keys Stage 2 doesn't model (`coherence.*`, `ramp.*`)
-    are kept in `unused`, with the reason, and the report lists them.
+    0.02})`. Values are checked when it's built (known key, finite, in range); a value of a
+    key in `DIFFERENTIABLE` may be a 0-d tensor that requires grad. A
+    `laser.detuning_offset_sigma` needs a `calibration_id`: the offset is drawn once per
+    snapshot, from its id. Keys Stage 2 doesn't model (`coherence.*`, `ramp.*`) are kept in
+    `unused`, with the reason, and the report lists them.
     """
 
     KEYS: ClassVar[Mapping[str, CalibrationKey]] = MappingProxyType(CALIBRATION_KEYS)
@@ -105,6 +126,11 @@ class NoiseModel:
     ) -> None:
         if calibration_id is not None and not isinstance(calibration_id, str):
             raise FormatError(f"calibration_id must be a string, not {type(calibration_id)}")
+        if values is not None and not isinstance(values, Mapping):
+            raise TypeError(
+                f"a NoiseModel takes a mapping of calibration key to value, not "
+                f"{type(values).__name__}"
+            )
         kept: dict[str, Value] = {}
         left = dict(unused or {})
         for key, value in (values or {}).items():
@@ -113,6 +139,13 @@ class NoiseModel:
                 kept[key] = checked
             else:
                 left[key] = _LATER[key.split(".")[0]]
+        offset = kept.get("laser.detuning_offset_sigma")
+        if offset is not None and _number(offset) != 0.0 and calibration_id is None:
+            raise FormatError(
+                "laser.detuning_offset_sigma is drawn once per calibration snapshot, seeded by "
+                "its id, and this model has none; fix: pass calibration_id= (any name for the "
+                "snapshot)"
+            )
         self._values = MappingProxyType(kept)
         self._unused = MappingProxyType(left)
         self._calibration_id = calibration_id
@@ -167,8 +200,9 @@ class NoiseModel:
     def scaled(self, factor: float) -> "NoiseModel":
         """Every error times `factor` (0 turns it off, 0.5 halves it). The beam waist isn't
         an error, so it stays; a probability scaled above 1 raises FormatError."""
-        if isinstance(factor, bool) or not isinstance(factor, int | float):
+        if isinstance(factor, bool) or not isinstance(factor, numbers.Real):
             raise FormatError(f"scaled() needs a number, not {type(factor).__name__}")
+        factor = float(factor)
         if not (math.isfinite(factor) and factor >= 0):
             raise FormatError(f"scaled() needs a factor >= 0, got {factor}")
         values = {k: v if k == "laser.waist" else v * factor for k, v in self._values.items()}
@@ -215,8 +249,18 @@ def _checked(key: object, value: object) -> Value:
     if isinstance(value, torch.Tensor):
         if value.dim() != 0 or not value.is_floating_point():
             raise FormatError(f"{key} must be a float or a 0-d float tensor")
+        if value.requires_grad and key not in DIFFERENTIABLE:
+            why = (
+                "positions aren't differentiated in Stage 2"
+                if key == "thermal.position_sigma"
+                else "it picks discrete outcomes, so no gradient reaches it"
+            )
+            raise FormatError(
+                f"{key} can't require grad: {why}; fix: pass a float (the keys a gradient "
+                f"reaches are {', '.join(sorted(DIFFERENTIABLE))})"
+            )
         checked: Value = value.to(torch.float64)
-    elif isinstance(value, bool) or not isinstance(value, int | float):
+    elif isinstance(value, bool) or not isinstance(value, numbers.Real):
         raise FormatError(f"{key} must be a number, not {type(value).__name__}")
     else:
         checked = float(value)
@@ -237,6 +281,8 @@ def _number(value: Value) -> float:
 def _names(names: Iterable[str], argument: str) -> frozenset[str]:
     if isinstance(names, str):
         names = (names,)
+    if not isinstance(names, Iterable):
+        raise TypeError(f"{argument} takes group or key names, not {type(names).__name__}")
     out = frozenset(names)
     for name in out:
         if name not in GROUPS and name not in CALIBRATION_KEYS:

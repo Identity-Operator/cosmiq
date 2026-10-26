@@ -18,6 +18,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    JsonValue,
     field_serializer,
     field_validator,
     model_validator,
@@ -219,15 +220,33 @@ def _instant(value: object) -> object:
     return value.astimezone(UTC)
 
 
+_KEY_NAMES: list[JsonValue] = [*sorted(CALIBRATION_KEYS)]
+
+
+def _ascii_unit(unit: str) -> str:
+    """The unit as the table spells it: µ (the micro sign, or the Greek mu) as u, so "µs" is
+    "us"; cosmiq's own messages write units with µ."""
+    return unit.replace("\u00b5", "u").replace("\u03bc", "u")
+
+
 class Calibration(_Model):
     """A timestamped snapshot of a device's noise. Each key of `values` has a fixed unit and
     range (cosmiq.emulator.NoiseModel.KEYS lists them); anything else is refused when the
     spec loads."""
 
     id: str
-    valid_from: datetime = Field(description="ISO 8601, with a time zone; read and written in UTC")
-    valid_until: datetime | None = Field(default=None, description="ISO 8601, like valid_from")
-    values: dict[str, CalibrationValue] = Field(default_factory=dict)
+    valid_from: datetime = Field(
+        description="ISO 8601 with a time zone, required (2026-10-25T00:00:00Z); read and "
+        "written in UTC"
+    )
+    valid_until: datetime | None = Field(
+        default=None, description="ISO 8601 with a time zone, like valid_from"
+    )
+    values: dict[str, CalibrationValue] = Field(
+        default_factory=dict,
+        # So an external validator refuses the keys the loader refuses.
+        json_schema_extra={"propertyNames": {"enum": _KEY_NAMES}},
+    )
 
     @field_validator("valid_from", "valid_until", mode="before")
     @classmethod
@@ -253,7 +272,7 @@ class Calibration(_Model):
                 close = difflib.get_close_matches(key, CALIBRATION_KEYS, n=1)
                 hint = f"did you mean {close[0]!r}?" if close else "see NoiseModel.KEYS"
                 raise ValueError(f"unknown calibration key {key!r}; {hint}")
-            if entry.unit != known.unit:
+            if _ascii_unit(entry.unit) != known.unit:
                 raise ValueError(
                     f"calibration value {key!r} is in {entry.unit!r}, but cosmiq reads it in "
                     f"{known.unit!r}; fix: convert it to {known.unit!r}"
