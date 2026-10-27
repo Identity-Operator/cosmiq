@@ -431,7 +431,7 @@ def _times_pass(times: Floats, clock: float, min_segment: float, grids: bool) ->
         return False
     if grids and _off_grid(times, clock):
         return False
-    return bool(np.diff(times).min() >= min_segment - TIME_TOL)
+    return bool(np.min(np.diff(times)) >= min_segment - TIME_TOL)
 
 
 def _close_pairs(points: Floats, minimum: float) -> tuple[npt.NDArray[np.intp], Floats]:
@@ -458,7 +458,7 @@ def _register_passes(raw: bytes, shape: tuple[int, ...], geometry: Geometry, gri
     if grids and _off_grid(positions, geometry.position_resolution):
         return False
     pairs, _ = _close_pairs(positions, geometry.min_spacing)
-    return pairs.shape[1] == 0
+    return bool(pairs.shape[1] == 0)
 
 
 @functools.lru_cache(maxsize=128)
@@ -466,7 +466,7 @@ def _weights_pass(
     raw_positions: bytes, raw_weights: bytes, local: LocalDetuningLimits, grids: bool
 ) -> bool:
     weights = np.frombuffer(raw_weights)
-    if not np.isfinite(weights).all() or weights.min() < 0 or weights.max() > 1:
+    if not np.isfinite(weights).all() or np.min(weights) < 0 or np.max(weights) > 1:
         return False
     if grids and _off_grid(weights, local.weight_resolution):
         return False
@@ -475,7 +475,7 @@ def _weights_pass(
         return False
     positions = np.frombuffer(raw_positions).reshape(len(weights), 2)
     pairs, _ = _close_pairs(positions[addressed], local.min_spacing)
-    return pairs.shape[1] == 0
+    return bool(pairs.shape[1] == 0)
 
 
 # --- findings ------------------------------------------------------------------------------
@@ -987,7 +987,7 @@ def _time_rules(
             t_start=float(times[0]),
             t_end=float(times[0]),
         )
-    for k in np.flatnonzero(durations <= 0):
+    for k in map(int, np.flatnonzero(durations <= 0)):
         yield _Finding(
             "RT",
             f"{name}: time {k + 1} ({_shown(times[k + 1], 'µs')}) is not after time {k} "
@@ -1003,7 +1003,7 @@ def _time_rules(
         )
     clock = spec.timing.clock_period
     ticks = times / clock
-    for k in np.flatnonzero((np.abs(ticks - np.rint(ticks)) > GRID_TOL) & grids):
+    for k in map(int, np.flatnonzero((np.abs(ticks - np.rint(ticks)) > GRID_TOL) & grids)):
         yield _Finding(
             "R12",
             f"{name}: time {k} ({_shown(times[k], 'µs')}) is off the {_step(clock, 'µs')} clock",
@@ -1017,7 +1017,7 @@ def _time_rules(
             unit="µs",
         )
     shortest = spec.timing.min_segment
-    for k in np.flatnonzero((durations > 0) & (durations < shortest - TIME_TOL)):
+    for k in map(int, np.flatnonzero((durations > 0) & (durations < shortest - TIME_TOL))):
         shown, limit = _versus(float(durations[k]), shortest, "µs")
         yield _Finding(
             "R13",

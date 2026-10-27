@@ -6,7 +6,14 @@ set -euo pipefail
 py="$1"
 shift
 if [[ "$(uname -s)" == "Linux" ]]; then
-  uv sync --python "$py" --no-install-package torch "$@"
+  # PyPI's torch brings its CUDA libraries (nvidia-*, cuda-*, triton: several GB) that the CPU
+  # wheel doesn't use, so they're skipped with it. The triton-interpret job installs Triton.
+  skip=(--no-install-package torch)
+  while read -r name; do
+    skip+=(--no-install-package "$name")
+  done < <(uv export --no-hashes --format requirements-txt "$@" \
+    | sed -n 's/^\(nvidia-[A-Za-z0-9_.-]*\|cuda-[A-Za-z0-9_.-]*\|triton\)==.*/\1/p' | sort -u)
+  uv sync --python "$py" "${skip[@]}" "$@"
   # The lock holds two torch lines: Intel macOS's 2.2.x (its marker has
   # sys_platform == 'darwin') and everyone else's. Take the other one.
   version=$(uv export --no-hashes --format requirements-txt "$@" | grep '^torch==' \

@@ -11,7 +11,7 @@
 # (CPU-only torch) and set up again whenever uv.lock, pyproject.toml or ci/setup.sh change.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-image=cosmiq-linux
+image=cosmiq-linux:$(shasum ci/linux.Dockerfile | cut -c1-10)  # rebuilt when it changes
 if ! docker image inspect "$image" >/dev/null 2>&1; then
   docker build -q -t "$image" -f ci/linux.Dockerfile ci >/dev/null
 fi

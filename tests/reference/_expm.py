@@ -52,7 +52,7 @@ def hamiltonian(data: ScheduleData, t: float, c6: float, row: int = 0) -> Comple
     def on(atom: int, op: Complex) -> Complex:
         out = np.ones((1, 1), dtype=np.complex128)
         for i in range(count):
-            out = np.kron(out, op if i == atom else eye)
+            out = np.asarray(np.kron(out, op if i == atom else eye), dtype=np.complex128)
         return out
 
     h = np.zeros((2**count, 2**count), dtype=np.complex128)
@@ -124,7 +124,10 @@ def evolve_braket(program: Any, *, c6: float, dt: float = 1e-3) -> Complex:
     def on(atom: int, op: Complex) -> Complex:
         out = np.ones((1, 1), dtype=np.complex128)
         for i in range(count):
-            out = np.kron(out, op if i == atom else np.eye(2, dtype=np.complex128))
+            out = np.asarray(
+                np.kron(out, op if i == atom else np.eye(2, dtype=np.complex128)),
+                dtype=np.complex128,
+            )
         return out
 
     def h(t: float) -> Complex:

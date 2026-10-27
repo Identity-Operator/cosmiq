@@ -21,7 +21,7 @@ def test_outcomes_follow_the_distribution() -> None:
     bound = 4 * np.sqrt(p.numpy() * (1 - p.numpy()) / len(index))
     assert np.all(np.abs(frequencies - p.numpy()) <= bound)
     assert frequencies[1] == 0.0  # a zero-probability state is never drawn
-    assert pre.min() == 1
+    assert np.min(pre) == 1
     assert np.array_equal(post, (labels == GROUND).astype(np.uint8))
     assert labels.dtype == pre.dtype == post.dtype == np.uint8
     again = sample(p, 20_000, seed=1, present=None, readout=Readout())

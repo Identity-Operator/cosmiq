@@ -8,7 +8,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && git config --system --add safe.directory '*'
 # The project environment lives outside the mounted checkout, so the Mac's own .venv is left
-# alone. As in CI, nothing syncs implicitly and the lock is never rewritten.
+# alone. As in CI, nothing syncs implicitly and the lock is never rewritten. Bytecode goes to a
+# cache of its own: the Mac's __pycache__ files in the shared checkout carry Mac paths.
 ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
     VIRTUAL_ENV=/opt/venv \
     PATH=/opt/venv/bin:$PATH \
@@ -16,5 +17,5 @@ ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
     UV_PYTHON_DOWNLOADS=never \
     UV_LOCKED=1 \
     UV_NO_SYNC=1 \
-    PYTHONDONTWRITEBYTECODE=1
+    PYTHONPYCACHEPREFIX=/tmp/pycache
 WORKDIR /work
