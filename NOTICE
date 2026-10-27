@@ -1,0 +1,20 @@
+cosmiq
+Copyright 2026 Identity Operator
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-party material
+--------------------
+
+- The C6 coefficient of the bundled reference devices (src/cosmiq/devices/data/) is the
+  value for 87Rb, n = 70, in Pulser's table (Apache-2.0), which Pulser computed with ARC,
+  the Alkali.ne Rydberg Calculator.
+
+Third-party code
+----------------
+
+Code copied from another project keeps that project's copyright and licence header in its
+file, and is listed here. Only code under Apache-2.0, BSD or MIT is accepted
+(CONTRIBUTING.md).
+
+- None yet.

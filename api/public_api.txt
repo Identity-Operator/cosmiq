@@ -1,72 +1,291 @@
-# The public API of cosmiq (tools/api_snapshot.py). Regenerate with --update.
-cosmiq.AnalogProgram
-cosmiq.Bounded
-cosmiq.CapabilityError
-cosmiq.Channel
-cosmiq.ChannelData
-cosmiq.ConstraintError
-cosmiq.CosmiqDeprecationWarning
-cosmiq.CosmiqError
-cosmiq.Drive
-cosmiq.Emulator
-cosmiq.FormatError
-cosmiq.GlobalDrive
-cosmiq.LocalDetuning
-cosmiq.Register
-cosmiq.Samples
-cosmiq.Schedule
-cosmiq.ScheduleData
-cosmiq.Violation
-cosmiq.Waveform
-cosmiq.__version__
-cosmiq.bounded
-cosmiq.constant
-cosmiq.conventions.CONVENTIONS
-cosmiq.conventions.Conventions
-cosmiq.devices.DeviceSpec
-cosmiq.devices.DiscretizationReport
-cosmiq.devices.Rounding
-cosmiq.devices.available
-cosmiq.devices.check
-cosmiq.devices.check_register
-cosmiq.devices.discretize
-cosmiq.devices.get
-cosmiq.devices.strictest
-cosmiq.emulator.EmulationReport
-cosmiq.emulator.EmulationResult
-cosmiq.emulator.Emulator
-cosmiq.emulator.NoiseModel
-cosmiq.emulator.Observable
-cosmiq.emulator.correlation
-cosmiq.emulator.density
-cosmiq.emulator.diagonal
-cosmiq.emulator.probabilities
-cosmiq.emulator.projector
-cosmiq.export.shots_to_braket_bits
-cosmiq.export.to_braket_ahs
-cosmiq.export.to_pulser
-cosmiq.formats.digest
-cosmiq.formats.dumps
-cosmiq.formats.loads
-cosmiq.formats.schema
-cosmiq.pad_to
-cosmiq.program
-cosmiq.pwc
-cosmiq.pwl
-cosmiq.results.GROUND
-cosmiq.results.LOST
-cosmiq.results.RYDBERG
-cosmiq.results.Shots
-cosmiq.sample
-cosmiq.sampled
-cosmiq.units.MHz
-cosmiq.units.format_frequency
-cosmiq.units.kHz
-cosmiq.units.m
-cosmiq.units.ms
-cosmiq.units.nm
-cosmiq.units.ns
-cosmiq.units.rad_per_us
-cosmiq.units.s
-cosmiq.units.um
-cosmiq.units.us
+# The public API of cosmiq (tools/api_snapshot.py). Regenerate it in the pinned
+# environment: tools/linux.sh uv run python -m tools.api_snapshot --update
+cosmiq.AnalogProgram: class
+cosmiq.AnalogProgram.__init__: method(register)
+cosmiq.AnalogProgram.drive: method(*inputs)
+cosmiq.AnalogProgram.forward: method(*inputs)
+cosmiq.AnalogProgram.register: property
+cosmiq.AnalogProgram.report: property
+cosmiq.AnalogProgram.target: property
+cosmiq.AnalogProgram.to_target: method(device, *, strict=...)
+cosmiq.Bounded: class
+cosmiq.Bounded.__init__: method(init, *, low=..., high=..., field=..., mode=...)
+cosmiq.Bounded.forward: method()
+cosmiq.Bounded.project_: method()
+cosmiq.Bounded.resolve: method(spec)
+cosmiq.Bounded.restore: method(state)
+cosmiq.Bounded.state: method()
+cosmiq.CapabilityError: class
+cosmiq.Channel: class
+cosmiq.Channel.__init__: method(name, kind, times, values, free)
+cosmiq.Channel.free: field
+cosmiq.Channel.kind: field
+cosmiq.Channel.name: field
+cosmiq.Channel.times: field
+cosmiq.Channel.values: field
+cosmiq.ChannelData: class
+cosmiq.ChannelData.__init__: method(name, kind, times, values, free)
+cosmiq.ChannelData.free: field
+cosmiq.ChannelData.kind: field
+cosmiq.ChannelData.name: field
+cosmiq.ChannelData.times: field
+cosmiq.ChannelData.values: field
+cosmiq.ConstraintError: class
+cosmiq.ConstraintError.__init__: method(violations=...)
+cosmiq.ConstraintError.violations: field=...
+cosmiq.CosmiqDeprecationWarning: class
+cosmiq.CosmiqError: class
+cosmiq.Drive: class
+cosmiq.Drive.__init__: method(global_drive, local_detuning=...)
+cosmiq.Drive.global_drive: field
+cosmiq.Drive.local_detuning: field=...
+cosmiq.Emulator: class
+cosmiq.Emulator.__init__: method(device=..., precision=..., method=..., backend=..., gradient=..., tol=..., samples_only=..., observable=..., max_memory=...)
+cosmiq.Emulator.forward: method(schedule)
+cosmiq.Emulator.run: method(schedule, *, observables=..., shots=..., noise=..., trajectories=..., seed=..., spec=..., dt=..., keep_state=..., initial=...)
+cosmiq.Emulator.vjp: method(data, observables, cotangents, *, noise=..., trajectories=..., seed=..., spec=..., dt=...)
+cosmiq.FormatError: class
+cosmiq.GlobalDrive: class
+cosmiq.GlobalDrive.__init__: method(amplitude, detuning, phase=...)
+cosmiq.GlobalDrive.amplitude: field
+cosmiq.GlobalDrive.detuning: field
+cosmiq.GlobalDrive.phase: field=...
+cosmiq.LocalDetuning: class
+cosmiq.LocalDetuning.__init__: method(weights, detuning)
+cosmiq.LocalDetuning.detuning: field
+cosmiq.LocalDetuning.weights: field
+cosmiq.Register: class
+cosmiq.Register.__init__: method(positions, labels=...)
+cosmiq.Register.__len__: method()
+cosmiq.Register.chain: classmethod(n, spacing, *, center=...)
+cosmiq.Register.distances: method()
+cosmiq.Register.from_coordinates: classmethod(coordinates, labels=...)
+cosmiq.Register.from_dict: classmethod(data)
+cosmiq.Register.labels: property
+cosmiq.Register.positions: property
+cosmiq.Register.rectangular: classmethod(rows, cols, spacing, *, center=...)
+cosmiq.Register.square: classmethod(side, spacing, *, center=...)
+cosmiq.Register.to_dict: method()
+cosmiq.Register.translated: method(dx, dy)
+cosmiq.Register.triangular: classmethod(rows, cols, spacing, *, center=...)
+cosmiq.Samples: class
+cosmiq.Samples.__init__: method(dt, t, amplitude, detuning, phase, local_detuning, local_weights)
+cosmiq.Samples.amplitude: field
+cosmiq.Samples.detuning: field
+cosmiq.Samples.dt: field
+cosmiq.Samples.local_detuning: field
+cosmiq.Samples.local_weights: field
+cosmiq.Samples.phase: field
+cosmiq.Samples.t: field
+cosmiq.Schedule: class
+cosmiq.Schedule.__init__: method(register, channels, local_weights, device, batch_size)
+cosmiq.Schedule.batch_size: field
+cosmiq.Schedule.channels: field
+cosmiq.Schedule.device: field
+cosmiq.Schedule.duration: property
+cosmiq.Schedule.from_data: classmethod(data)
+cosmiq.Schedule.from_drive: classmethod(register, drive, *, device=...)
+cosmiq.Schedule.local_weights: field
+cosmiq.Schedule.register: field
+cosmiq.Schedule.sample: method(dt=..., rule=...)
+cosmiq.Schedule.to_data: method()
+cosmiq.ScheduleData: class
+cosmiq.ScheduleData.__init__: method(positions, labels, channels, local_weights, device, batch_size)
+cosmiq.ScheduleData.batch_size: field
+cosmiq.ScheduleData.channels: field
+cosmiq.ScheduleData.device: field
+cosmiq.ScheduleData.duration: property
+cosmiq.ScheduleData.labels: field
+cosmiq.ScheduleData.local_weights: field
+cosmiq.ScheduleData.positions: field
+cosmiq.Violation: class
+cosmiq.Violation.__init__: method(rule, message, device=..., field=..., channel=..., t_start=..., t_end=..., atoms=..., index=..., batch_index=..., value=..., limit=..., unit=..., caused_by_rounding=..., envelope=..., parameters=..., fix=...)
+cosmiq.Violation.atoms: field=...
+cosmiq.Violation.batch_index: field=...
+cosmiq.Violation.caused_by_rounding: field=...
+cosmiq.Violation.channel: field=...
+cosmiq.Violation.device: field=...
+cosmiq.Violation.envelope: field=...
+cosmiq.Violation.field: field=...
+cosmiq.Violation.fix: field=...
+cosmiq.Violation.index: field=...
+cosmiq.Violation.limit: field=...
+cosmiq.Violation.message: field
+cosmiq.Violation.parameters: field=...
+cosmiq.Violation.rule: field
+cosmiq.Violation.t_end: field=...
+cosmiq.Violation.t_start: field=...
+cosmiq.Violation.unit: field=...
+cosmiq.Violation.value: field=...
+cosmiq.Waveform: class
+cosmiq.Waveform.__init__: method(kind, times, values)
+cosmiq.Waveform.duration: property
+cosmiq.Waveform.free: property
+cosmiq.Waveform.kind: field
+cosmiq.Waveform.tensor: method(*, dtype=..., device=...)
+cosmiq.Waveform.times: field
+cosmiq.Waveform.values: field
+cosmiq.__version__: value
+cosmiq.bounded: function(init, *, low=..., high=..., field=..., mode=...)
+cosmiq.constant: function(duration, value)
+cosmiq.conventions.CONVENTIONS: value
+cosmiq.conventions.Conventions: class
+cosmiq.conventions.Conventions.__init__: method(version, hamiltonian, phase_sign, local_detuning_sign, bit_meaning, atom_order, state_order, units)
+cosmiq.conventions.Conventions.atom_order: field
+cosmiq.conventions.Conventions.bit_meaning: field
+cosmiq.conventions.Conventions.hamiltonian: field
+cosmiq.conventions.Conventions.local_detuning_sign: field
+cosmiq.conventions.Conventions.phase_sign: field
+cosmiq.conventions.Conventions.state_order: field
+cosmiq.conventions.Conventions.units: field
+cosmiq.conventions.Conventions.version: field
+cosmiq.devices.DeviceSpec: class
+cosmiq.devices.DeviceSpec.analog: field
+cosmiq.devices.DeviceSpec.calibration: field
+cosmiq.devices.DeviceSpec.device: field
+cosmiq.devices.DeviceSpec.geometry: field
+cosmiq.devices.DeviceSpec.provenance: field=...
+cosmiq.devices.DeviceSpec.ref: property
+cosmiq.devices.DeviceSpec.spec_format: field=...
+cosmiq.devices.DeviceSpec.species: field
+cosmiq.devices.DeviceSpec.timing: field
+cosmiq.devices.DiscretizationReport: class
+cosmiq.devices.DiscretizationReport.__init__: method(roundings=...)
+cosmiq.devices.DiscretizationReport.max_shift: property
+cosmiq.devices.DiscretizationReport.roundings: property
+cosmiq.devices.Rounding: class
+cosmiq.devices.Rounding.__init__: method(kind, where, before, after)
+cosmiq.devices.Rounding.after: field
+cosmiq.devices.Rounding.before: field
+cosmiq.devices.Rounding.kind: field
+cosmiq.devices.Rounding.where: field
+cosmiq.devices.available: function()
+cosmiq.devices.check: function(data, spec, *, strict=..., rounded_from=...)
+cosmiq.devices.check_register: function(positions_and_labels, spec, *, strict=..., rounded_from=...)
+cosmiq.devices.discretize: function(schedule, spec, *, exact=...)
+cosmiq.devices.get: function(device_id)
+cosmiq.devices.strictest: function()
+cosmiq.emulator.EmulationReport: class
+cosmiq.emulator.EmulationReport.__init__: method(device, torch_device, dt, n_cells, batch_size, trajectories, shots, shots_per_trajectory, effective_sample_size, noise_used, noise_unused, standard_error, calibration_id, seed, chunks, checkpointed, wall_seconds, notes, infos=...)
+cosmiq.emulator.EmulationReport.all_notes: property
+cosmiq.emulator.EmulationReport.backend: property
+cosmiq.emulator.EmulationReport.batch_size: field
+cosmiq.emulator.EmulationReport.calibration_id: field
+cosmiq.emulator.EmulationReport.certificate: property
+cosmiq.emulator.EmulationReport.checkpointed: field
+cosmiq.emulator.EmulationReport.chunks: field
+cosmiq.emulator.EmulationReport.device: field
+cosmiq.emulator.EmulationReport.dt: field
+cosmiq.emulator.EmulationReport.dtype: property
+cosmiq.emulator.EmulationReport.effective_sample_size: field
+cosmiq.emulator.EmulationReport.engines: property
+cosmiq.emulator.EmulationReport.error_estimate: property
+cosmiq.emulator.EmulationReport.estimate_seconds: property
+cosmiq.emulator.EmulationReport.gradient_mode: property
+cosmiq.emulator.EmulationReport.infos: field=...
+cosmiq.emulator.EmulationReport.method: property
+cosmiq.emulator.EmulationReport.n_cells: field
+cosmiq.emulator.EmulationReport.n_sub: property
+cosmiq.emulator.EmulationReport.noise_unused: field
+cosmiq.emulator.EmulationReport.noise_used: field
+cosmiq.emulator.EmulationReport.notes: field
+cosmiq.emulator.EmulationReport.peak_memory: property
+cosmiq.emulator.EmulationReport.seed: field
+cosmiq.emulator.EmulationReport.shots: field
+cosmiq.emulator.EmulationReport.shots_per_trajectory: field
+cosmiq.emulator.EmulationReport.standard_error: field
+cosmiq.emulator.EmulationReport.torch_device: field
+cosmiq.emulator.EmulationReport.trajectories: field
+cosmiq.emulator.EmulationReport.wall_seconds: field
+cosmiq.emulator.EmulationResult: class
+cosmiq.emulator.EmulationResult.__init__: method(state, expectations, shots, report, *, probabilities=..., samples_only=...)
+cosmiq.emulator.EmulationResult.probabilities: method(*, allow_large=...)
+cosmiq.emulator.Emulator: class
+cosmiq.emulator.Emulator.__init__: method(device=..., precision=..., method=..., backend=..., gradient=..., tol=..., samples_only=..., observable=..., max_memory=...)
+cosmiq.emulator.Emulator.forward: method(schedule)
+cosmiq.emulator.Emulator.run: method(schedule, *, observables=..., shots=..., noise=..., trajectories=..., seed=..., spec=..., dt=..., keep_state=..., initial=...)
+cosmiq.emulator.Emulator.vjp: method(data, observables, cotangents, *, noise=..., trajectories=..., seed=..., spec=..., dt=...)
+cosmiq.emulator.NoiseModel: class
+cosmiq.emulator.NoiseModel.KEYS: value
+cosmiq.emulator.NoiseModel.__init__: method(values=..., *, calibration_id=..., unused=...)
+cosmiq.emulator.NoiseModel.active: method(key)
+cosmiq.emulator.NoiseModel.calibration_id: property
+cosmiq.emulator.NoiseModel.from_spec: classmethod(spec, include=...)
+cosmiq.emulator.NoiseModel.is_empty: property
+cosmiq.emulator.NoiseModel.none: classmethod()
+cosmiq.emulator.NoiseModel.scaled: method(factor)
+cosmiq.emulator.NoiseModel.stochastic: method(has_local)
+cosmiq.emulator.NoiseModel.unused: property
+cosmiq.emulator.NoiseModel.value: method(key)
+cosmiq.emulator.NoiseModel.values: property
+cosmiq.emulator.NoiseModel.without: method(*names)
+cosmiq.emulator.Observable: class
+cosmiq.emulator.Observable.__init__: method(name)
+cosmiq.emulator.Observable.bind: method(n_atoms, batch, device)
+cosmiq.emulator.Observable.shape: method(n_atoms)
+cosmiq.emulator.correlation: function()
+cosmiq.emulator.density: function()
+cosmiq.emulator.diagonal: function(weights_or_fn, *, name=...)
+cosmiq.emulator.probabilities: function(*, allow_large=...)
+cosmiq.emulator.projector: function(bitstrings, *, name=...)
+cosmiq.export.shots_to_braket_bits: function(shots, *, loss=...)
+cosmiq.export.to_braket_ahs: function(schedule, *, batch_index=..., local_detuning=..., spec=...)
+cosmiq.export.to_pulser: function(schedule, *, batch_index=...)
+cosmiq.formats.digest: function(obj)
+cosmiq.formats.dumps: function(obj, *, jacobian_wrt=..., assume_affine=..., indent=...)
+cosmiq.formats.loads: function(text)
+cosmiq.formats.schema: function(kind)
+cosmiq.gradients.GradientEstimate: class
+cosmiq.gradients.GradientEstimate.__init__: method(value, stderr, shots, evaluations, method)
+cosmiq.gradients.GradientEstimate.evaluations: field
+cosmiq.gradients.GradientEstimate.method: field
+cosmiq.gradients.GradientEstimate.shots: field
+cosmiq.gradients.GradientEstimate.stderr: field
+cosmiq.gradients.GradientEstimate.value: field
+cosmiq.gradients.Jacobian: class
+cosmiq.gradients.Jacobian.__init__: method(value, stderr, evaluations)
+cosmiq.gradients.Jacobian.evaluations: field
+cosmiq.gradients.Jacobian.stderr: field
+cosmiq.gradients.Jacobian.value: field
+cosmiq.gradients.Method: value
+cosmiq.gradients.estimate: function(program, loss_fn, *, inputs=..., method=..., emulator=..., shots=..., samples=..., step=..., noise=..., seed=...)
+cosmiq.gradients.finite_diff: function(fn, theta, *, step=..., low=..., high=...)
+cosmiq.gradients.spsa: function(fn, theta, *, samples=..., step=..., seed=..., low=..., high=...)
+cosmiq.pad_to: function(waveform, t, value=...)
+cosmiq.pennylane.EmulatorDevice: class
+cosmiq.pennylane.EmulatorDevice.__init__: method(wires=..., shots=..., *, target=..., seed=..., emulator=...)
+cosmiq.pennylane.EmulatorDevice.emulator: property
+cosmiq.pennylane.EmulatorDevice.target: property
+cosmiq.pennylane.RydbergEvolution: class
+cosmiq.pennylane.RydbergEvolution.__init__: method(params, *, register, drive_fn, names, wires, dt=..., id=...)
+cosmiq.pennylane.RydbergEvolution.from_program: classmethod(program, wires)
+cosmiq.pennylane.RydbergEvolution.limits: method()
+cosmiq.program: function(register, drive_fn, parameters=...)
+cosmiq.project_: function(module, *, after=...)
+cosmiq.pwc: function(edges, values)
+cosmiq.pwl: function(times, values)
+cosmiq.results.GROUND: value
+cosmiq.results.LOST: value
+cosmiq.results.RYDBERG: value
+cosmiq.results.Shots: class
+cosmiq.results.Shots.__init__: method(labels, pre=..., post=..., seed=..., device=..., conventions_version=...)
+cosmiq.results.Shots.conventions_version: field=...
+cosmiq.results.Shots.device: field=...
+cosmiq.results.Shots.labels: field
+cosmiq.results.Shots.post: field=...
+cosmiq.results.Shots.pre: field=...
+cosmiq.results.Shots.rydberg_density: property
+cosmiq.results.Shots.seed: field=...
+cosmiq.sample: function(schedule, dt=..., rule=...)
+cosmiq.sampled: function(dt, samples)
+cosmiq.units.MHz: value
+cosmiq.units.format_frequency: function(value, *, versus=...)
+cosmiq.units.kHz: value
+cosmiq.units.m: value
+cosmiq.units.ms: value
+cosmiq.units.nm: value
+cosmiq.units.ns: value
+cosmiq.units.rad_per_us: value
+cosmiq.units.s: value
+cosmiq.units.um: value
+cosmiq.units.us: value

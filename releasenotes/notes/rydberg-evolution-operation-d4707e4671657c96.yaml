@@ -1,0 +1,17 @@
+---
+features:
+  - |
+    ``cosmiq.pennylane.RydbergEvolution(params, *, register, drive_fn, names, wires,
+    dt=None)``, a PennyLane operation for a cosmiq drive over the whole register: its data is
+    one 1-D tensor of values in ``names`` order (``[B, P]`` broadcasts), and ``drive_fn``
+    takes them as cosmiq's named parameters. Wire i is atom i. It has no matrix,
+    decomposition, generator or shift rule, so only ``cosmiq.emulator`` runs it, and it passes
+    ``qml.ops.functions.assert_valid``.
+  - |
+    ``RydbergEvolution.from_program(program, wires)`` builds one from a ``cq.program`` or any
+    ``AnalogProgram``: its register, its parameters' current values, and a drive_fn that
+    evaluates ``program.drive()`` with given values in their place (``bounded`` values and
+    parameters of several values included). ``op.limits()`` gives each value's closed
+    limits, ``(low, high)`` [P] float64 (±inf for none): a ``from_program`` block keeps its
+    clamp-mode ``bounded`` values' limits, so ``theta.clamp_(*op.limits())`` after an
+    optimiser step keeps a trained tensor inside them.

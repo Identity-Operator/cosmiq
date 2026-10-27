@@ -1,0 +1,24 @@
+# PennyLane's device suite (pl-device-test) tests that ci/pl-device-test.sh deselects for
+# cosmiq.emulator: one test id per line (relative to pennylane/devices/tests/), each with its
+# reason after a "#". Each one uses what the device refuses with DeviceError("... not
+# supported ..."), but outside the suite's skip_unsupported marker, so --skip-ops can't skip it.
+# The device runs single-qubit gates and RydbergEvolution blocks only: its atoms interact
+# through a block's drive, so multi-qubit gates such as CNOT are refused (docs/pennylane.md).
+
+test_gradients_autograd.py::TestGradients::test_basic_grad[device_kwargs0-hadamard]  # hadamard_grad entangles an auxiliary wire with CNOT-like gates: multi-qubit gates are not supported
+test_gradients_autograd.py::TestGradients::test_parameter_shift[device_kwargs0-parameter-shift]  # the circuit has a CNOT: multi-qubit gates are not supported
+test_gradients_autograd.py::TestGradients::test_probs[device_kwargs0-parameter-shift]  # the circuit has a CNOT: multi-qubit gates are not supported
+test_gradients_autograd.py::TestGradients::test_probs[device_kwargs0-hadamard]  # a CNOT, and hadamard_grad's auxiliary-wire gates: multi-qubit gates are not supported
+test_gradients_autograd.py::TestGradients::test_multi_meas[device_kwargs0-parameter-shift]  # the circuit has a CNOT: multi-qubit gates are not supported
+test_gradients_autograd.py::TestGradients::test_multi_meas[device_kwargs0-hadamard]  # a CNOT, and hadamard_grad's auxiliary-wire gates: multi-qubit gates are not supported
+test_gradients_torch.py::TestGradients::test_basic_grad[device_kwargs0-hadamard]  # hadamard_grad entangles an auxiliary wire with CNOT-like gates: multi-qubit gates are not supported
+test_gradients_torch.py::TestGradients::test_parameter_shift[device_kwargs0-parameter-shift]  # the circuit has a CNOT: multi-qubit gates are not supported
+test_gradients_torch.py::TestGradients::test_probs[device_kwargs0-parameter-shift]  # the circuit has a CNOT: multi-qubit gates are not supported
+test_gradients_torch.py::TestGradients::test_probs[device_kwargs0-hadamard]  # a CNOT, and hadamard_grad's auxiliary-wire gates: multi-qubit gates are not supported
+test_gradients_torch.py::TestGradients::test_multi_meas[device_kwargs0-parameter-shift]  # the circuit has a CNOT: multi-qubit gates are not supported
+test_gradients_torch.py::TestGradients::test_multi_meas[device_kwargs0-hadamard]  # a CNOT, and hadamard_grad's auxiliary-wire gates: multi-qubit gates are not supported
+test_wires.py::TestWiresIntegration::test_wires_expval[device_kwargs0-make_simple_circuit_expval-wires10-wires20]  # the circuit has a CNOT on 3 wires: multi-qubit gates are not supported
+test_wires.py::TestWiresIntegration::test_wires_expval[device_kwargs0-make_simple_circuit_expval-wires11-wires21]  # the circuit has a CNOT on 3 wires: multi-qubit gates are not supported
+test_wires.py::TestWiresIntegration::test_wires_expval[device_kwargs0-make_simple_circuit_expval-wires12-wires22]  # the circuit has a CNOT on 2 wires: multi-qubit gates are not supported
+test_wires.py::TestWiresIntegration::test_wires_expval[device_kwargs0-make_simple_circuit_expval-wires13-wires23]  # the circuit has a CNOT on 2 wires: multi-qubit gates are not supported
+test_measurements.py::TestStateMeasurement::test_sample_measurement_with_shots[device_kwargs0]  # with shots only (skipped when analytic): a custom StateMeasurement; the device measures expval, var, probs, sample and counts

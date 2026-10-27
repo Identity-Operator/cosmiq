@@ -1013,3 +1013,142 @@ def test_state_and_restore() -> None:
     assert value.high is None
     with pytest.raises(FormatError, match="to_target"):
         value()
+
+
+# Clamp mode and project_ (Stage 3 WP2)
+
+
+def test_clamp_mode_stores_the_value_and_may_start_on_a_limit() -> None:
+    value = cq.bounded(2.0, low=0.0, high=2.0, mode="clamp")
+    assert value.mode == "clamp"
+    assert float(value.raw.detach()) == 2.0
+    assert float(value().detach()) == 2.0
+    assert repr(value) == "Bounded(low=0.0, high=2.0, mode='clamp')"
+    raw = torch.tensor(1.25, dtype=F64, requires_grad=True)
+    assert gradcheck(lambda r: functional_call(value, {"raw": r}, ()), (raw,))
+    assert cq.bounded(-3.0, high=-3.0, mode="clamp")().item() == -3.0
+    assert cq.bounded(7.0, low=7.0, mode="clamp")().item() == 7.0
+    with pytest.raises(FormatError, match=r"init = 2.5 must lie inside the limits \(0.0, 2.0\)"):
+        cq.bounded(2.5, low=0.0, high=2.0, mode="clamp")
+    with pytest.raises(FormatError, match="mode must be 'sigmoid' or 'clamp', got 'relu'"):
+        cq.bounded(1.0, low=0.0, mode="relu")  # type: ignore[arg-type]
+
+
+def test_a_clamp_value_left_outside_its_limits_says_how_to_fix_it() -> None:
+    for low, high, raw in ((0.0, 2.0, 2.5), (0.0, None, -1.0), (None, 0.0, math.nan)):
+        value = cq.bounded(0.0, low=low, high=high, mode="clamp")
+        with torch.no_grad():
+            value.raw.fill_(raw)
+        with pytest.raises(FormatError, match=r"outside its limits .*fix: cq\.project_\(program\)"):
+            value()
+
+
+def test_project_puts_clamp_values_back_and_leaves_sigmoids_alone() -> None:
+    values = {
+        "both": cq.bounded(1.0, low=0.0, high=2.0, mode="clamp"),
+        "low": cq.bounded(1.0, low=0.0, mode="clamp"),
+        "high": cq.bounded(1.0, high=2.0, mode="clamp"),
+        "device": cq.bounded(
+            1.0,
+            low="device",
+            high="device",
+            field="analog.rydberg_global.detuning",
+            mode="clamp",
+        ),
+        "sigmoid": cq.bounded(1.0, low=0.0, high=2.0),
+    }
+    model = torch.nn.ModuleDict(values)
+    with torch.no_grad():
+        for name, raw in (
+            ("both", 3.0),
+            ("low", -1.0),
+            ("high", 5.0),
+            ("device", 1e3),
+            ("sigmoid", 9.0),
+        ):
+            values[name].raw.fill_(raw)
+    assert cq.project_(model) is None
+    projected = {name: float(v.raw.detach()) for name, v in values.items()}
+    assert projected == {"both": 2.0, "low": 0.0, "high": 2.0, "device": 1e3, "sigmoid": 9.0}
+    with pytest.raises(TypeError, match="project_ needs a torch module"):
+        cq.project_("program")  # type: ignore[call-overload]
+    with pytest.raises(TypeError, match="after= is a torch optimiser, not list"):
+        cq.project_(model, after=[])  # type: ignore[call-overload]
+
+
+def test_project_after_an_optimiser_projects_after_every_step() -> None:
+    value = cq.bounded(1.9, low=0.0, high=2.0, mode="clamp")
+    optimizer = torch.optim.SGD(value.parameters(), lr=1.0)
+    handle = cq.project_(value, after=optimizer)
+    for _ in range(3):
+        optimizer.zero_grad()
+        (-value()).backward()  # pushes up, past the limit
+        optimizer.step()
+        assert float(value.raw.detach()) == 2.0
+    handle.remove()
+    optimizer.zero_grad()
+    (-value()).backward()
+    optimizer.step()
+    assert float(value.raw.detach()) == 3.0  # no hook: the step leaves it outside
+
+
+def test_clamp_limits_from_the_device_are_closed() -> None:
+    value = cq.bounded(OMEGA_GRID_MAX, low=0.0, high="device", field=AMPLITUDE_MAX, mode="clamp")
+    assert repr(value) == f"Bounded(low=0.0, high='device', field='{AMPLITUDE_MAX}', mode='clamp')"
+    value.resolve(make_spec())
+    assert value.high == OMEGA_GRID_MAX
+    assert float(value().detach()) == OMEGA_GRID_MAX
+    with torch.no_grad():
+        value.raw.fill_(15.0)
+    value.resolve(make_spec(amplitude_max=40.0))  # retargeting keeps the value
+    assert float(value().detach()) == 15.0
+    with pytest.raises(CapabilityError, match=r"15.0 is outside the limits \(0.0, 11.0\)"):
+        value.resolve(make_spec(amplitude_max=11.0))
+
+
+def test_the_mode_travels_in_the_state_dict() -> None:
+    clamp = cq.bounded(1.0, low=0.0, high=2.0, mode="clamp")
+    state = clamp.state_dict()
+    assert state["_extra_state"]["mode"] == "clamp"
+    fresh = cq.bounded(0.5, low=0.0, high=2.0, mode="clamp")
+    fresh.load_state_dict(state)
+    assert float(fresh().detach()) == 1.0
+    with pytest.raises(FormatError, match="a clamp-mode bounded value, and this one is sigmoid"):
+        cq.bounded(0.5, low=0.0, high=2.0).load_state_dict(state)
+    older = cq.bounded(1.0, low=0.0, high=2.0).state_dict()
+    del older["_extra_state"]["mode"]  # a checkpoint from before clamp mode: sigmoid
+    cq.bounded(0.5, low=0.0, high=2.0).load_state_dict(older)
+
+
+def test_clamp_reaches_an_optimum_on_the_limit_and_the_sigmoid_only_approaches_it() -> None:
+    # Exit criterion 4 (plan §6): one atom, a pulse whose area stays below π even at
+    # cosmiq-ref-1's Ω maximum, so ⟨n⟩ is largest at full Ω. Adam, the same steps for both.
+    class Pulse(cq.AnalogProgram):
+        def __init__(self, mode: Any) -> None:
+            super().__init__(cq.Register.chain(1, spacing=6.0))
+            self.omega = cq.bounded(7.85, low=0.0, high="device", field=AMPLITUDE_MAX, mode=mode)
+
+        def drive(self) -> cq.GlobalDrive:
+            omega = self.omega()
+            t = [0.0, 0.08, 0.14, 0.22]
+            return cq.GlobalDrive(cq.pwl(t, [0.0, omega, omega, 0.0]), cq.constant(0.22, 0.0))
+
+    emulator = cq.Emulator(observable=cq.emulator.density())
+    reached: dict[str, int | None] = {}
+    final: dict[str, float] = {}
+    for mode in ("clamp", "sigmoid"):
+        program = Pulse(mode).to_target(REF)
+        optimizer = torch.optim.Adam(program.parameters(), lr=0.25)
+        cq.project_(program, after=optimizer)
+        reached[mode] = None
+        for step in range(60):
+            optimizer.zero_grad()
+            (1 - emulator(program())[0, 0]).backward()
+            optimizer.step()
+            final[mode] = float(program.omega().detach())
+            if reached[mode] is None and final[mode] == OMEGA_GRID_MAX:
+                reached[mode] = step + 1
+    assert reached["clamp"] == 32  # then stays there
+    assert final["clamp"] == OMEGA_GRID_MAX
+    assert reached["sigmoid"] is None
+    assert OMEGA_GRID_MAX - final["sigmoid"] == pytest.approx(0.0507, abs=5e-4)

@@ -1,0 +1,41 @@
+---
+features:
+  - |
+    The PennyLane device ``cosmiq.emulator`` (``cosmiq.pennylane.EmulatorDevice``), with the
+    ``pennylane`` extra: ``qml.device("cosmiq.emulator", wires=N, target="cosmiq-ref-1",
+    seed=None, emulator=None)``. A tape runs on one state vector from every atom in g: the
+    single-qubit gates RX, RY, RZ, Hadamard, PhaseShift, Rot, Identity and GlobalPhase are
+    ideal matrices applied in torch (other single-qubit gates decompose into them), and each
+    ``RydbergEvolution`` block is targeted at ``target`` (rounded and checked, as
+    ``to_target`` does) and run by the emulator on the current state. Its capabilities are a
+    TOML file (schema 3) shipped in the package.
+  - |
+    Measurements: ``expval``, ``var`` and ``probs`` (exact, or from shots), and ``sample``
+    and ``counts`` with shots, of PauliX, PauliY, PauliZ, Identity and ``Projector``, and their
+    products and sums (``nᵢ = qml.Projector([1], wires=i)``). Measurements that read their
+    shared wires in one basis share their shots. Shots come from the tape, seeded by the
+    device's ``seed``.
+  - |
+    Device gradients, with ``diff_method="device", device_vjp=True``: exact in analytic mode
+    (cosmiq's adjoint, through the gates and the blocks as one torch graph; ``compute_vjp``,
+    and ``compute_derivatives`` for every output from one run), and SPSA from shots
+    (``cosmiq.gradients.spsa``, its ``samples`` and ``step`` from the QNode's
+    ``gradient_kwargs``; a clamp-mode value's steps stay inside its limits). Both work
+    through the torch and autograd interfaces.
+  - |
+    Refusals raise ``DeviceError`` with "not supported": multi-qubit gates, noise channels,
+    mid-circuit measurements, other measurements and observables, a ``var``, ``probs``,
+    ``sample`` or ``counts`` of a sum, and any gradient of a trainable block other than the
+    device's VJP (PennyLane's gradient transforms, parameter-shift included, would treat its
+    vector of values as one number), exact gradients through a block with an
+    ``Emulator(gradient="none")``, a clamp-mode value outside its limits, and the JAX and
+    TensorFlow interfaces.
+  - |
+    Two tutorials, ``docs/tutorials/02_pennylane_variational.py`` (gates around a block,
+    trained with torch; SPSA from shots) and ``docs/tutorials/03_pennylane_mis.py`` (a maximum
+    independent set on a unit-disk graph), and a guide, ``docs/pennylane.md``.
+deprecations:
+  - |
+    As on every PennyLane device, ``shots=`` on the ``cosmiq.emulator`` constructor is
+    accepted with PennyLane's deprecation warning; give the QNode its shots
+    (``qml.set_shots``).

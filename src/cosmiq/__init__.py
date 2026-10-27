@@ -5,14 +5,23 @@ from typing import TYPE_CHECKING
 from cosmiq._deprecation import CosmiqDeprecationWarning
 from cosmiq._drives import Drive, GlobalDrive, LocalDetuning
 from cosmiq._errors import CapabilityError, ConstraintError, CosmiqError, FormatError, Violation
-from cosmiq._program import AnalogProgram, Bounded, bounded, program
+from cosmiq._program import AnalogProgram, Bounded, bounded, program, project_
 from cosmiq._register import Register
 from cosmiq._schedule import Channel, Samples, Schedule, sample
 from cosmiq._version import __version__
 from cosmiq._waveforms import Waveform, constant, pad_to, pwc, pwl, sampled
 from cosmiq._wire import ChannelData, ScheduleData
 
-_LAZY = ("devices", "emulator", "export", "formats", "results", "units", "conventions")
+_LAZY = (
+    "devices",
+    "emulator",
+    "export",
+    "formats",
+    "gradients",
+    "results",
+    "units",
+    "conventions",
+)
 """Subpackages loaded on first use (`cq.formats.dumps(...)`), so `import cosmiq` stays cheap."""
 
 _LAZY_NAMES = {"Emulator": "cosmiq.emulator"}
@@ -24,6 +33,7 @@ if TYPE_CHECKING:  # so type checkers see the real modules behind `cq.formats` a
     from cosmiq import emulator as emulator
     from cosmiq import export as export
     from cosmiq import formats as formats
+    from cosmiq import gradients as gradients
     from cosmiq import results as results
     from cosmiq import units as units
     from cosmiq.emulator import Emulator as Emulator
@@ -66,6 +76,7 @@ __all__ = [
     "constant",
     "pad_to",
     "program",
+    "project_",
     "pwc",
     "pwl",
     "sample",

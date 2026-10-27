@@ -1,6 +1,11 @@
-# Public names that are deprecated, one per line (tools/check_api_removals.py):
+# What's deprecated, one line per name, member, field or parameter (tools/check_api_removals.py):
 #
 #   cosmiq.module.name since=<version it was deprecated in> removal=<version it goes in>
+#   cosmiq.module.Class.member since=... removal=...           # a method, property or field
+#   cosmiq.module.Class.method(arg) since=... removal=...      # one parameter of it
+#   cosmiq.module.function(arg) since=... removal=...
 #
-# A name may leave api/public_api.txt only once its line is here, `since` is an earlier
-# release than the one being built, and `removal` has been reached.
+# A change that breaks users' code (a removal; a removed, moved or newly required parameter; a
+# new required field; a change of kind) may land only once its line is here, `since` is an
+# earlier release than the one being built, and `removal` has been reached. A line covers what's
+# under it: a class its members, a method its parameters.

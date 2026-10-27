@@ -1,0 +1,48 @@
+# What cosmiq.emulator's execute() runs (PennyLane device capabilities, schema 3). The device
+# loads it as EmulatorDevice.capabilities, and its compile pipeline reads it: an operation or
+# observable left out here is refused with "not supported". docs/pennylane.md explains it.
+schema = 3
+
+# Ideal single-qubit gates, applied as matrices in torch (emulator-only: cosmiq-ref-1 has no
+# local Rabi drive), and the analog block. Other single-qubit gates decompose into these;
+# multi-qubit gates are refused.
+[operators.gates]
+RX = { properties = ["differentiable"] }
+RY = { properties = ["differentiable"] }
+RZ = { properties = ["differentiable"] }
+Hadamard = { }
+PhaseShift = { properties = ["differentiable"] }
+Rot = { properties = ["differentiable"] }
+Identity = { }
+GlobalPhase = { properties = ["differentiable"] }
+RydbergEvolution = { properties = ["differentiable"] }
+
+# n_i = qml.Projector([1], wires=i). Sums of observables are split into their terms.
+[operators.observables]
+PauliX = { }
+PauliY = { }
+PauliZ = { }
+Identity = { }
+Projector = { }
+Prod = { }
+SProd = { }
+Sum = { }
+LinearCombination = { }
+
+[measurement_processes]
+ExpectationMP = { }
+VarianceMP = { }
+ProbabilityMP = { }
+SampleMP = { conditions = ["finiteshots"] }
+CountsMP = { conditions = ["finiteshots"] }
+
+[compilation]
+qjit_compatible = false
+runtime_code_generation = false
+dynamic_qubit_management = false
+overlapping_observables = true
+# A state-vector emulator measures non-commuting observables on one tape; with shots, each
+# group of commuting ones gets its own samples.
+non_commuting_observables = true
+initial_state_prep = false
+supported_mcm_methods = []

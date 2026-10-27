@@ -49,16 +49,23 @@ cosmiq follows [semantic versioning](https://semver.org/). Before 1.0, a minor r
 2. **Wait at least one minor release.**
 3. **Then remove it**, with an `upgrade` release note.
 
-CI enforces this. `api/public_api.txt` lists every public name. A pull request that removes
-a name fails unless `api/deprecated.txt` shows it was deprecated in an earlier release and
-its removal version has arrived. After 1.0, removals happen only in major releases.
+CI enforces this. `api/public_api.txt` lists every public name, and every member, field and
+parameter (its name, its kind, and whether it has a default). A pull request fails on a
+change that breaks users' code (a removal; a removed, moved or newly required parameter; a new
+required field; a change of kind) unless `api/deprecated.txt` shows it was deprecated in an
+earlier release and its removal version has arrived. Its keys are `cosmiq.module.name`,
+`cosmiq.module.Class.member` and `cosmiq.module.Class.method(arg)`. After 1.0, removals happen
+only in major releases.
 
-When the public API changes on purpose, regenerate the snapshot and commit it with the
-change:
+When the public API changes on purpose, regenerate the snapshot in the one pinned environment
+(Linux, Python 3.12, with the pennylane extra) and commit it with the change:
 
 ```bash
-uv run python -m tools.api_snapshot --update
+tools/linux.sh uv run python -m tools.api_snapshot --update
 ```
+
+On Linux or Apple silicon with `uv sync --extra pennylane`, `uv run python -m
+tools.api_snapshot --update` is the same environment.
 
 ## Code we accept
 

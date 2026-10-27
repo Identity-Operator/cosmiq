@@ -1,6 +1,7 @@
 # The plugin against PennyLane's development branch (Stage 3 plan §2.7), so its renames reach us
-# before a release does. Allowed to fail: it warns, it never blocks. Weekly rather than nightly,
-# because the repo is private and its CI minutes are the free allowance; run it by hand any time.
+# before a release does. A scheduled run blocks nothing, so a failure only notifies. Weekly
+# rather than nightly: the repo is private and its CI minutes are the free allowance; run it by
+# hand any time.
 name: PennyLane development branch
 on:
   schedule:
@@ -16,12 +17,11 @@ env:
 jobs:
   pennylane-dev:
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
       - run: ci/setup.sh 3.12 --extra pennylane --group plugin-test
       - run: uv pip install --upgrade "pennylane @ git+https://github.com/PennyLaneAI/pennylane.git@master"
       - run: uv run python -c "import pennylane; print('pennylane', pennylane.__version__)"
-      - run: uv run pytest tests/pennylane -p no:cacheprovider -ra
+      - run: uv run pytest tests/plugin -p no:cacheprovider -ra
       - run: bash ci/pl-device-test.sh

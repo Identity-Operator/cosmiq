@@ -3,7 +3,7 @@
 # (docs/dev/stage-3.md). Needs a docker daemon: on the Mac, `colima start`.
 #
 #   tools/linux.sh                                       # a shell
-#   tools/linux.sh uv run pytest tests/pennylane         # one command
+#   tools/linux.sh uv run pytest tests/plugin            # one command
 #   tools/linux.sh bash tools/check_all.sh               # every check, on Linux
 #
 # The checkout is mounted at /work. Its environment lives in a docker volume of its own (one
@@ -23,6 +23,7 @@ exec docker run --rm ${tty[@]+"${tty[@]}"} \
   -v "$PWD":/work \
   -v "cosmiq-venv-$key":/opt/venv \
   -v cosmiq-uv-cache:/root/.cache/uv \
+  -v "cosmiq-pycache-$key":/tmp/pycache \
   "$image" bash -c '
     set -euo pipefail
     want=$(cat uv.lock pyproject.toml ci/setup.sh | sha256sum | cut -c1-16)

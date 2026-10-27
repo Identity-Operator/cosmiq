@@ -8,12 +8,12 @@ version = "0.1.0.dev0"
 description = "Hybrid quantum-classical algorithms on neutral atoms, CPUs and GPUs."
 readme = "README.md"
 license = "Apache-2.0"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.11"
 authors = [{ name = "Identity Operator" }]
 keywords = ["quantum", "neutral atoms", "rydberg", "hybrid", "quantum machine learning", "pytorch"]
 classifiers = [
-  "Development Status :: 2 - Pre-Alpha",
+  "Development Status :: 3 - Alpha",
   "Intended Audience :: Science/Research",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.11",
@@ -45,6 +45,10 @@ pennylane = [
 
 [project.urls]
 Homepage = "https://identityoperator.com"
+Documentation = "https://github.com/Identity-Operator/cosmiq/tree/main/docs"
+Source = "https://github.com/Identity-Operator/cosmiq"
+Issues = "https://github.com/Identity-Operator/cosmiq/issues"
+Changelog = "https://github.com/Identity-Operator/cosmiq/tree/main/releasenotes/notes"
 
 [dependency-groups]
 dev = [
@@ -115,7 +119,7 @@ ignore_missing_imports = true
 follow_imports = "skip"
 
 [[tool.mypy.overrides]]
-module = ["cosmiq.pennylane", "cosmiq.pennylane.*", "tests.pennylane.*"]
+module = ["cosmiq.pennylane", "cosmiq.pennylane.*"]
 disallow_subclassing_any = false
 
 [tool.pytest.ini_options]

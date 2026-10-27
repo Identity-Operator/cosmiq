@@ -18,10 +18,11 @@ import dataclasses
 import inspect
 import math
 from collections.abc import Callable, Hashable, Mapping, Sequence
-from typing import Any, Literal, Self, cast
+from typing import Any, Literal, Self, TypeVar, cast, overload
 
 import pydantic
 import torch
+from torch.utils.hooks import RemovableHandle
 
 from cosmiq import devices
 from cosmiq._drives import Drive, GlobalDrive
@@ -273,19 +274,33 @@ class _FunctionProgram(AnalogProgram):
 
 
 _State = tuple[float | None, float | None, bool, torch.Tensor]
+Mode = Literal["sigmoid", "clamp"]
+_MODES = ("sigmoid", "clamp")
+_Module = TypeVar("_Module", bound=torch.nn.Module)
 
 
 class Bounded(torch.nn.Module):
-    """A value kept inside [low, high] by a sigmoid reparametrisation. Call it to get the
-    value: `self.omega()`.
+    """A value kept inside [low, high]. Call it to get the value: `self.omega()`.
 
-    The trainable parameter is `raw`: value = low + (high - low)·sigmoid(raw). With only one
-    limit, a softplus keeps the value on its side: low + softplus(raw), or
-    high - softplus(raw). `init` must lie strictly inside the limits. A "device" limit is
-    read from the target's spec at `field` when the program is targeted, and moved onto the
-    device's grid (see `resolve`); until then calling the value raises FormatError.
-    Retargeting keeps the current value, if the new limits allow it. The limits are saved in
-    `state_dict` with `raw`."""
+    The trainable parameter is `raw`, and `mode` says how it maps to the value:
+
+    - **"sigmoid"** (the default): value = low + (high - low)·sigmoid(raw). With only one
+      limit, a softplus keeps the value on its side: low + softplus(raw), or
+      high - softplus(raw). Every raw is inside, so any optimiser works unchanged, but the
+      limits are only approached: the gradient vanishes there. `init` must lie strictly
+      inside the limits.
+    - **"clamp"**: raw *is* the value, and the limits are closed: `init` may sit on one.
+      After each optimiser step, project it back inside with `cq.project_(program)`, or let
+      `cq.project_(program, after=optimizer)` do it after every `optimizer.step()`. A value
+      left outside raises FormatError when it's called. Use it when the optimum may lie on
+      a limit, full Ω for example. With an optimum at cosmiq-ref-1's Ω maximum (15.707
+      rad/µs), Adam (lr 0.25) reached it exactly in clamp mode, at step 32 of 60, while the
+      sigmoid was still 0.051 rad/µs short at step 60 (tests/test_program.py).
+
+    A "device" limit is read from the target's spec at `field` when the program is
+    targeted, and moved onto the device's grid (see `resolve`); until then calling the value
+    raises FormatError. Retargeting keeps the current value, if the new limits allow it. The
+    limits and the mode are saved in `state_dict` with `raw`."""
 
     def __init__(
         self,
@@ -294,8 +309,12 @@ class Bounded(torch.nn.Module):
         low: float | Literal["device"] | None = None,
         high: float | Literal["device"] | None = None,
         field: str | None = None,
+        mode: Mode = "sigmoid",
     ) -> None:
         super().__init__()
+        if mode not in _MODES:
+            raise FormatError(f"mode must be 'sigmoid' or 'clamp', got {mode!r}")
+        self.mode: Mode = mode
         self._init = finite(init, "init")
         self._low_arg = _limit_arg(low, "low")
         self._high_arg = _limit_arg(high, "high")
@@ -317,11 +336,11 @@ class Bounded(torch.nn.Module):
         self.raw = torch.nn.Parameter(torch.zeros((), dtype=torch.float64))
         self._resolved = not from_device
         if self._resolved:
-            raw = _raw_for(self._init, self.low, self.high)
+            raw = self._raw_for(self._init, self.low, self.high)
             if raw is None:
+                where = "inside" if mode == "clamp" else "strictly inside"
                 raise FormatError(
-                    f"init = {self._init} must lie strictly inside the limits "
-                    f"({self.low}, {self.high})"
+                    f"init = {self._init} must lie {where} the limits ({self.low}, {self.high})"
                 )
             self._set_raw(raw)
 
@@ -331,6 +350,8 @@ class Bounded(torch.nn.Module):
                 f"this bounded value reads a limit from the device ({self.field!r}), known "
                 "only once the program is targeted: call program.to_target(device) first"
             )
+        if self.mode == "clamp":
+            return self._clamped()
         softplus = torch.logaddexp(self.raw, torch.zeros_like(self.raw))
         if self.low is None:
             return -(softplus - cast(float, self.high))
@@ -372,7 +393,7 @@ class Bounded(torch.nn.Module):
         if self._high_arg == "device":
             high = _grid_inside(cast(float, high), step, upper=True)
         value = float(self.forward().detach()) if self._resolved else self._init
-        raw = _raw_for(value, low, high)
+        raw = self._raw_for(value, low, high)
         if raw is None:
             raise CapabilityError(
                 f"the bounded value {value} is outside the limits ({low}, {high}) "
@@ -393,17 +414,58 @@ class Bounded(torch.nn.Module):
 
     def get_extra_state(self) -> Any:
         """The resolved limits travel in state_dict, so a checkpoint loaded before
-        to_target keeps its trained value (resolve then keeps it, as on retargeting)."""
-        return {"low": self.low, "high": self.high, "resolved": self._resolved}
+        to_target keeps its trained value (resolve then keeps it, as on retargeting). So does
+        the mode, which says what `raw` means."""
+        return {"low": self.low, "high": self.high, "resolved": self._resolved, "mode": self.mode}
 
     def set_extra_state(self, state: Any) -> None:
+        mode = state.get("mode", "sigmoid")  # checkpoints from before clamp mode
+        if mode != self.mode:
+            raise FormatError(
+                f"this checkpoint holds a {mode}-mode bounded value, and this one is "
+                f"{self.mode}-mode, so its raw parameter means something else; fix: build it "
+                f"with mode={mode!r}"
+            )
         self.low, self.high, self._resolved = state["low"], state["high"], state["resolved"]
 
     def extra_repr(self) -> str:
         low = "'device'" if self._low_arg == "device" and not self._resolved else self.low
         high = "'device'" if self._high_arg == "device" and not self._resolved else self.high
         field = "" if self.field is None else f", field={self.field!r}"
-        return f"low={low}, high={high}{field}"
+        mode = "" if self.mode == "sigmoid" else f", mode={self.mode!r}"
+        return f"low={low}, high={high}{field}{mode}"
+
+    def project_(self) -> None:
+        """Clamp mode: put the value back inside its known limits, in place. A no-op in
+        sigmoid mode, where every raw is inside."""
+        if self.mode == "clamp" and (self.low is not None or self.high is not None):
+            with torch.no_grad():
+                self.raw.clamp_(min=self.low, max=self.high)
+
+    def _clamped(self) -> torch.Tensor:
+        raw = self.raw
+        inside = torch.ones_like(raw, dtype=torch.bool)
+        if self.low is not None:
+            inside &= raw.detach() >= self.low
+        if self.high is not None:
+            inside &= raw.detach() <= self.high
+        if not bool(inside.all()):
+            value = raw.detach()[~inside].flatten()[0]
+            raise FormatError(
+                f"this clamp-mode bounded value is {float(value)}, outside its limits "
+                f"({self.low}, {self.high}): an optimiser step moved it there; fix: "
+                "cq.project_(program) after each step, or cq.project_(program, after=optimizer)"
+            )
+        return raw.clone()
+
+    def _raw_for(self, value: float, low: float | None, high: float | None) -> float | None:
+        """The raw parameter that maps to `value`, or None when the value is outside (on a
+        limit counts as inside in clamp mode only)."""
+        if self.mode == "clamp":
+            above = low is None or value >= low
+            below = high is None or value <= high
+            return value if above and below else None
+        return _raw_for(value, low, high)
 
     def _set_raw(self, raw: float) -> None:
         with torch.no_grad():
@@ -416,10 +478,51 @@ def bounded(
     low: float | Literal["device"] | None = None,
     high: float | Literal["device"] | None = None,
     field: str | None = None,
+    mode: Mode = "sigmoid",
 ) -> Bounded:
     """A Bounded value: `self.omega = cq.bounded(1.5 * MHz, low=0.0, high="device",
-    field="analog.rydberg_global.amplitude.max")`, then `self.omega()` in drive()."""
-    return Bounded(init, low=low, high=high, field=field)
+    field="analog.rydberg_global.amplitude.max")`, then `self.omega()` in drive().
+    `mode="clamp"` stores the value itself, for an optimum on a limit (see `Bounded`)."""
+    return Bounded(init, low=low, high=high, field=field, mode=mode)
+
+
+@overload
+def project_(module: torch.nn.Module, *, after: None = None) -> None: ...
+@overload
+def project_(module: torch.nn.Module, *, after: torch.optim.Optimizer) -> RemovableHandle: ...
+def project_(
+    module: torch.nn.Module, *, after: torch.optim.Optimizer | None = None
+) -> RemovableHandle | None:
+    """Put every clamp-mode `bounded` value in `module` back inside its limits, in place and
+    under no_grad: the projection of projected gradient descent. Call it after each step of
+    an optimiser that isn't torch's (autograd's, PennyLane's).
+
+    With `after=optimizer`, it also projects after every `optimizer.step()` from now on, by a
+    step post-hook (`Optimizer.register_step_post_hook`), and returns the hook's handle:
+    `handle.remove()` stops it.
+
+        optimizer = torch.optim.Adam(program.parameters(), lr=0.05)
+        cq.project_(program, after=optimizer)
+
+    Sigmoid-mode values are left alone: they can't leave their limits."""
+    if not isinstance(module, torch.nn.Module):
+        raise TypeError(f"project_ needs a torch module (a program), not {type(module).__name__}")
+    if after is not None and not isinstance(after, torch.optim.Optimizer):
+        raise TypeError(f"after= is a torch optimiser, not {type(after).__name__}")
+    _project(module)
+    if after is None:
+        return None
+
+    def hook(optimizer: torch.optim.Optimizer, args: Any, kwargs: Any) -> None:
+        _project(module)
+
+    return after.register_step_post_hook(hook)
+
+
+def _project(module: torch.nn.Module) -> None:
+    for child in module.modules():
+        if isinstance(child, Bounded):
+            child.project_()
 
 
 def _skeleton(schedule: Schedule, strict: bool) -> Hashable:

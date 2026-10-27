@@ -125,7 +125,20 @@ jobs:
       - run: ci/setup.sh 3.12 --extra pennylane
       - run: uv run python -m tools.api_snapshot
       - if: github.event_name == 'pull_request'
-        run: uv run python -m tools.check_api_removals origin/${{ github.base_ref }}
+        # The base ref's checker, which snapshots this branch's code with the base's own
+        # snapshot tool and reads only the base's deprecations, so a pull request can't loosen
+        # its own check. One exception: main before Stage 3, whose tools predate format 2.
+        env:
+          BASE: origin/${{ github.base_ref }}
+          BOOTSTRAP: 8fadf005afec8feb410c92ce7a4f7754b7baaea5
+        run: |
+          if [ "$(git rev-parse "$BASE")" = "$BOOTSTRAP" ]; then
+            echo "$BASE is main before Stage 3, whose API tools predate format 2: this branch's run, once"
+            uv run python tools/check_api_removals.py --root . --snapshot-tool tools/api_snapshot.py "$BASE"
+          else
+            git show "$BASE:tools/check_api_removals.py" > "$RUNNER_TEMP/check_api_removals.py"
+            uv run python "$RUNNER_TEMP/check_api_removals.py" --root . "$BASE"
+          fi
 
   release-notes:
     runs-on: ubuntu-latest
