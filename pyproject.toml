@@ -73,10 +73,16 @@ required-environments = [
 [tool.hatch.build.targets.wheel]
 packages = ["src/cosmiq"]
 
+# review/ is the Stages 0-2 audit kit and audits/ its results (review/README.md): internal, not
+# part of the package, and kept as run, so they're out of the sdist and of lint.
+[tool.hatch.build.targets.sdist]
+exclude = ["review", "audits"]
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"
 src = ["src", "tests", "tools"]
+extend-exclude = ["review", "audits"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "PT", "S", "N"]
