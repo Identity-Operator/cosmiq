@@ -73,6 +73,20 @@ calls it once with the bits, a [2^N, N] int64 tensor, so a cost such as
 `lambda bits: bits.sum(1).double()` is one line. `probabilities()` is refused above 2 GiB
 unless you pass `allow_large=True`.
 
+## Starting from another state
+
+`run(..., initial=psi)` starts from `psi` instead of every atom in g: a complex `[2^N]` state
+for every row, or `[B, 2^N]`, in `CONVENTIONS.state_order`, each row of norm 1. Gradients flow
+back to `psi`, so gates and runs chain into one torch graph (the PennyLane plugin does this).
+It's for noiseless runs only, and samples-only mode refuses it, as the hardware always starts
+in g.
+
+```python
+psi = torch.zeros(4, dtype=torch.complex128)
+psi[3] = 1.0  # both atoms in r
+result = cq.Emulator().run(schedule, initial=psi, keep_state=True)
+```
+
 ## Results
 
 `run` returns an `EmulationResult`:

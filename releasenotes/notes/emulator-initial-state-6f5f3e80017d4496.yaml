@@ -1,0 +1,7 @@
+---
+features:
+  - |
+    ``Emulator.run(..., initial=psi)`` starts a run from a given state instead of every atom in
+    g: complex, ``[2^N]`` for every row or ``[B, 2^N]``, in ``CONVENTIONS.state_order``, each row
+    of norm 1. Gradients flow back to ``psi``, so gates and runs chain into one torch graph.
+    Noiseless runs only; samples-only mode refuses it.

@@ -56,6 +56,9 @@ FRONT_END_ARRAYS = 2
 READ_ARRAYS = 3
 """More [D] arrays per trajectory while the read distribution is built (`probabilities()`,
 `projector`, `diagonal`): the last one, the next one and its two halves."""
+NORM_TOLERANCE = 1e-5
+"""How far from 1 a row of `initial=` may be: loose enough for a complex64 state that went
+through a few gates, tight enough to catch one that was never normalised."""
 
 _METHODS = ("auto", "split", "krylov", "dense")
 _BACKENDS = ("auto", "torch-ref", "torch-kron", "triton")
@@ -199,6 +202,7 @@ class Emulator(torch.nn.Module):
         spec: DeviceSpec | None = None,
         dt: float | None = None,
         keep_state: bool = False,
+        initial: torch.Tensor | None = None,
     ) -> EmulationResult:
         """Evolve every batch row of `schedule` and measure it.
 
@@ -217,6 +221,9 @@ class Emulator(torch.nn.Module):
         - `seed`: the root of every draw; None draws one from torch's generator, and the
           report records it.
         - `keep_state`: keep ψ(T) in the result (noiseless runs only).
+        - `initial`: start from this state instead of |g…g⟩ (noiseless runs only): complex,
+          [2^N] for every row or [B, 2^N], in `CONVENTIONS.state_order`, each row of norm 1.
+          Gradients flow back to it, so runs and gates chain into one torch graph.
         """
         start = time.perf_counter()
         observables = _observables(observables)
@@ -239,6 +246,8 @@ class Emulator(torch.nn.Module):
                 "device reads (draws per trajectory, then readout errors and loss); fix: drop "
                 "noise=, or ask for observables (probabilities() includes the noise)"
             )
+        if initial is not None:
+            initial = _initial(initial, schedule, model, self.samples_only)
         detach = self.samples_only or self.options.gradient == "none"
         with torch.no_grad() if detach else contextlib.nullcontext():
             return self._run(
@@ -251,6 +260,7 @@ class Emulator(torch.nn.Module):
                 trajectories,
                 None if seed is None else int(seed),
                 keep_state,
+                initial,
                 start,
             )
 
@@ -345,6 +355,7 @@ class Emulator(torch.nn.Module):
         trajectories: int | None,
         seed: int | None,
         keep_state: bool,
+        initial: torch.Tensor | None,
         start: float,
     ) -> EmulationResult:
         samples = schedule.sample(step)
@@ -370,7 +381,9 @@ class Emulator(torch.nn.Module):
             trajectories=k,
             root=0 if root is None else root,
         )
-        cells = _Cells.build(samples, draws, register.positions, device)
+        cells = _Cells.build(samples, draws, register.positions, device, initial)
+        if initial is not None:
+            notes.append("the run started from the given state (initial=), not |g…g⟩")
         evaluators = [(o.name, o.bind(n_atoms, batch, device)) for o in observables]
         readout = (model.value("spam.false_positive"), model.value("spam.false_negative"))
         grad = torch.is_grad_enabled() and cells.requires_grad(readout)
@@ -383,6 +396,8 @@ class Emulator(torch.nn.Module):
         held, adding = _Sums.footprint(entries, batch, k)
         arrays = FRONT_END_ARRAYS + (READ_ARRAYS if any(o._full for o in observables) else 0)
         extra = (size * 8 * arrays if (evaluators or shots is not None) else 0) + adding
+        if initial is not None:
+            extra += size * initial.element_size()  # each chunk's rows of it
         kept = (batch * size * 16 if keep_state else 0) + held
         n_cells = int(samples.t.shape[0])
         chunk = self._chunk(
@@ -557,10 +572,16 @@ class _Cells:
     felt: torch.Tensor | None  # [R, N]
     positions: torch.Tensor  # [1, N, 2]
     jittered: torch.Tensor | None  # [R, N, 2]
+    initial: torch.Tensor | None  # [B, D]
 
     @classmethod
     def build(
-        cls, samples: Samples, draws: Draws, positions: npt.ArrayLike, device: torch.device
+        cls,
+        samples: Samples,
+        draws: Draws,
+        positions: npt.ArrayLike,
+        device: torch.device,
+        initial: torch.Tensor | None = None,
     ) -> "_Cells":
         def on(t: torch.Tensor | None) -> torch.Tensor | None:
             return None if t is None else t.to(device)
@@ -592,6 +613,7 @@ class _Cells:
             felt=on(draws.weights),
             positions=where[None].to(device),
             jittered=None if draws.positions is None else draws.positions.detach().to(device),
+            initial=on(initial),
         )
 
     def requires_grad(self, readout: tuple[Value, Value]) -> bool:
@@ -603,6 +625,7 @@ class _Cells:
             self.amplitude,
             self.shift,
             self.felt,
+            self.initial,
             *readout,
         ]
         return any(isinstance(t, torch.Tensor) and t.requires_grad for t in tensors)
@@ -629,6 +652,7 @@ class _Cells:
             detuning=detuning.expand(-1, -1, count),
             positions=self.positions if self.jittered is None else self.jittered[r0:r1],
             c6=c6,
+            initial=None if self.initial is None else self.initial.index_select(0, rows),
         )
 
 
@@ -831,6 +855,46 @@ def _samples_only_rules(observables: list[Observable], shots: int | None, keep: 
             "samples-only mode exposes no state or expectation, as on the hardware; fix: drop "
             "observables= and keep_state="
         )
+
+
+def _initial(
+    initial: object, schedule: Schedule, model: NoiseModel, samples_only: bool
+) -> torch.Tensor:
+    """`run(initial=)`, checked (Stage 3 plan, M4): a complex [B, 2^N] tensor of normalised
+    rows; a [2^N] state starts every row. Ideal runs only: the noise model's vacancies and
+    preparation errors are defined on |g…g⟩, and the hardware starts there too."""
+    if samples_only:
+        raise FormatError(
+            "samples-only mode reads like the hardware, which starts every atom in g; fix: "
+            "drop initial="
+        )
+    if not model.is_empty:
+        raise FormatError(
+            "initial= is for noiseless runs: vacancies and preparation errors act on |g…g⟩, "
+            "not on a given state; fix: drop noise="
+        )
+    if not isinstance(initial, torch.Tensor) or not initial.is_complex():
+        kind = initial.dtype if isinstance(initial, torch.Tensor) else type(initial).__name__
+        raise FormatError(f"initial must be a complex torch tensor, not {kind}")
+    batch, size = schedule.batch_size, 1 << len(schedule.register)
+    if initial.dim() == 1 and initial.shape[0] == size:
+        initial = initial.expand(batch, size)
+    if tuple(initial.shape) != (batch, size):
+        raise FormatError(
+            f"initial must be [{size}] or [{batch}, {size}] (2^N amplitudes in "
+            f"CONVENTIONS.state_order, per batch row), got {list(initial.shape)}"
+        )
+    values = initial.detach().to(torch.complex128)
+    if not bool(torch.isfinite(values).all()):
+        raise FormatError("initial must be finite")
+    off = (values.abs().pow(2).sum(1).sqrt() - 1).abs()
+    if float(off.max()) > NORM_TOLERANCE:
+        row = int(off.argmax())
+        raise FormatError(
+            f"every row of initial must have norm 1 (within {NORM_TOLERANCE:g}), but row {row}'s "
+            f"is off by {float(off[row]):.2e}; fix: divide it by its norm"
+        )
+    return initial
 
 
 def _trajectories(

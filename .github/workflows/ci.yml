@@ -1,8 +1,10 @@
-# Every push and pull request: format, lint, types, tests on three Pythons and two OSes with
-# per-file coverage, the public-API snapshot, release notes and the package build; the
-# minimum supported versions; Code Studio's exact pins; and our exports checked by the
-# upstreams' own schemas and simulators. Pull requests also run the DCO sign-off,
-# API-removal and release-note checks (CONTRIBUTING.md).
+# Every push and pull request: format, lint, types, tests on three Pythons (Linux) and macOS
+# with per-file coverage, the public-API snapshot, release notes and the package build; the
+# minimum supported versions; Code Studio's exact pins; our exports checked by the upstreams'
+# own schemas and simulators; PennyLane's device suite; the clean-wheel install. Pull requests
+# also run the DCO sign-off, API-removal and release-note checks (CONTRIBUTING.md).
+# Everything but minimum-versions installs the pennylane extra. macOS runs one Python only:
+# the repo is private, and macOS minutes count 10x.
 name: CI
 
 on:
@@ -26,7 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: ci/setup.sh 3.12
+      - run: ci/setup.sh 3.12 --extra pennylane
       - run: uv run ruff format --check .
       - run: uv run ruff check .
       - run: uv run mypy
@@ -35,13 +37,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
         python: ["3.11", "3.12", "3.13"]
+        include:
+          - os: macos-latest
+            python: "3.12"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: ci/setup.sh ${{ matrix.python }}
+      - run: ci/setup.sh ${{ matrix.python }} --extra pennylane
       - run: uv run pytest --cov --cov-report=term --cov-report=json
       - run: uv run python -m tools.check_coverage coverage.json
 
@@ -76,6 +81,15 @@ jobs:
           torch pydantic pennylane pulser pytest pytest-socket -e .
       - run: .venv-cs/bin/python -m pytest -p no:cacheprovider
 
+  # PennyLane's own device test suite against cosmiq.emulator, analytic and with shots, with
+  # the committed, reasoned --deselect list (ci/pl-device-test-deselect.txt).
+  pennylane:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: ci/setup.sh 3.12 --extra pennylane --group plugin-test
+      - run: bash ci/pl-device-test.sh
   # Our Pulser and Braket exports, checked with those projects' own schemas and simulators.
   upstream:
     runs-on: ubuntu-latest
@@ -108,7 +122,7 @@ jobs:
         with:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@v5
-      - run: ci/setup.sh 3.12
+      - run: ci/setup.sh 3.12 --extra pennylane
       - run: uv run python -m tools.api_snapshot
       - if: github.event_name == 'pull_request'
         run: uv run python -m tools.check_api_removals origin/${{ github.base_ref }}
@@ -146,3 +160,10 @@ jobs:
       - run: ci/setup.sh 3.12
       - run: uv run python -m build --outdir dist
       - run: uv run twine check --strict dist/*
+  # The built wheel in a clean venv, with and without the extra (tools/check_wheel.sh).
+  wheel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: bash tools/check_wheel.sh

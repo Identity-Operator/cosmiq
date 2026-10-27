@@ -4,4 +4,5 @@
 torch==2.8.0
 pydantic==2.11.4
 pennylane==0.45.1
+pennylane-lightning==0.45.0
 pulser==1.9.1

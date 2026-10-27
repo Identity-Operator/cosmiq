@@ -33,6 +33,16 @@ dependencies = [
   "pydantic>=2.8,<3",
 ]
 
+[project.optional-dependencies]
+# The PennyLane plugin (Stage 3, D37): `pip install "cosmiq[pennylane]"`. PennyLane 0.45 needs
+# numpy >= 2, which the Intel Mac's torch 2.2 can't use, so the extra is empty there.
+pennylane = [
+  "pennylane>=0.45,<0.47; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+]
+
+[project.entry-points."pennylane.plugins"]
+"cosmiq.emulator" = "cosmiq.pennylane:EmulatorDevice"
+
 [project.urls]
 Homepage = "https://identityoperator.com"
 
@@ -60,6 +70,9 @@ upstream = [
   # The Braket simulator's numba: 0.62+ needs an llvmlite with no Intel-Mac wheel.
   "numba<0.62; sys_platform == 'darwin' and platform_machine == 'x86_64'",
 ]
+# PennyLane's own device suite (pl-device-test, CI job "pennylane") needs these: MIT and
+# Apache-2.0. With the extra: `uv sync --extra pennylane --group plugin-test`.
+plugin-test = ["pytest-mock>=3.14", "flaky>=3.8"]
 
 [tool.uv]
 # The lock must stay installable on the founders' Intel Mac (Python 3.12 there: torch 2.2
@@ -94,19 +107,35 @@ strict = true
 python_version = "3.11"
 files = ["src", "tests", "tools"]
 
+# PennyLane is optional and only partly typed: its names are Any to us, so the plugin may
+# subclass them (Stage 3 plan, M5).
+[[tool.mypy.overrides]]
+module = ["pennylane", "pennylane.*"]
+ignore_missing_imports = true
+follow_imports = "skip"
+
+[[tool.mypy.overrides]]
+module = ["cosmiq.pennylane", "cosmiq.pennylane.*", "tests.pennylane.*"]
+disallow_subclassing_any = false
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
 # Unit tests never touch the network, and every warning is an error.
 addopts = "--disable-socket --allow-unix-socket -ra"
 filterwarnings = ["error"]
-markers = ["gpu: needs CUDA; skipped without it, run on the GPU box (docs/dev/stage-2.md)"]
+markers = [
+  "gpu: needs CUDA; skipped without it, run on the GPU box (docs/dev/stage-2.md)",
+  "pennylane: needs the pennylane extra; skipped without it (docs/dev/stage-3.md)",
+]
 
 [tool.coverage.run]
 source = ["cosmiq"]
 branch = true
-# Runs only with Triton (Linux): proven by CI's triton-interpret job and the GPU session.
-omit = ["*/cosmiq/emulator/_triton_kernel.py"]
+# _triton_kernel runs only with Triton (Linux): proven by CI's triton-interpret job and the
+# GPU session. COSMIQ_COVERAGE_OMIT adds a pattern: tools/check_all.sh sets it to the plugin
+# where PennyLane can't be installed (the Intel Mac); CI's jobs with the extra cover it.
+omit = ["*/cosmiq/emulator/_triton_kernel.py", "${COSMIQ_COVERAGE_OMIT-}"]
 
 [tool.coverage.report]
 show_missing = true
