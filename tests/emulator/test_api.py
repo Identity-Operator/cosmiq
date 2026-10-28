@@ -24,12 +24,14 @@ from cosmiq.emulator import (
     _memory,
     _noise,
     _observables,
+    _split,
     correlation,
     density,
     diagonal,
     probabilities,
     projector,
 )
+from cosmiq.emulator._contracts import EngineOptions
 from cosmiq.results import RYDBERG
 from reference._expm import evolve as reference_evolve
 from reference._schedules import spec_with
@@ -644,6 +646,52 @@ def test_a_gradient_run_in_chunks_is_checkpointed(monkeypatch: pytest.MonkeyPatc
     assert split.report.certificate is not None
     assert split.report.certificate < 1e-8
     assert split.report.gradient_mode == "adjoint"
+
+
+def test_a_checkpointed_chunk_recomputes_with_its_first_forwards_steps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The backward pass runs each chunk's forward again. Where arithmetic isn't bitwise
+    # reproducible (CUDA), a second error control could settle on another n_sub or order, so
+    # the recompute takes the first forward's, with no error control (`_engine.repeat`).
+    prog = batch_program()
+    big_rows(monkeypatch)
+    calls: list[tuple[tuple[float, ...], EngineOptions, Any]] = []
+    controls: list[int] = []
+    evolve, control = _engine.evolve, _split.control
+
+    def evolve_spy(problem: Any, options: Any = None) -> Any:
+        evolution = evolve(problem, options)
+        chunk = tuple(float(t.detach().sum()) for t in (problem.omega, problem.detuning))
+        calls.append((chunk, options, evolution.info))
+        return evolution
+
+    def control_spy(**kw: Any) -> Any:
+        controls.append(kw["start"])
+        return control(**kw)
+
+    monkeypatch.setattr(_engine, "evolve", evolve_spy)
+    monkeypatch.setattr(_split, "control", control_spy)
+    result = Emulator(max_memory=GIB // 2).run(prog(X), observables=[density()])
+    assert result.report.checkpointed
+    assert result.report.chunks == 2
+    assert [options.n_sub for _, options, _ in calls] == [None, None]
+    firsts = {chunk: info for chunk, _, info in calls}
+    assert len(firsts) == 2  # two chunks, told apart by their drives
+    torch.autograd.grad(result.expectations["density"].sum(), list(prog.parameters()))
+    assert len(calls) == 4
+    assert len(controls) == 2  # the recomputes ran none
+    for chunk, options, _ in calls[2:]:  # each recompute takes its own chunk's steps
+        first = firsts[chunk]
+        assert (options.n_sub, options.order) == (first.n_sub, first.order)
+        assert (options.method, options.precision, options.backend, options.tol) == (
+            "split",
+            "double",
+            first.backend,
+            None,
+        )
+    assert list(result.report.engines) == list(firsts.values())
+    assert all(info.error_estimate is not None for info in result.report.engines)
 
 
 def test_the_sums_footprint() -> None:

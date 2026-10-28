@@ -238,11 +238,6 @@ class _Sweep:
 
     def __init__(self, steps: Steps, pair: torch.Tensor, need_u: bool) -> None:
         self.steps = steps
-        conj = steps.phases.conj()
-        # Undoing a phase P: ψ̄ takes P itself, λ takes conj(P).
-        self.post = [(p, conj[c]) for p, c in zip(steps.post, steps.post_weights, strict=True)]
-        self.end = (steps.end, conj[steps.scheme.phases[-1]])
-        self.start = (steps.start, conj[steps.scheme.phases[0]])
         backend = steps.backend
         self.runner = backend.back_runner(pair)
         weights, batch, atoms = len(steps.u), int(pair.shape[1]), int(steps.u.shape[3])
@@ -257,10 +252,15 @@ class _Sweep:
             None if self.acc is None else backend.weight_acc(self.acc, w) for w in range(weights)
         ]
 
-    def _phase(self, phases: tuple[torch.Tensor, torch.Tensor]) -> None:
+    def _phase(self, phase: torch.Tensor) -> None:
+        """Undo a phase P: ψ̄ takes P itself, λ takes conj(P), as conj(P·conj(λ)) in place, so
+        no conjugate of a phase array is stored (order 4 has five). Bitwise the product with
+        conj(P): IEEE rounding is symmetric under negation."""
         state = self.runner.state
-        state[0].mul_(phases[0])
-        state[1].mul_(phases[1])
+        lam = state[1]
+        lam.conj_physical_()
+        state.mul_(phase)
+        lam.conj_physical_()
 
     def back(self, stop: int, start: int, exact: dict[int, torch.Tensor] | None = None) -> None:
         """Undo steps [start, stop), last first. `exact[j]`, when given, is the state after
@@ -272,7 +272,7 @@ class _Sweep:
                 runner.state[0].copy_(exact.pop(j).conj())
             cell, stage = j // steps.per_cell, j % steps.stages
             weight = steps.weight[stage]
-            self._phase(self.end if j == last else self.post[stage])
+            self._phase(steps.end if j == last else steps.post[stage])
             runner.back(steps.op(cell, weight, inverse=True), self.parts[weight])
             if j % steps.per_cell == 0:
                 if self.grad_u is not None:
@@ -284,5 +284,5 @@ class _Sweep:
                         renormalize(half, norms)
 
     def finish(self) -> tuple[torch.Tensor | None, torch.Tensor]:
-        self._phase(self.start)
+        self._phase(self.steps.start)
         return self.grad_u, self.runner.state

@@ -1,0 +1,38 @@
+---
+features:
+  - |
+    ``split``'s error control runs one probe pair, and the run it keeps is one of that pair.
+    The order (Strang or the fourth-order scheme) is chosen before any probe, by the rotation
+    layers each is guessed to cost, from the drive's bound and the problem (a truncation model
+    fitted on measured errors): its probe pair, and in a gradient run its backward pass, so the
+    two orders are no longer both probed. The pair's fine run is the result, and its error
+    estimate is Richardson's on that pair, ‖ψ_n/2 − ψ_n‖₂/(2^p − 1) for order p, with a margin
+    (1.2 for Strang, 1.25 for the fourth-order scheme), plus the rounding term: an empirically
+    honest leading-term estimate of the state returned, not an extrapolation to another
+    number of substeps. Both runs of the pair keep Ω and Δ within one radian over a substep,
+    and the largest local field within one radian over the scheme's largest stage, and a pair
+    reports its fine run only with the coarse one at 2 substeps or more (a pair at 1 and 2
+    reports its coarse run). A pair that misses ``tol`` predicts the number that meets it;
+    the next pair reuses the fine run as its coarse one when that number is at most twice
+    its own. A gradient run keeps the pair's coarse run when it already meets ``tol``, since
+    its backward pass pays for every step. On the CPU at 25 cells, a 2 x 10 grid at 5 µm in
+    complex64 now probes 18 rotation layers a cell for the 12 it keeps (51 for 10 before),
+    and its forward takes 3.8 s instead of 14.2 s.
+  - |
+    ``EngineInfo.probes`` records every run of the error control (substeps, scheme, backend,
+    dtype, seconds), the kept one included, and the notes list them without their times;
+    ``EngineInfo.order`` is the split order. ``estimate_seconds`` is the error control's
+    time beside the kept run's own, about half a forward pass when the first pair meets
+    ``tol``.
+fixes:
+  - |
+    ``split`` no longer reports an estimate for a number of substeps it didn't measure. A
+    gradient run took the smallest number of substeps predicted from a probe pair, which
+    could be below the pair's own: under strong interactions (3 µm, 40 cells, complex128)
+    the actual error was 1.15x the estimate. The kept run is now one of the measured pair,
+    and both of its runs are within that angle's floor.
+upgrade:
+  - |
+    ``method="auto"`` without gradients now moves to ``krylov`` before the error control would
+    run ``split`` past ``N_SUB_MAX`` rotation layers a cell, from the guess or a probe
+    pair's prediction, instead of after. Triton, when its gate passes, now also runs the probes.

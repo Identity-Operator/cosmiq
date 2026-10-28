@@ -5,7 +5,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 uv run ruff format --check .
-uv run ruff check .
+# No cache: ruff's import sorting reads first-party names from the directory tree, which its
+# cache doesn't track (a renamed tests/ directory once hid an error until a clean checkout).
+uv run ruff check --no-cache .
 uv run mypy
 # PennyLane can't be installed on the Intel Mac (numpy >= 2 against torch 2.2): its plugin's
 # tests skip there, so its files leave coverage too; CI's jobs with the extra cover them.

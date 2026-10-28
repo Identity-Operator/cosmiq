@@ -1,6 +1,8 @@
 """`split`: the merged step sequence, its two torch backends, and the error control."""
 
 import math
+import subprocess
+import sys
 from collections.abc import Callable
 
 import pytest
@@ -9,16 +11,15 @@ import torch
 from cosmiq._errors import FormatError
 from cosmiq.emulator import _precision, _split
 from cosmiq.emulator._contracts import EngineOptions, Problem
-from cosmiq.emulator._dense import evolve_dense, initial_state
+from cosmiq.emulator._dense import evolve_dense, hamiltonians, initial_state
 from cosmiq.emulator._engine import evolve
-from cosmiq.emulator._hamiltonian import interaction_diagonal, single_atom_u
+from cosmiq.emulator._hamiltonian import interaction_diagonal, single_atom_h, single_atom_u
 from cosmiq.emulator._split import (
     Choice,
     KronBackend,
     Phases,
     RefBackend,
     Steps,
-    choose_n_sub,
     drive_bound,
     integrate,
     ref_rotate,
@@ -110,61 +111,208 @@ def test_the_phases_and_the_bound() -> None:
     assert drive_bound(omega, detuning, 40.0) == (3.0, 7.0, 40.0)
 
 
-def synthetic(scale: float, calls: list[int]) -> Callable[[int], torch.Tensor]:
-    """ψ_n = 1 + scale/n², whose estimate (4/3)|ψ_n - ψ_2n| is exactly scale/n²."""
+def synthetic(scale: float, calls: list[int], order: int = 2) -> Callable[[int], torch.Tensor]:
+    """ψ_n = 1 + scale/n^p, whose fine-run estimate on any pair is exactly scale/n^p."""
 
     def run_n(n: int) -> torch.Tensor:
         calls.append(n)
-        return torch.full((2, 1), 1.0 + scale / n**2, dtype=C128)
+        return torch.full((2, 1), 1.0 + scale / n**order, dtype=C128)
 
     return run_n
 
 
-def choose(
+def control(
     scale: float,
     tol: float,
     calls: list[int],
-    bound: tuple[float, float, float] = (1.0, 1.0, 0.0),
+    *,
+    start: int = 2,
     rounding: float = 1e-30,
+    order: int = 2,
+    **kw: object,
 ) -> Choice:
-    return choose_n_sub(
-        bound=bound, dt=0.004, tol=tol, rounding=rounding, run=synthetic(scale, calls)
+    return _split.control(
+        run=synthetic(scale, calls, order),
+        order=order,
+        tol=tol,
+        rounding=rounding,
+        start=start,
+        **kw,  # type: ignore[arg-type]
     )
 
 
-def test_the_probe_sizes_n_sub_to_tol_on_every_call() -> None:
+def test_the_first_pair_keeps_its_fine_run_when_it_meets_tol() -> None:
     calls: list[int] = []
-    first = choose(1e-4, 1e-8, calls)
-    assert calls == [1, 2]
-    assert (first.n_sub, first.probe, first.minimal) == (105, 1, 105)
-    assert first.error == pytest.approx(_split.TRUNCATION_MARGIN * 1e-4 / 105**2)
-    assert first.error <= 1e-8
-    assert first.state is None
+    first = control(1e-6, 1e-6, calls)
+    assert calls == [2, 3]
+    assert (first.n_sub, first.pair, first.meets, first.capped) == (3, (2, 3), True, False)
+    assert first.error == pytest.approx(_split.TRUNCATION_MARGIN[2] * 1e-6 / 9)
+    assert first.state is not None
+    assert float(first.state[0, 0].real) == pytest.approx(1.0 + 1e-6 / 9)
     assert first.seconds >= 0.0
-    again = choose(1e-4, 1e-8, calls)  # nothing is remembered: the same work, the same answer
-    assert calls == [1, 2, 1, 2]
+    again = control(1e-6, 1e-6, calls)  # nothing is remembered: the same work, the same answer
+    assert calls == [2, 3, 2, 3]
     assert (again.n_sub, again.error) == (first.n_sub, first.error)
 
 
-def test_rounding_moves_n_sub_up_to_meet_tol() -> None:
-    # Truncation alone (with its 1.1 margin) needs 11; with 1e-8 of rounding a substep, 11
-    # misses, and 12 is the smallest that meets it.
-    choice = choose(1e-4, 1e-6, [], rounding=1e-8)
+def test_a_pair_that_misses_grows_to_the_predicted_n() -> None:
+    # 1.2e-4/n² meets 1e-8 from n = 110; from the pair at 2 and 3, n grows at most 8x.
+    calls: list[int] = []
+    choice = control(1e-4, 1e-8, calls)
+    assert calls == [2, 3, 12, 24, 55, 110]
+    assert (choice.n_sub, choice.pair) == (110, (55, 110))
+    assert choice.error == pytest.approx(1.2e-4 / 110**2)
+
+
+def test_a_pair_that_just_misses_reuses_its_fine_run() -> None:
+    calls: list[int] = []
+    choice = control(2.9e-5, 1e-6, calls, start=4)  # 3.48e-5/n² meets 1e-6 from n = 6
+    assert calls == [2, 4, 6]
+    assert (choice.n_sub, choice.pair) == (6, (4, 6))
+    assert choice.error == pytest.approx(1.2 * 2.9e-5 / 36)  # Richardson for r = 1.5
+    calls.clear()
+    choice = control(6e-5, 1e-6, calls, start=8)  # 9 would do: at least REUSE times 8
+    assert calls == [4, 8, 10]
+    assert choice.pair == (8, 10)
+
+
+def test_an_untrusted_pair_doubles_n_and_reuses_its_fine_run() -> None:
+    calls: list[int] = []
+    choice = control(1.0, 1.3e-6, calls)  # the coarse run's estimate is 1/4, 1/9, 1/36
+    assert calls == [2, 3, 6, 12, 48, 96, 384, 768, 961]
+    assert (choice.n_sub, choice.pair) == (961, (768, 961))
+
+
+def test_rounding_moves_n_up_to_meet_tol() -> None:
+    # Truncation alone (with its 1.2 margin) needs 11; with 1e-8 of rounding a substep, 11
+    # misses, and 12 is the fewest that meets it.
+    choice = control(1e-4, 1e-6, [], rounding=1e-8)
     assert choice.meets
     assert choice.n_sub == 12
-    assert choice.error == pytest.approx(1.1e-4 / 144 + 12e-8)
+    assert choice.error == pytest.approx(1.2e-4 / 144 + 12e-8)
 
 
-def test_when_rounding_wins_the_smallest_estimate_is_chosen() -> None:
-    # 1.1e-4/n² + 1e-8·n is smallest near (2.2e-4/1e-8)^(1/3) ≈ 28, at 4.2e-7: above tol.
-    choice = choose(1e-4, 1e-7, [], rounding=1e-8)
-    assert not choice.meets
-    assert choice.n_sub == 28
-    assert choice.error == pytest.approx(1.1e-4 / 28**2 + 28e-8)
-    assert choice.error > 1e-7
-    exact = choose(0.0, 1e-7, [], rounding=1e-6)  # nothing to truncate: one substep
+def test_when_rounding_wins_the_smallest_estimate_is_kept() -> None:
+    # 1.2e-4/n² + 1e-8·n is smallest at 29, 4.3e-7: above tol. The growth to it is capped at
+    # 8x (24), and from there 29 is under REUSE times 24: more steps barely help.
+    calls: list[int] = []
+    choice = control(1e-4, 1e-7, calls, rounding=1e-8)
+    assert calls == [2, 3, 12, 24]
+    assert (choice.n_sub, choice.pair, choice.meets) == (24, (12, 24), False)
+    assert choice.error == pytest.approx(1.2e-4 / 24**2 + 24e-8)
+    calls.clear()
+    there = control(1e-4, 1e-7, calls, rounding=1e-8, start=28)
+    assert calls == [14, 28]
+    assert (there.n_sub, there.meets) == (28, False)
+    exact = control(0.0, 1e-7, [], rounding=1e-6, start=1)  # nothing to truncate: one substep
     assert (exact.n_sub, exact.meets) == (1, False)
     assert exact.error == pytest.approx(1e-6)
+
+
+def test_a_settled_control_reports_only_a_trusted_pair() -> None:
+    # Rounding wins at 62 substeps, where the control settles, but the run there is off: the
+    # pairs at 31 and 62, and 62 and 124, aren't trusted, so it doubles on until a pair is.
+    calls: list[int] = []
+
+    def run(m: int) -> torch.Tensor:
+        calls.append(m)
+        return torch.full((2, 1), 1.0 + 1e-4 / m**2 + (0.2 if m == 62 else 0.0), dtype=C128)
+
+    choice = _split.control(run=run, order=2, tol=5e-8, rounding=1e-9, start=2)
+    assert calls == [2, 3, 12, 24, 31, 62, 124, 248]
+    assert (choice.pair, choice.n_sub, choice.meets) == ((124, 248), 124, False)
+    assert choice.error == pytest.approx(1.2e-4 / 124**2 + 124e-9)
+
+
+def test_a_pair_above_the_window_shrinks_once() -> None:
+    # Rounding dominates at 10 and 20; 2 substeps meet tol: one fresh pair there.
+    calls: list[int] = []
+    choice = control(1e-6, 1e-5, calls, rounding=1e-6, start=20)
+    assert calls == [10, 20, 2, 3]
+    assert (choice.n_sub, choice.meets) == (2, True)  # the more accurate of the pair
+
+
+def test_a_gradient_run_keeps_the_fewest_substeps() -> None:
+    assert control(1e-9, 1e-8, [], start=4).n_sub == 4  # the more accurate
+    assert control(1e-9, 1e-8, [], start=4, smallest=True).n_sub == 2  # the cheaper backward
+
+
+def test_both_runs_of_a_pair_have_at_least_least_substeps() -> None:
+    # A coarse run below least_n can sit before Richardson's asymptotic range, where the fine
+    # run's estimate comes out low: the pair moves up, its fine run at least REUSE times it.
+    calls: list[int] = []
+    choice = control(1e-9, 1e-8, calls, start=4, smallest=True, least=3)
+    assert calls == [3, 4]
+    assert (choice.pair, choice.n_sub) == ((3, 4), 3)
+    assert _split.pair_for(4, 3) == (3, 4)
+    assert _split.pair_for(2, 5) == (5, 7)
+    assert _split.pair_for(9, 1) == (5, 9)
+    # The fourth-order scheme's fine run is reported only with its coarse run at 2 substeps or
+    # more (FEWEST): at one it's often short of its asymptotic range. A kept run of 1 substep
+    # is the coarse run of (1, 2), whose own estimate holds.
+    assert _split.pair_for(2, 1) == (2, 3)
+    assert _split.pair_for(1, 1) == (1, 2)
+    assert _split.pair_for(1, 2) == (2, 3)
+    calls.clear()
+    strang = control(1e-9, 1e-6, calls, start=1)  # Strang's too (an audit's sweep, 37/118)
+    assert (calls, strang.pair, strang.n_sub) == ([1, 2], (1, 2), 1)
+    calls.clear()
+    both = control(1e-9, 1e-6, calls, start=1, order=4)  # both runs meet tol
+    assert (calls, both.pair, both.n_sub) == ([1, 2], (1, 2), 1)  # the coarse run's estimate
+    assert both.error == pytest.approx(1.25 * 16 * 1e-9 * (1 - 1 / 16) / 15)
+
+
+def test_a_capped_control_stops_before_the_run_past_the_cap() -> None:
+    calls: list[int] = []
+    first = control(1e-4, 1e-8, calls, start=10, cap=8)
+    assert calls == []
+    assert (first.n_sub, first.state, first.capped, first.meets) == (10, None, True, False)
+    assert first.pair == (5, 10)
+    grown = control(1e-4, 1e-8, calls, cap=10)
+    assert calls == [2, 3]
+    assert (grown.n_sub, grown.pair, grown.capped) == (24, (12, 24), True)
+    assert grown.error == pytest.approx(1.2e-4 / 9)
+
+
+def test_without_rounding_the_next_n_is_the_truncations() -> None:
+    assert _split._next(1.0, 1, 2, 0.0, 1e-4, 2) == (100, False)  # 1/n² ≤ 1e-4 from n = 100
+    assert _split._next(1.0, 1, 2, 0.0, 1e-4, 200) == (200, False)  # at least `least`
+
+
+def test_a_pair_one_ulp_above_tol_does_not_predict_itself() -> None:
+    # The pair at 52 and 103 estimates 2.262230276604002e-11; (trunc·n²)/n², as `_next` once
+    # recomputed it, is 2.2622302766040016e-11. With tol between the two, the pair missed tol,
+    # predicted its own n, and ran again for ever (the audit's case, in numbers of our own).
+    calls: list[int] = []
+
+    def run(m: int) -> torch.Tensor:
+        calls.append(m)
+        assert len(calls) < 40, "the control loops"
+        return torch.full((1, 1), 1.0 + 2e-7 / m**2, dtype=C128)
+
+    choice = _split.control(run=run, order=2, tol=2.2622302766040016e-11, rounding=0.0, start=103)
+    assert calls[:2] == [52, 103]
+    assert (choice.n_sub > 103, choice.meets) == (True, True)
+
+
+def test_order_four_richardson() -> None:
+    calls: list[int] = []
+    choice = control(3e-6, 1e-9, calls, order=4)  # 3.75e-6/n⁴ meets 1e-9 from n = 8
+    assert calls == [2, 3, 4, 8]  # its coarse run at 2 substeps or more (FEWEST)
+    assert choice.n_sub == 8
+    assert choice.error == pytest.approx(1.25 * 3e-6 / 8**4)
+
+
+def test_an_unreachable_tol_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(FormatError, match="substeps per cell"):
+        control(1.0, 1e-15, [])
+    monkeypatch.setattr(_split, "N_SUB_LIMIT", 64)
+
+    def stuck(n: int) -> torch.Tensor:  # an estimate that never falls
+        return torch.full((1, 1), float(n), dtype=C128)
+
+    with pytest.raises(FormatError, match="loosen tol"):
+        _split.control(run=stuck, order=2, tol=1e-6, rounding=1e-30, start=2)
 
 
 def test_the_rounding_rate_is_the_precision_model() -> None:
@@ -176,38 +324,27 @@ def test_the_rounding_rate_is_the_precision_model() -> None:
     assert _split.rounding_rate(4, 3000, C128) < 1e-11
 
 
-def test_the_probe_pair_is_reused_when_it_is_the_answer() -> None:
-    calls: list[int] = []
-    assert choose(1e-9, 1e-8, calls).state is not None  # n_sub 1: the coarse run
-    fine = choose(3e-8, 1e-8, calls)  # n_sub = 2: the fine run
-    assert fine.n_sub == 2
-    assert fine.state is not None
-    assert float(fine.state[0, 0].real) == pytest.approx(1.0 + 3e-8 / 4)
+def test_a_pair_keeps_its_substeps_within_one_radian() -> None:
+    # Ω and Δ over the whole substep, the local field over the scheme's largest stage.
+    bound = (10.0, 600.0, 900.0)
+    assert _split.least_n(_split.STRANG, 0.004, bound) == 4  # 900 rad/µs · 4 ns = 3.6 rad
+    assert _split.least_n(_split.FOURTH, 0.004, bound) == 3  # Δ: 2.4 rad (0.43·L: 1.6)
+    assert _split.least_n(_split.FOURTH, 0.004, (10.0, 100.0, 900.0)) == 2  # 0.43·L: 1.6 rad
+    assert _split.least_n(_split.STRANG, 0.004, (0.0, 0.0, 0.0)) == 1
 
 
-def test_a_probe_far_from_the_asymptotic_range_grows_by_four() -> None:
-    calls: list[int] = []
-    choice = choose(1.0, 1.2e-6, calls)
-    assert calls == [1, 2, 4, 8, 16, 32]
-    assert (choice.n_sub, choice.probe) == (958, 16)
-
-
-def test_the_probe_starts_from_the_largest_frequency() -> None:
-    calls: list[int] = []
-    choose(1e-9, 1.0, calls, bound=(10.0, 600.0, 900.0))
-    assert calls[0] == 4  # 900 rad/µs · 4 ns = 3.6 rad, at most 1 rad a substep
-
-
-def test_an_unreachable_tol_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    with pytest.raises(FormatError, match="substeps per cell"):
-        choose(1.0, 1e-15, [])
-    monkeypatch.setattr(_split, "N_SUB_LIMIT", 64)
-
-    def stuck(n: int) -> torch.Tensor:  # an estimate that never falls
-        return torch.full((1, 1), float(n), dtype=C128)
-
-    with pytest.raises(FormatError, match="loosen tol"):
-        choose_n_sub(bound=(1.0, 1.0, 0.0), dt=0.004, tol=1e-6, rounding=1e-30, run=stuck)
+def test_the_guess_is_the_truncation_model() -> None:
+    bound = (12.0, 10.0, 236.4)  # a 6 µm chain under the profile's drive
+    for scheme in (_split.STRANG, _split.FOURTH):
+        p = scheme.order
+        a = _split.CONSTANTS[p] * 25 * 20 * 0.004 ** (p + 1) * 12.0**2 * 236.4 ** (p - 1)
+        expected = math.ceil((1.1 * a / 1e-4) ** (1 / p))
+        got = _split.guess(scheme, dt=0.004, cells=25, atoms=20, bound=bound, tol=1e-4)
+        assert got == expected
+    lone = _split.guess(
+        _split.STRANG, dt=0.004, cells=25, atoms=1, bound=(12.0, 10.0, 0.0), tol=1e-4
+    )
+    assert lone == 1  # no interaction: nothing to split
 
 
 def drive(seed: int, *, cells: int, scale: float, spacing: float, jitter: float) -> Problem:
@@ -328,60 +465,6 @@ def test_a_fourth_order_run_resumes_anywhere(monkeypatch: pytest.MonkeyPatch) ->
     assert torch.allclose(steps.forward(x.clone(), 17, steps.count), whole, atol=1e-13)
 
 
-def test_order_four_richardson() -> None:
-    calls: list[int] = []
-
-    def run_n(n: int) -> torch.Tensor:  # ψ_n = 1 + scale/n⁴: the estimate is exactly scale/n⁴
-        calls.append(n)
-        return torch.full((1, 1), 1.0 + 3e-6 / n**4, dtype=C128)
-
-    choice = choose_n_sub(
-        bound=(1.0, 1.0, 0.0), dt=0.004, tol=1e-9, rounding=1e-30, run=run_n, order=4
-    )
-    assert calls == [1, 2]
-    assert choice.n_sub == math.ceil((1.1 * 3e-6 / 1e-9) ** 0.25)  # 8
-    assert choice.error == pytest.approx(1.1 * 3e-6 / 8**4)
-
-
-def test_a_probe_run_that_already_meets_tol_is_used() -> None:
-    # n_sub 3 is enough; the probe's fine run (4) is there and meets tol too.
-    up = choose(5e-6, 1e-6, [], bound=(500.0, 0.0, 0.0))  # probe at 2 and 4
-    assert (up.probe, up.minimal, up.n_sub) == (2, 3, 4)
-    assert up.state is not None
-    assert up.error == pytest.approx(1.1 * 5e-6 / 16)
-    # n_sub 1 is enough; the probe's coarse run (2) is the cheapest one there.
-    down = choose(1e-7, 1e-6, [], bound=(500.0, 0.0, 0.0))
-    assert (down.n_sub, down.state is not None) == (2, True)
-    # With heavy rounding the fine run would miss tol at 4: n_sub 3, run afresh.
-    fresh = choose(2e-6, 1e-6, [], bound=(500.0, 0.0, 0.0), rounding=2.3e-7)
-    assert (fresh.n_sub, fresh.state) == (3, None)
-    # A gradient run doesn't take the larger probe run either: its backward would pay for it.
-    exact = choose_n_sub(
-        bound=(500.0, 0.0, 0.0),
-        dt=0.004,
-        tol=1e-6,
-        rounding=1e-30,
-        run=synthetic(5e-6, []),
-        inflate=False,
-    )
-    assert (exact.minimal, exact.n_sub, exact.state) == (3, 3, None)
-
-
-def test_a_quick_look_does_not_grow() -> None:
-    calls: list[int] = []
-    quick = choose_n_sub(
-        bound=(1.0, 1.0, 0.0),
-        dt=0.004,
-        tol=1e-6,
-        rounding=1e-30,
-        run=synthetic(1.0, calls),
-        grow=False,
-    )
-    assert calls == [1, 2]
-    assert not quick.settled
-    assert choose(1e-4, 1e-6, []).settled
-
-
 def test_u_is_built_in_pieces_and_its_tracked_version_matches_bitwise(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -472,3 +555,118 @@ def test_torch_ref_reduces_a_piece_at_a_time(monkeypatch: pytest.MonkeyPatch) ->
         else:
             _split._ref_reduce(acc, lam, psi_bar)
             assert torch.allclose(acc, expected, rtol=0, atol=1e-12)
+
+
+# --- hard problems (the bench's adversarial set, bench/stage2-cpu/adversarial_honesty.py) ------
+
+
+OMEGA_MAX, DELTA_MAX = 2 * math.pi * 2.5, 2 * math.pi * 20.0  # the reference device's limits
+
+
+def exact(p: Problem) -> torch.Tensor:
+    """ψ(T) from each cell's exp(-i·dt·H) by H's eigendecomposition: accurate to rounding,
+    where dense's matrix_exp is about 4e-13 off a cell at the device's limits."""
+    v = interaction_diagonal(p.positions, p.c6)
+    h = single_atom_h(p.omega.detach(), p.phase.detach(), p.detuning.detach())
+    psi = initial_state(p, C128)
+    for k in range(p.n_cells):
+        values, vectors = torch.linalg.eigh(hamiltonians(h[:, k], v))
+        phases = torch.polar(torch.ones_like(values), -p.dt * values)
+        psi = (vectors @ (phases * (vectors.mH @ psi[..., None])[..., 0])[..., None])[..., 0]
+    return psi
+
+
+def hard(name: str, grad: bool = False) -> Problem:
+    g = torch.Generator().manual_seed(len(name))
+    atoms, cells, batch = {"strong": (4, 40, 1), "lone": (1, 100, 1), "jumps": (3, 40, 1)}.get(
+        name, (3, 20, 2)
+    )
+    omega = OMEGA_MAX * (0.3 + 0.7 * torch.rand(batch, cells, atoms, generator=g, dtype=F64))
+    phase = 2 * torch.rand(batch, cells, generator=g, dtype=F64) - 1
+    detuning = 20 * (2 * torch.rand(batch, cells, atoms, generator=g, dtype=F64) - 1)
+    spacing = torch.tensor([3.0 if name == "strong" else 5.5] * batch, dtype=F64)
+    if name == "lone":
+        detuning = detuning * DELTA_MAX / 20
+    if name == "jumps":
+        phase = math.pi * (torch.arange(cells, dtype=F64) % 2)[None]
+    if name == "rows":  # an easy row at 9 µm, a hard one at 3.5 µm
+        omega[0] *= 0.05
+        spacing = torch.tensor([9.0, 3.5], dtype=F64)
+    xs = spacing[:, None] * torch.arange(atoms, dtype=F64)
+    positions = torch.stack([xs, torch.zeros_like(xs)], -1)
+    return Problem(0.004, omega.requires_grad_(grad), phase, detuning, positions, C6)
+
+
+@pytest.mark.parametrize("precision", ["double", "single"])
+@pytest.mark.parametrize("name", ["strong", "lone", "jumps", "rows"])
+def test_hard_problems_keep_their_estimates_honest(name: str, precision: str) -> None:
+    p = hard(name)
+    evolution = evolve(p, EngineOptions(method="split", precision=precision))  # type: ignore[arg-type]
+    assert evolution.info.error_estimate is not None
+    actual = float((evolution.state.to(C128) - exact(p)).norm(dim=-1).max())
+    assert actual <= evolution.info.error_estimate
+
+
+@pytest.mark.parametrize("name", ["strong", "rows"])
+def test_a_gradient_run_on_hard_problems_keeps_an_honest_estimate(name: str) -> None:
+    # The baseline extrapolated these below their probe pair (strong: n_sub 17 from a pair at
+    # 27 and 54) and was under the actual error, by 15% and 2.8%: the kept run is now one of
+    # the pair, at no fewer substeps than the angle's floor allows.
+    p = hard(name, grad=True)
+    evolution = evolve(p, EngineOptions(method="split", precision="double"))
+    info = evolution.info
+    assert info.error_estimate is not None
+    actual = float((evolution.state.detach() - exact(p)).norm(dim=-1).max())
+    assert actual <= info.error_estimate
+
+
+def test_a_gradient_run_imports_neither_dynamo_nor_sympy() -> None:
+    # torch.utils.checkpoint imports torch._dynamo on its first call (about 1 s with torch 2.2
+    # here), and autograd.grad's grad_outputs torch.fx's symbolic shapes with sympy (0.6 s):
+    # uᵢ's pieces rebuild their graphs without either.
+    code = (
+        "import sys, torch\n"
+        "from cosmiq.emulator._contracts import EngineOptions, Problem\n"
+        "from cosmiq.emulator._engine import evolve\n"
+        "omega = torch.full((1, 3, 2), 5.0, dtype=torch.float64, requires_grad=True)\n"
+        "zero = torch.zeros(1, 3, 2, dtype=torch.float64)\n"
+        "p = Problem(0.004, omega, torch.zeros(1, 3, dtype=torch.float64), zero,"
+        " torch.tensor([[[0.0, 0.0], [6.0, 0.0]]], dtype=torch.float64), 5420158.53)\n"
+        "torch.autograd.grad(evolve(p, EngineOptions()).state.abs().sum(), [omega])\n"
+        "print('torch._dynamo' in sys.modules, 'sympy' in sys.modules)\n"
+    )
+    out = subprocess.run(  # noqa: S603 (our own interpreter and code)
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True, timeout=120
+    )
+    assert out.stdout.strip() == "False False"
+
+
+def sweep_problem(seed: int, k: int) -> Problem:
+    """The k-th problem of an engine audit's sweep with `seed` (N = 2-4, 3-32 cells of 5-50
+    ns, a = 3-9 µm, Ω up to 2π·2.5 MHz and Δ up to ±2π·20 MHz per cell and atom)."""
+    g = torch.Generator().manual_seed(seed)
+    for _ in range(k + 1):
+        r = torch.rand(6, generator=g, dtype=F64).tolist()
+        atoms, cells = 2 + int(r[0] * 3), 3 + int(r[1] * 30)
+        dt, a = [0.005, 0.01, 0.02, 0.05][int(r[2] * 4)], 3.0 + 6 * r[3]
+        omega = OMEGA_MAX * torch.rand(1, cells, atoms, generator=g, dtype=F64)
+        detuning = DELTA_MAX * (2 * torch.rand(1, cells, atoms, generator=g, dtype=F64) - 1)
+        phase = (2 * math.pi * torch.rand(1, cells, generator=g, dtype=F64)) * (r[4] > 0.5)
+    positions = torch.tensor([[(a * i, 0.5 * a * (i % 2)) for i in range(atoms)]], dtype=F64)
+    return Problem(dt, omega, phase, detuning, positions, C6)
+
+
+@pytest.mark.parametrize(
+    ("seed", "k", "tol"),
+    [(5, 47, 1e-4), (7, 71, 1e-4), (8, 49, 1e-5), (37, 118, 1e-3), (111, 114, 1e-6)],
+)
+def test_the_audits_worst_problems_keep_their_estimates_honest(
+    seed: int, k: int, tol: float
+) -> None:
+    # Each was under its estimate (1.02-1.16x): a pair's coarse run below the angle's floor, at
+    # one substep, or (111/114) with only the fourth-order scheme's largest stage held to it.
+    p = sweep_problem(seed, k)
+    evolution = evolve(p, EngineOptions(method="split", precision="double", tol=tol))
+    assert evolution.info.error_estimate is not None
+    actual = float((evolution.state - exact(p)).norm(dim=-1).max())
+    assert actual <= evolution.info.error_estimate

@@ -101,8 +101,8 @@ result = cq.Emulator().run(schedule, initial=psi, keep_state=True)
 **The report** says what the result rests on:
 
 - the method, backend, dtype, cells (`n_cells`, `dt`) and substeps (`n_sub`);
-- the engine's error estimate, and the time the error control took (`estimate_seconds`: step
-  doubling costs about three forward passes, once per new kind of schedule);
+- the engine's error estimate, and the time the error control took (`estimate_seconds`: the
+  probe runs other than the one kept, about half a forward pass);
 - after `backward()`, the adjoint's `certificate` (‖ψ₀^rebuilt − ψ₀‖₂) and the `gradient_mode`;
 - the noise used and the noise left out (with why), and the standard error over the
   trajectories;

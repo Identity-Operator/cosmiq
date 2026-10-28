@@ -79,7 +79,7 @@ def estimate(
       state kept while the next pair runs (two buffers each), their difference, and one
       scheme's phases;
     - the adjoint backward: ψ(T) saved, its cotangent λ, the pair (ψ̄, λ) and its spare
-      buffer, the phases and their conjugates;
+      buffer, and the phases (the sweep applies their conjugates in place);
     - checkpointing adds its two recompute buffers and its marks (`checkpoint_plan`);
     - `READOUT` states for the caller's observables of ψ(T), and their gradient;
     - the per-cell arrays, for `n_cells` cells (none counted without it);
@@ -126,7 +126,7 @@ def estimate(
     forward += READOUT * state
     if not requires_grad:
         return OVERHEAD + forward + per_cell
-    backward = 6 * state + 2 * phases + wide + buffers(True) + piece + READOUT * state
+    backward = 6 * state + phases + wide + buffers(True) + piece + READOUT * state
     if checkpoint:
         backward += (2 + checkpoint_states(n_steps, slots)) * state + buffers(False)
     return OVERHEAD + max(forward, backward) + per_cell

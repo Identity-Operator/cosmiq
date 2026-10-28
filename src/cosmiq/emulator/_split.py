@@ -11,12 +11,15 @@ c = (1/2, 1/2); `FOURTH` is order 4. Neighbouring end phases merge, between subs
 between cells (V is the same in every cell), so a run is one flat sequence of
 n_t·n_sub·S steps, each a rotation layer followed by a phase.
 
-Error control (plan §3, audit M2): for order p the estimate is 2^p/(2^p-1)·max_b ‖ψ_n - ψ_2n‖₂
-at the end of the run (4/3 for Strang, 16/15 for order 4), plus the rounding over every
-rotation layer. One pair at a probe n, in the asymptotic range, gives the smallest n_sub that
-meets `tol` (the truncation falls as 1/n^p). The probe runs on every call and nothing is
-cached, so a result is a function of the problem and the options alone, whatever ran
-before.
+Error control (plan §3, audit M2; follow-ups W2): the kept run is one of a probe pair (n/2, n),
+the fine one unless a gradient run's coarse one already meets `tol`, and its estimate is
+Richardson's on that pair, max_b ‖ψ_n/2 - ψ_n‖₂/(2^p - 1) for the fine run of order p (1/3 for
+Strang, 1/15 for order 4) with a margin, plus the rounding over every rotation layer (`control`).
+Both runs of the pair keep a substep's angle where that estimate measured honest. It's an
+empirically honest leading-term estimate, not a bound. A pair that misses `tol` predicts the n
+that meets it (the truncation falls as 1/n^p), and the next pair reuses the fine run. The probes
+run on every call and nothing is cached, so a result is a function of the problem and the
+options alone, whatever ran before.
 """
 
 import itertools
@@ -25,10 +28,10 @@ import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import cast
+from typing import Any, cast
 
 import torch
-import torch.utils.checkpoint
+from torch.autograd.function import once_differentiable
 
 from cosmiq._errors import FormatError
 from cosmiq.emulator import _kron
@@ -53,13 +56,43 @@ U_PIECE = 1 << 13
 """(weight, row, cell, atom) entries of uᵢ built at once: the closed form's temporaries (and,
 with a gradient, its recomputed graph) stay a few MiB whatever n_t is (`scheme_u`)."""
 PROBE_ANGLE = 1.0
-"""The probe's n keeps max(|Ω|, |Δᵢ|, the largest local field)·τ at or below this."""
+"""Both runs of a reported probe pair keep max(|Ω|, |Δᵢ|, reach·L)·τ at or below this
+(`least_n`), L the largest local field and reach the scheme's largest stage (1 for Strang, 0.43
+for the fourth-order scheme): the single-atom terms over the whole substep, the interaction
+over a stage. With only the fine run held to it, the coarse one could sit before Richardson's
+asymptotic range, and the fine run's estimate came out low (up to 1.16x under on an audit's
+sweep, at Δ near 2π·20 MHz and 20-50 ns cells). With Ω and Δ also over a stage only, it was up
+to 1.46x under (a Δ-dominated problem), and the fourth-order scheme's margins needed, 1.11 at
+3-4 substeps, fell to 1.04 with them over the substep. The interaction over the whole substep
+too gained nothing measurable (1.04 and 1.02), and cost 2.4x on 2-row grids at 5 µm."""
 ASYMPTOTIC = 0.05
-"""A probe pair whose estimate is above this isn't trusted to extrapolate; n grows 4x."""
+"""A probe pair whose coarse run's estimate is above this isn't trusted to predict n; the next
+pair doubles it."""
+REUSE = 1.25
+"""A pair's fine run has at least this many times its coarse run's substeps: a smaller ratio r
+amplifies the noise in ψ_c - ψ_n by 1/(r^p - 1)."""
+GROWTH = 8
+"""The most a pair grows n beyond twice the last fine run's, from a predicted value."""
 N_SUB_LIMIT = 1 << 20
-TRUNCATION_MARGIN = 1.1
-"""The truncation term's safety factor: Richardson's estimate is the leading term only, and
-uniform antiblockade or fast-Δ drives showed the actual error up to 1.01x it."""
+TRUNCATION_MARGIN = {2: 1.2, 4: 1.25}
+"""The truncation term's safety factor, per order: Richardson's estimate of a pair's fine run is
+the leading term only, and the next one (1/n² smaller, for these symmetric schemes) can work
+against it. Measured on every pair the control can report (1,998 problems: N = 2-8, 3-300
+cells, 1-50 ns, Δ up to 2π·20 MHz, against exact states), the margin needed was, with the
+coarse run at 2, 3, 4 and more substeps: 1.07, 1.03, 1.02 and 1.03 for Strang; 1.09, 1.04,
+1.02 and 1.03 for the fourth-order scheme. These leave at least 12% over the worst."""
+FEWEST = 2
+"""The fewest substeps a pair's coarse run has for its fine run's estimate to be reported: at
+one substep either scheme can be short of its asymptotic range (error ratios to two substeps of
+10.7 for the fourth-order scheme, not 16, and 3.5 for Strang, not 4, where the fine run's
+estimate needed margins of 1.52 and 1.20). The coarse run's own estimate measured honest there
+(worst 0.93 at the margin 1.1), so a pair (1, 2) still reports its coarse run."""
+CONSTANTS = {2: 0.0022, 4: 3.5e-7}
+"""K in `guess`'s truncation model, per order: medians of the measured errors (Strang and
+Blanes-Moan against dense) on 160 random problems (N = 2-8, 5-300 cells, 1-10 ns, 4-9 µm,
+smooth and random drives), and of their Richardson constants at N = 10-20 (25 cells, chains
+at 6 µm, 2-row grids at 5 µm). 90% of the n it predicts were within 0.57-1.55x of the measured
+(order 4: 0.5-1.5x)."""
 REF_CHUNK = 1 << 14
 """Amplitudes per piece of `torch-ref`'s backward reductions."""
 
@@ -181,23 +214,52 @@ def scheme_u(
 def tracked_scheme_u(
     omega: torch.Tensor, phase: torch.Tensor, detuning: torch.Tensor, tau: float, scheme: Scheme
 ) -> torch.Tensor:
-    """`scheme_u` with autograd, for a gradient run: the same pieces, each checkpointed, so the
-    closed form's graph isn't kept but recomputed in backward, a piece at a time (about 40
-    [W, B, cells, N] intermediates each). The values are bitwise `scheme_u`'s."""
+    """`scheme_u` with autograd, for a gradient run: the same pieces, each one's graph not kept
+    but rebuilt in backward, a piece at a time (about 40 [W, B, cells, N] intermediates each;
+    `_Rebuilt`). The values are bitwise `scheme_u`'s."""
     pieces = [
-        torch.utils.checkpoint.checkpoint(
-            _u_piece,
-            omega[:, piece],
-            phase[:, piece],
-            detuning[:, piece],
-            tau,
-            scheme,
-            use_reentrant=False,
-            preserve_rng_state=False,
-        )
+        _Rebuilt.apply(omega[:, piece], phase[:, piece], detuning[:, piece], tau, scheme)  # type: ignore[no-untyped-call,unused-ignore]  # typed in torch >= 2.5 stubs
         for piece in u_pieces(omega, scheme)
     ]
     return pieces[0] if len(pieces) == 1 else torch.cat(pieces, 2)
+
+
+class _Rebuilt(torch.autograd.Function):
+    """One piece of uᵢ's closed form, its graph rebuilt in backward: what
+    torch.utils.checkpoint does, without the import of torch._dynamo its first call makes
+    (it's wrapped in `torch._disable_dynamo`: about 1 s with torch 2.2 on the CPU)."""
+
+    @staticmethod
+    def forward(  # type: ignore[override,unused-ignore]
+        ctx: Any,
+        omega: torch.Tensor,
+        phase: torch.Tensor,
+        detuning: torch.Tensor,
+        tau: float,
+        scheme: Scheme,
+    ) -> torch.Tensor:
+        ctx.save_for_backward(omega, phase, detuning)
+        ctx.tau, ctx.scheme = tau, scheme
+        return _u_piece(omega, phase, detuning, tau, scheme)
+
+    @staticmethod
+    @once_differentiable  # type: ignore[untyped-decorator,unused-ignore]
+    def backward(  # type: ignore[override,unused-ignore]
+        ctx: Any, grad: torch.Tensor
+    ) -> tuple[torch.Tensor | None, ...]:
+        inputs = [
+            t.detach().requires_grad_(need)
+            for t, need in zip(ctx.saved_tensors, ctx.needs_input_grad[:3], strict=True)
+        ]
+        with torch.enable_grad():  # type: ignore[no-untyped-call,unused-ignore]
+            out = _u_piece(inputs[0], inputs[1], inputs[2], ctx.tau, ctx.scheme)
+            # Re Σ conj(grad)·u has `grad` for u's cotangent: bitwise the same products as
+            # autograd.grad(out, ..., grad), whose grad_outputs import torch.fx's symbolic
+            # shapes (and sympy) on a first call, about 0.6 s.
+            loss = (out * grad.conj()).real.sum()
+        wanted = [t for t in inputs if t.requires_grad]
+        grads = iter(torch.autograd.grad(loss, wanted))
+        return (*(next(grads) if t.requires_grad else None for t in inputs), None, None)
 
 
 def u_pieces(omega: torch.Tensor, scheme: Scheme) -> list[slice]:
@@ -673,22 +735,22 @@ def finish(state: torch.Tensor, norms: torch.Tensor) -> torch.Tensor:
 
 @dataclass(frozen=True)
 class Choice:
+    """What the error control settled on: the run it keeps, and the pair its estimate is
+    measured on."""
+
     n_sub: int
     error: float
-    """This run's estimate at n_sub: truncation plus rounding."""
+    """The kept run's estimate: truncation (Richardson on its pair) plus rounding."""
     seconds: float
     state: torch.Tensor | None
-    """ψ(T) at n_sub when the probe already computed it."""
-    probe: int
-    """The n of the probe pair the estimate came from."""
+    """ψ(T) at n_sub: the kept run, one of its pair. None when `capped`."""
+    pair: tuple[int, int]
+    """The (coarse, fine) n of the pair the estimate comes from."""
     meets: bool
     """False when no n_sub brings the estimate within tol (rounding grows with the steps)."""
-    minimal: int
-    """The smallest n_sub that meets tol (or the best one): n_sub is larger only when a probe
-    run with more substeps was used for free."""
-    settled: bool = True
-    """False when the probe pair wasn't in the asymptotic range and wasn't allowed to grow:
-    then n_sub is only a guess."""
+    capped: bool = False
+    """True when meeting tol needs more than the cap's substeps: n_sub is then the next run's
+    n, which didn't run, and nothing is kept."""
 
 
 def rounding_rate(atoms: int, n_cells: int, dtype: torch.dtype, scheme: Scheme = STRANG) -> float:
@@ -699,71 +761,166 @@ def rounding_rate(atoms: int, n_cells: int, dtype: torch.dtype, scheme: Scheme =
     return rounding_error(atoms, n_cells * scheme.stages, dtype, kappa)
 
 
-def choose_n_sub(
+def least_n(scheme: Scheme, dt: float, bound: tuple[float, float, float]) -> int:
+    """The fewest substeps a pair's runs may have: τ·max(|Ω|, |Δᵢ|, reach·L) ≤ PROBE_ANGLE."""
+    omega, delta, local = bound
+    return max(1, math.ceil(dt * max(omega, delta, scheme.reach * local) / PROBE_ANGLE))
+
+
+def guess(
+    scheme: Scheme,
     *,
-    bound: tuple[float, float, float],
     dt: float,
+    cells: int,
+    atoms: int,
+    bound: tuple[float, float, float],
+    tol: float,
+) -> int:
+    """The a-priori guess at the fewest substeps that meet `tol`, from the truncation model
+    CONSTANTS[p]·n_t·N·dt^(p+1)·max|Ω|²·L^(p-1)/n^p (L the largest local field), with the
+    TRUNCATION_MARGIN. It chooses the order and where the probes start, nothing else."""
+    p, (omega, _, local) = scheme.order, bound
+    a = CONSTANTS[p] * cells * atoms * dt ** (p + 1) * omega**2 * local ** (p - 1)
+    return max(1, math.ceil(math.pow(TRUNCATION_MARGIN[p] * a / tol, 1 / p)))
+
+
+def pair_for(n: int, least: int) -> tuple[int, int]:
+    """A fresh probe pair for a kept run of about n substeps: the coarse run at half of it,
+    rounded up, but at least `least` and FEWEST, and the fine run at least n and REUSE times
+    the coarse one. A kept run of 1 substep (when `least` allows it) is the coarse run of the
+    pair (1, 2), for either order."""
+    if n <= 1 and least <= 1:
+        return 1, 2
+    coarse = max((n + 1) // 2, least, FEWEST)
+    return coarse, max(n, math.ceil(REUSE * coarse))
+
+
+def control(
+    *,
+    run: Callable[[int], torch.Tensor],
+    order: int,
     tol: float,
     rounding: float,
-    run: Callable[[int], torch.Tensor],
-    order: int = 2,
-    reach: float = 1.0,
-    grow: bool = True,
-    inflate: bool = True,
+    start: int,
+    least: int = 1,
+    smallest: bool = False,
+    cap: int | None = None,
 ) -> Choice:
-    """The smallest n_sub whose estimate, truncation a/n^p plus rounding·n, meets `tol`, from
-    a probe pair run on this very problem (or the probe's own n or 2n when that's no smaller
-    and still meets it, since its state is already there); or, when none does, the n_sub
-    with the smallest estimate. `run(n)` gives ψ(T) at n substeps of a method of order
-    p = `order`; `bound` is max|Ω|, max|Δᵢ| and the largest local field (rad/µs), and `reach`
-    the largest rotation
-    weight of a substep (the probe keeps reach·τ·max(bound) ≤ PROBE_ANGLE). A pair outside
-    the asymptotic range grows n 4x, unless `grow` is False (a quick look). With `inflate`
-    False (a gradient run, whose backward pays for every step), a probe run is used only
-    when its n is the smallest. The truncation carries a TRUNCATION_MARGIN. Nothing is
-    remembered between calls, so the answer depends only on the problem, `tol`, the method
-    and the dtype."""
-    start = time.perf_counter()
-    p, n = order, max(1, math.ceil(dt * max(bound) * reach / PROBE_ANGLE))
+    """The run to keep and its estimate, from probe pairs (c, n) run on this very problem
+    (`pair_for`): `run(n)` gives ψ(T) at n substeps of a method of order p = `order`.
+
+    - **The estimate** of each run of a pair is Richardson's on it, r = n/c: the fine run's
+      truncation is TRUNCATION_MARGIN[p]·max_b ‖ψ_c - ψ_n‖₂/(r^p - 1), the coarse run's r^p
+      times that, and each adds `rounding`·(its n). A pair is trusted when the coarse run's
+      own Richardson estimate (without the margin) is at most ASYMPTOTIC.
+    - **Both runs of every pair** have at least `least` substeps (a substep's angle at most
+      PROBE_ANGLE), and r is at least REUSE. A pair reports its fine run's estimate only when
+      its coarse run has at least FEWEST substeps, and always its coarse run's.
+    - **The kept run** is one of the trusted pair's reported runs that meets tol, the most
+      accurate, or with `smallest` (a gradient run, whose backward pays for every step) the
+      one with the fewest substeps.
+    - **The first pair** is `pair_for(start)`, `start` the guessed n.
+    - **A pair that misses tol** gives the next n: the fewest substeps whose truncation
+      (falling as 1/n^p from the fine run's) plus rounding meets tol, or, when none does,
+      the n with the smallest estimate, after which the control settles on the next trusted
+      pair. Up to twice the fine run's n, the next pair reuses the fine run as its coarse one;
+      beyond, a fresh pair at most GROWTH times it. An untrusted pair doubles n, reusing its
+      fine run. When neither run of the settled pair meets tol, the one with the smaller
+      estimate is kept, and `meets` is False.
+    - **`cap`:** a run beyond `cap` substeps isn't started: the choice comes back `capped`.
+
+    Nothing is remembered between calls, so the answer depends only on the problem, `tol`,
+    the method and the dtype."""
+    began = time.perf_counter()
+    p, margin = order, TRUNCATION_MARGIN[order]
+    low, n = pair_for(max(1, start), least)
+    if cap is not None and n > cap:
+        return Choice(n, math.inf, 0.0, None, (low, n), False, capped=True)
+    runs = {low: run(low), n: run(n)}
+    settle = False
     while True:
-        coarse, fine = run(n), run(2 * n)
-        error = 2.0**p / (2.0**p - 1) * float(row_norms(coarse - fine).max())
-        best = max(1, math.ceil(n * (error / tol) ** (1 / p)))
-        settled = error <= ASYMPTOTIC or best <= n
-        if settled or not grow or 4 * n > N_SUB_LIMIT:
-            break
-        n *= 4
-    a = TRUNCATION_MARGIN * error * float(n) ** p
-    best = max(1, math.ceil(n * (TRUNCATION_MARGIN * error / tol) ** (1 / p)))
+        ratio = n / low
+        gap = float(row_norms(runs[low] - runs[n]).max())
+        trunc = margin * gap / (ratio**p - 1)
+        estimates = {n: trunc + rounding * n, low: trunc * ratio**p + rounding * low}
+        trusted = gap * ratio**p / (ratio**p - 1) <= ASYMPTOTIC
+        reported = (low, n) if low >= FEWEST else (low,)
+        meeting = [m for m in reported if estimates[m] <= tol]
+        if trusted and meeting:
+            kept = min(meeting) if smallest else min(meeting, key=estimates.__getitem__)
+            return _kept(kept, estimates, runs, (low, n), True, began)
+        if trusted:
+            target, unreachable = _next(trunc, n, p, rounding, tol, max(2, least))
+            if settle or (unreachable and target < math.ceil(REUSE * n)):
+                # Settled, or more steps barely help: the better run of this pair.
+                kept = min(reported, key=estimates.__getitem__)
+                return _kept(kept, estimates, runs, (low, n), False, began)
+            settle = unreachable or target < n  # the next trusted pair is the last
+        else:
+            target = 2 * n
+        if n < target <= 2 * n:
+            pair = (n, max(target, math.ceil(REUSE * n)))
+        else:
+            settle = settle and target <= GROWTH * n  # a capped step looks again
+            pair = pair_for(min(target, GROWTH * n), least)
+        if pair[1] > N_SUB_LIMIT:
+            raise FormatError(
+                f"tol={tol:g} needs about {pair[1]} substeps per cell (the estimate is"
+                f" {estimates[n]:.2e} at {n}); loosen tol, or use method='krylov' when no"
+                " gradient is needed"
+            )
+        if cap is not None and pair[1] > cap:
+            seconds = time.perf_counter() - began
+            return Choice(pair[1], estimates[n], seconds, None, pair, False, capped=True)
+        fine = runs.pop(n) if pair[0] == n else None
+        runs.clear()  # their memory, before the next runs
+        low, n = pair
+        runs[low] = run(low) if fine is None else fine
+        runs[n] = run(n)
+
+
+def _next(
+    trunc: float, n: int, p: int, rounding: float, tol: float, least: int
+) -> tuple[int, bool]:
+    """The next fine run's n, from the fine run's truncation `trunc` at n substeps, falling as
+    1/m^p, plus rounding·m: the fewest m (at least `least`) that meet tol, or, when none does,
+    the m with the smallest estimate and True. At m = n this is the pair's own estimate, to the
+    last bit, so a pair that misses tol never predicts its own n."""
 
     def total(m: int) -> float:
-        return a / float(m) ** p + rounding * m
+        return trunc * (n / m) ** p + rounding * m
 
-    # total is convex in n: its minimum is near (p·a/rounding)^(1/(p+1)), and it falls before.
-    low = math.floor((p * a / rounding) ** (1 / (p + 1))) if a > 0 else 1
-    floor_n = min((max(1, low), low + 1), key=total)
-    meets = total(floor_n) <= tol
-    if not meets:
-        best = floor_n
-    elif total(best) > tol:
-        lo, hi = best, floor_n  # total(lo) > tol >= total(hi)
-        while hi - lo > 1:
-            mid = (lo + hi) // 2
-            lo, hi = (mid, hi) if total(mid) > tol else (lo, mid)
-        best = hi
-    if best > N_SUB_LIMIT:
-        raise FormatError(
-            f"tol={tol:g} needs about {best} substeps per cell (the estimate is {error:.2e} at"
-            f" {n}); loosen tol, or use method='krylov' when no gradient is needed"
-        )
-    # A probe run with at least n_sub substeps that still meets tol is free: use it.
-    minimal, state = best, None
-    for m, run_state in ((n, coarse), (2 * n, fine)):
-        if m == best or (inflate and meets and best < m and total(m) <= tol):
-            best, state = m, run_state
-            break
-    seconds = time.perf_counter() - start
-    return Choice(best, total(best), seconds, state, n, meets, minimal, settled)
+    # total is convex in m: its minimum is near (p·a/rounding)^(1/(p+1)), a = trunc·n^p, and it
+    # falls before.
+    a = trunc * float(n) ** p
+    if a > 0 and rounding > 0:
+        low = math.floor((p * a / rounding) ** (1 / (p + 1)))
+    elif a > 0:  # no rounding: it falls for ever, and this m meets tol
+        low = math.ceil((a / tol) ** (1 / p))
+    else:
+        low = 1
+    best = max(least, min((max(1, low), low + 1), key=total))
+    if total(best) > tol:
+        return best, True
+    if total(least) <= tol:
+        return least, False
+    lo, hi = least, best  # total(lo) > tol >= total(hi)
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        lo, hi = (mid, hi) if total(mid) > tol else (lo, mid)
+    return hi, False
+
+
+def _kept(
+    m: int,
+    estimates: dict[int, float],
+    runs: dict[int, torch.Tensor],
+    pair: tuple[int, int],
+    meets: bool,
+    began: float,
+) -> Choice:
+    seconds = time.perf_counter() - began
+    return Choice(m, estimates[m], seconds, runs[m], pair, meets)
 
 
 def drive_bound(

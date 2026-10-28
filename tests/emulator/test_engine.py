@@ -49,6 +49,15 @@ def test_contradictions_are_refused() -> None:
         evolve(chain(2), EngineOptions(precision="single", tol=1e-8))
     with pytest.raises(FormatError, match="tol must be at least"):
         evolve(chain(2), EngineOptions(tol=float("nan")))
+    for options, match in (
+        (EngineOptions(n_sub=3), "go together"),
+        (EngineOptions(order=4), "go together"),
+        (EngineOptions(n_sub=0, order=2), "positive int"),
+        (EngineOptions(n_sub=2, order=3), "2 or 4"),  # type: ignore[arg-type]
+        (EngineOptions(method="krylov", n_sub=2, order=2), "split's"),
+    ):
+        with pytest.raises(FormatError, match=match):
+            evolve(chain(2), options)
 
 
 def test_gradient_none_and_krylov_are_fine_without_autograd() -> None:
@@ -85,9 +94,15 @@ def test_split_reports_its_choices_and_estimates_on_every_call() -> None:
     assert first.estimate_seconds > 0.0
     assert first.notes[0] == "precision auto: complex128 on cpu"
     assert first.notes[1].startswith("order ")
-    assert first.notes[2].startswith("n_sub estimated: probe pair at ")
-    assert first.notes[3].startswith("method auto: split (")
-    assert first.notes[4] == "backend auto: torch-kron (triton off: no CUDA)"
+    assert first.notes[2] == "backend auto: torch-kron (triton off: no CUDA)"
+    assert first.notes[3].startswith("error control ran Strang n = ")
+    assert first.notes[4].startswith(f"n_sub {first.n_sub}: of the probe pair at ")
+    assert first.notes[5].startswith("method auto: split (")
+    # Every probe run is recorded, the kept one too; the notes list them without their times.
+    assert [q.n for q in first.probes][-1] == first.n_sub
+    assert all(q.backend == "torch-kron" and q.dtype == "complex128" for q in first.probes)
+    kept = first.probes[-1].seconds  # the forward's own time; the rest is the error control's
+    assert first.estimate_seconds >= sum(q.seconds for q in first.probes) - kept
     again = evolve(p, EngineOptions(tol=1e-6)).info
     assert again.re_estimated
     assert (again.n_sub, again.error_estimate, again.notes) == (
@@ -206,6 +221,10 @@ def test_memory_errors_name_the_estimate() -> None:
         device=torch.device("cpu"),
         n_cells=4,
     )
+    assert need == _engine._need(p, "split", "torch-kron", C128, True, _split.FOURTH)
+    order = evolve(p, EngineOptions(gradient="checkpoint")).info.order
+    scheme = _split.FOURTH if order == 4 else _split.STRANG
+    need = _engine._need(p, "split", "torch-kron", C128, True, scheme)
     with pytest.raises(MemoryError, match="split, checkpoint"):
         evolve(p, EngineOptions(gradient="checkpoint", max_memory=need + 1))
 
@@ -289,6 +308,10 @@ def test_the_cuda_peak_memory_probe(monkeypatch: pytest.MonkeyPatch) -> None:
     _engine._reset_peak(torch.device("cpu"))
     assert _engine._peak(torch.device("cpu")) is None
     assert calls == ["reset"]
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda d: calls.append("sync"))
+    _engine._sync(cuda)  # a probe's time waits for its run
+    _engine._sync(torch.device("cpu"))
+    assert calls == ["reset", "sync"]
 
 
 def long_run(atoms: int = 2, cells: int = 3000) -> Problem:
@@ -375,20 +398,6 @@ def test_a_short_single_run_meets_tol_without_notes() -> None:
     assert not any("rounding" in n for n in info.notes)
 
 
-def strong_run(cells: int = 200) -> Problem:
-    """A 4-atom chain at 5.5 µm on 5 ns cells: Strang's first probe pair isn't asymptotic."""
-    g = torch.Generator().manual_seed(21)
-    grid = torch.stack([5.5 * torch.arange(4, dtype=F64), torch.zeros(4, dtype=F64)], 1)
-    return Problem(
-        dt=0.005,
-        omega=4 + 8 * torch.rand(1, cells, 4, generator=g, dtype=F64),
-        phase=torch.zeros(1, cells, dtype=F64),
-        detuning=40 * torch.rand(1, cells, 4, generator=g, dtype=F64) - 20,
-        positions=grid[None],
-        c6=C6,
-    )
-
-
 def test_the_order_follows_the_cost() -> None:
     loose = evolve(chain(3), EngineOptions(tol=1e-3)).info
     assert any(n.startswith("order 2 (Strang)") for n in loose.notes)
@@ -408,29 +417,13 @@ def test_the_orders_can_be_restricted(
     assert torch.allclose(evolution.state, exact, atol=1e-8)
 
 
-def test_a_strang_quick_look_is_settled_before_strang_can_win(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(_split, "ASYMPTOTIC", 1e-3)  # Strang's first pair (4e-3) isn't settled
-    p = strong_run()
-    chosen = evolve(p, EngineOptions(tol=1e-6)).info
-    assert any(n.startswith("order 4") for n in chosen.notes)
-    monkeypatch.setattr(_engine, "_better", lambda *args: False)  # as if Strang were cheaper
-    strang = evolve(p, EngineOptions(tol=1e-6))
-    assert any(
-        n.startswith("order 2 (Strang): n_sub") and "against order 4" in n
-        for n in strang.info.notes
-    )
-    exact = evolve(p, EngineOptions(method="dense")).state
-    assert float((strang.state - exact).norm()) <= 1e-6
-
-
-def test_an_unsettled_cheap_strang_is_settled(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(_split, "ASYMPTOTIC", 0.0)  # every first pair counts as unsettled
+def test_an_untrusted_pair_doubles_until_it_is_trusted(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_split, "ASYMPTOTIC", 1e-6)  # the first pairs count as untrusted
     p = chain(3, cells=20)
     evolution = evolve(p, EngineOptions(tol=1e-5))
     info = evolution.info
-    assert info.notes[1].startswith("order 2 (Strang)")
+    ns = [q.n for q in info.probes]
+    assert ns[2] == 2 * ns[1]  # doubled, reusing the fine run
     exact = evolve(p, EngineOptions(method="dense")).state
     assert info.error_estimate is not None
     worst_row = float((evolution.state - exact).norm(dim=-1).max())  # the estimate is per row
@@ -448,17 +441,19 @@ def test_auto_takes_krylov_in_single_for_many_atoms(monkeypatch: pytest.MonkeyPa
     exact = evolve(p, EngineOptions(method="dense")).state
     assert info.error_estimate is not None
     assert float((evolution.state.to(C128) - exact).norm()) <= info.error_estimate
+    # Krylov's vectors fit the capacity but not the free memory, which `_fits` would refuse
+    # them against: split moves to double instead.
+    real = _engine._need
 
+    def need(problem: Problem, method: str, *args: object) -> int:
+        return 1 << 41 if method == "krylov" else real(problem, method, *args)  # type: ignore[arg-type]
 
-def test_better_meets_first_then_cost_then_error() -> None:
-    def choice(n_sub: int, error: float, meets: bool) -> _split.Choice:
-        return _split.Choice(n_sub, error, 0.0, None, 1, meets, n_sub)
-
-    strang, fourth = _split.STRANG, _split.FOURTH
-    assert _engine._better(choice(9, 1e-3, True), fourth, choice(5, 1e-5, False), strang)
-    assert not _engine._better(choice(2, 1e-7, True), fourth, choice(11, 1e-7, True), strang)
-    assert _engine._better(choice(1, 1e-7, True), fourth, choice(7, 1e-7, True), strang)
-    assert _engine._better(choice(1, 1e-3, False), fourth, choice(7, 2e-3, False), strang)
+    monkeypatch.setattr(_engine, "_need", need)
+    monkeypatch.setattr(_memory, "capacity", lambda device: 1 << 42)
+    monkeypatch.setattr(_memory, "default_max_memory", lambda device: 1 << 40)
+    info = evolve(p, EngineOptions(tol=2e-5)).info
+    assert (info.method, info.dtype) == ("split", "complex128")
+    assert any(n.endswith("; using double") for n in info.notes)
 
 
 def test_auto_on_cuda_takes_a_tol_only_double_can_reach(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -478,14 +473,13 @@ def test_auto_on_cuda_takes_a_tol_only_double_can_reach(monkeypatch: pytest.Monk
         evolve(p, EngineOptions(tol=1e-16))
 
 
-def test_the_choices_weigh_the_capacity_and_the_free_memory_only_refuses(
+def test_the_fallbacks_weigh_the_free_memory_that_refuses(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     cuda_policy(monkeypatch)
     cells, tol = RUNS["split"]
     p = long_run(cells=cells)
     fourth = _split.FOURTH
-    single = _engine._need(p, "split", "torch-kron", C64, False, fourth)
     double = _engine._need(p, "split", "torch-kron", C128, False, fourth)
     monkeypatch.setattr(_memory, "capacity", lambda device: 1 << 40)
     seen = []
@@ -497,10 +491,27 @@ def test_the_choices_weigh_the_capacity_and_the_free_memory_only_refuses(
     assert seen[0][0] == "complex128"  # complex64 can't meet tol over 3,000 cells
     assert seen[0][:3] == seen[1][:3]
     assert torch.equal(seen[0][3], seen[1][3])
-    # With too little free memory for the double the choice asks for: refused, not changed.
-    monkeypatch.setattr(_memory, "default_max_memory", lambda device: single + 1)
-    with pytest.raises(MemoryError, match="complex128"):
-        evolve(p, EngineOptions(method="split", tol=tol))
+    # Too little free memory for the double, even with Strang: complex64 is kept, and said so,
+    # where the double would have been refused (`_fits` weighs the same budget).
+    strang = _engine._need(p, "split", "torch-kron", C128, False)
+    assert _engine._need(p, "split", "torch-kron", C64, False) < strang
+    monkeypatch.setattr(_memory, "default_max_memory", lambda device: strang - 1)
+    info = evolve(p, EngineOptions(method="split", tol=tol)).info
+    assert info.dtype == "complex64"
+    assert not any("using double" in n for n in info.notes)
+    assert any(n.startswith("complex64's rounding over") for n in info.notes)
+
+
+def test_the_budget_on_cuda_is_the_free_memory_and_the_capacity_the_total(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Properties:
+        total_memory = 10_000
+
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda device: Properties())
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (1_000, 10_000))
+    budget = _engine._Memory.of(EngineOptions(), torch.device("cuda"))
+    assert (budget.limit, budget.capacity) == (800, 8_000)  # the first refuses and chooses
 
 
 def test_the_checkpoint_slots_follow_the_capacity(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -514,8 +525,9 @@ def test_the_checkpoint_slots_follow_the_capacity(monkeypatch: pytest.MonkeyPatc
         return state
 
     monkeypatch.setattr(_adjoint.SplitFunction, "apply", spy)
-    evolve(p, EngineOptions(gradient="checkpoint"))
+    order = evolve(p, EngineOptions(gradient="checkpoint")).info.order
     assert runs[-1].slots == _memory.CHECKPOINT_SLOTS
+    scheme = _split.FOURTH if order == 4 else _split.STRANG
     adjoint = _memory.estimate(
         3,
         2,
@@ -525,6 +537,8 @@ def test_the_checkpoint_slots_follow_the_capacity(monkeypatch: pytest.MonkeyPatc
         backend="torch-kron",
         dtype=C128,
         n_cells=30,
+        phase_arrays=len(scheme.phase_weights),
+        rotation_weights=len(scheme.rotation_weights),
     )
     state = 2 * 8 * 16
     monkeypatch.setattr(_memory, "capacity", lambda device: adjoint + 10 * state)
@@ -540,32 +554,29 @@ def test_the_checkpoint_slots_follow_the_capacity(monkeypatch: pytest.MonkeyPatc
 
 def test_a_gradient_run_takes_the_smallest_n_sub(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[bool] = []
-    real = _split.choose_n_sub
+    real = _split.control
 
     def spy(**kw: object) -> _split.Choice:
-        seen.append(bool(kw["inflate"]))
+        seen.append(bool(kw["smallest"]))
         return real(**kw)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(_split, "choose_n_sub", spy)
+    monkeypatch.setattr(_split, "control", spy)
     evolve(chain(3, grad=True), EngineOptions(tol=1e-7))
-    assert seen
-    assert not any(seen)  # its backward pays for every step
-    seen.clear()
+    assert seen == [True]  # its backward pays for every step
     evolve(chain(3), EngineOptions(tol=1e-7))
-    assert seen
-    assert all(seen)  # a forward run takes a free probe state
+    assert seen == [True, False]  # a forward run keeps the more accurate run of the pair
 
 
 def recorded_seconds(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     seconds: list[float] = []
-    real = _split.choose_n_sub
+    real = _split.control
 
     def spy(**kw: object) -> _split.Choice:
         choice = real(**kw)  # type: ignore[arg-type]
         seconds.append(choice.seconds)
         return choice
 
-    monkeypatch.setattr(_split, "choose_n_sub", spy)
+    monkeypatch.setattr(_split, "control", spy)
     return seconds
 
 
@@ -577,11 +588,129 @@ def test_the_estimate_seconds_include_the_complex64_attempt(
     cells, tol = RUNS["split"]
     info = evolve(long_run(cells=cells), EngineOptions(method="split", tol=tol)).info
     assert info.dtype == "complex128"
-    assert len(seconds) >= 2  # complex64's estimate, then complex128's
-    assert info.estimate_seconds == pytest.approx(sum(seconds), rel=1e-12)
+    assert len(seconds) == 2  # complex64's control, then complex128's
+    assert {q.dtype for q in info.probes} == {"complex64", "complex128"}
+    kept = info.probes[-1]  # the kept run is the forward, not the error control
+    assert kept.n == info.n_sub
+    assert info.estimate_seconds == pytest.approx(sum(seconds) - kept.seconds, rel=1e-12)
     seconds.clear()
     monkeypatch.setattr(_engine, "KRYLOV_SINGLE_FROM", 2)
     info = evolve(long_run(cells=300), EngineOptions(tol=2e-5)).info
     assert info.method == "krylov"
     assert seconds
+    assert info.probes  # the split attempt's runs, none of them kept
     assert info.estimate_seconds == pytest.approx(sum(seconds), rel=1e-12)
+
+
+def test_order_4_falls_back_to_strang_when_only_strang_fits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    p = chain(3, cells=10)
+    assert evolve(p, EngineOptions(tol=1e-9)).info.order == 4  # order 4's ground
+    fourth = _engine._need(p, "split", "torch-kron", C128, False, _split.FOURTH)
+    strang = _engine._need(p, "split", "torch-kron", C128, False)
+    assert strang < fourth
+    # The choice weighs the budget that refuses (here the free memory, not the capacity).
+    monkeypatch.setattr(_memory, "capacity", lambda device: 1 << 40)
+    monkeypatch.setattr(_memory, "default_max_memory", lambda device: fourth - 1)
+    evolution = evolve(p, EngineOptions(tol=1e-9))
+    info = evolution.info
+    assert info.order == 2
+    assert any(n.startswith("order 2 (Strang): order 4 would need about") for n in info.notes)
+    exact = evolve(p, EngineOptions(method="dense")).state
+    assert info.error_estimate is not None
+    assert float((evolution.state - exact).norm(dim=-1).max()) <= info.error_estimate <= 1e-9
+    monkeypatch.setattr(_memory, "default_max_memory", lambda device: strang - 1)
+    with pytest.raises(MemoryError, match="needs about"):
+        evolve(p, EngineOptions(tol=1e-9))
+
+
+@pytest.mark.parametrize("grad", [False, True])
+def test_given_n_sub_and_order_take_the_same_steps_without_error_control(grad: bool) -> None:
+    p = chain(3, cells=6, grad=grad)
+    first = evolve(p, EngineOptions(tol=1e-8))
+    options = _engine.repeat(EngineOptions(tol=1e-8), first.info)
+    assert (options.method, options.backend, options.precision) == ("split", "torch-kron", "double")
+    assert (options.n_sub, options.order) == (first.info.n_sub, first.info.order)
+    again = evolve(p, options)
+    assert torch.equal(again.state, first.state)
+    info = again.info
+    assert (info.n_sub, info.order) == (first.info.n_sub, first.info.order)
+    assert (info.error_estimate, info.re_estimated, info.probes) == (None, False, ())
+    assert info.estimate_seconds == 0.0
+    assert f"n_sub {info.n_sub} given: no error control" in info.notes[0]
+    if grad:
+        (g,) = torch.autograd.grad((first.state.abs() ** 2)[:, 1:].sum(), [p.omega])
+        (h,) = torch.autograd.grad((again.state.abs() ** 2)[:, 1:].sum(), [p.omega])
+        assert torch.equal(g, h)
+
+
+def test_repeat_pins_only_a_split_run() -> None:
+    options = EngineOptions(tol=1e-5)
+    for method in ("dense", "krylov"):
+        info = evolve(chain(2), EngineOptions(method=method)).info
+        assert _engine.repeat(options, info) is options
+    single = evolve(chain(2), EngineOptions(method="split", precision="single")).info
+    assert _engine.repeat(options, single).precision == "single"
+
+
+def test_auto_takes_krylov_once_the_probes_outgrow_the_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    p = chain(3)
+    plain = evolve(p, EngineOptions(tol=1e-6)).info
+    ns = [q.n for q in plain.probes]
+    assert plain.order == 2
+    assert len(ns) == 3  # the first pair misses tol, and the next one reuses its fine run
+    monkeypatch.setattr(_engine, "N_SUB_MAX", {"cpu": ns[1]})  # room for the first pair only
+    evolution = evolve(p, EngineOptions(tol=1e-6))
+    info = evolution.info
+    assert info.method == "krylov"
+    assert [q.n for q in info.probes] == ns[:2]
+    assert f"method auto: krylov, since split would need about {ns[2]} layers a cell" in " ".join(
+        info.notes
+    )
+    exact = evolve(p, EngineOptions(method="dense")).state
+    assert torch.allclose(evolution.state, exact, atol=1e-6)
+
+
+def test_the_order_weighs_the_probes_and_a_gradient_runs_backward() -> None:
+    # Forward: the first pair's layers, Strang's (6 + 11) against order 4's (1 + 2)·6. With a
+    # gradient, the kept run's too, BACKWARD times: order 4 keeps its coarse run (1 substep,
+    # 6 layers), where Strang keeps 11.
+    forward = evolve(chain(2, cells=50), EngineOptions(tol=1e-6)).info
+    assert forward.order == 2
+    assert forward.notes[1] == (
+        "order 2 (Strang): guessed 11 substeps a cell, 17 rotation layers with its probes,"
+        " against order 4's 18"
+    )
+    evolution = evolve(chain(2, cells=50, grad=True), EngineOptions(tol=1e-6))
+    info = evolution.info
+    assert (info.order, info.n_sub) == (4, 1)
+    assert info.notes[1] == (
+        "order 4 (Blanes-Moan S6): guessed 1 substeps a cell, 36 rotation layers with its"
+        " probes and backward, against order 2's 50"
+    )
+    exact = evolve(chain(2, cells=50), EngineOptions(method="dense")).state
+    assert info.error_estimate is not None
+    assert float((evolution.state.detach() - exact).norm(dim=-1).max()) <= info.error_estimate
+
+
+def test_given_n_sub_takes_no_tol_and_says_when_it_is_below_the_angle_floor() -> None:
+    p = chain(3, cells=6)
+    with pytest.raises(FormatError, match="no error control meets a tol"):
+        evolve(p, EngineOptions(n_sub=2, order=2, tol=1e-6))
+    first = evolve(p, EngineOptions(tol=1e-8)).info
+    assert _engine.repeat(EngineOptions(tol=1e-8), first).tol is None
+    strong = evolve(hard_chain(), EngineOptions(n_sub=1, order=2)).info
+    assert any(n.startswith("n_sub 1 is below the ") for n in strong.notes)
+    assert not any(
+        "is below the" in n for n in evolve(p, EngineOptions(n_sub=9, order=2)).info.notes
+    )
+
+
+def hard_chain() -> Problem:
+    """Two atoms at 3 µm: the local field, 7.4e3 rad/µs, wants 30 substeps of 4 ns."""
+    p = chain(2, cells=2, batch=1)
+    positions = torch.tensor([[[0.0, 0.0], [3.0, 0.0]]], dtype=F64)
+    return Problem(p.dt, p.omega, p.phase, p.detuning, positions, C6)

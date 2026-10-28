@@ -425,10 +425,14 @@ class Emulator(torch.nn.Module):
 
             def piece(r0: int, r1: int, index: int = index) -> tuple[Any, ...]:
                 problem = cells.problem(r0, r1, step, spec.species.c6)
-                evolution = _engine.evolve(problem, self.options)
                 # A checkpoint's backward recomputes this chunk, but the engine's backward
                 # fills in the first forward's EngineInfo (its node's), so that one is kept.
-                if infos[index] is None:
+                # The recompute takes that forward's steps (`_engine.repeat`), so it can't
+                # settle on another n_sub or order where the arithmetic isn't reproducible.
+                first = infos[index]
+                options = self.options if first is None else _engine.repeat(self.options, first)
+                evolution = _engine.evolve(problem, options)
+                if first is None:
                     infos[index] = evolution.info
                 state = evolution.state
                 if not evaluators and shots is None:

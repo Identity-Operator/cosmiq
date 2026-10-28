@@ -20,9 +20,9 @@ from typing import Any
 
 import numpy as np
 import numpy.typing as npt
+import pennylane as qml
 import torch
 
-import pennylane as qml
 from cosmiq.pennylane._operation import RydbergEvolution
 
 C128 = torch.complex128

@@ -3,14 +3,23 @@ with the front end; the bodies are agent A's.
 """
 
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from typing import Literal, cast
 
 import torch
 
 from cosmiq._errors import FormatError
 from cosmiq.emulator import _memory, _split, _triton
 from cosmiq.emulator._adjoint import Run, SplitFunction
-from cosmiq.emulator._contracts import EngineInfo, EngineOptions, Evolution, Problem
+from cosmiq.emulator._contracts import (
+    Backend,
+    EngineInfo,
+    EngineOptions,
+    Evolution,
+    Probe,
+    Problem,
+)
 from cosmiq.emulator._dense import check_size, evolve_dense, initial_state
 from cosmiq.emulator._hamiltonian import interaction_diagonal, local_field
 from cosmiq.emulator._krylov import evolve_krylov
@@ -27,7 +36,11 @@ KRYLOV_SINGLE_FROM = 20
 needed: from this many atoms, `krylov` in complex64 instead of split in complex128 (an RTX
 3090 measured it 1.6-2.1x faster from N = 20, and 35-45x more accurate; slower at N = 16)."""
 ORDERS = (2, 4)
-"""The split orders `evolve` weighs: order 4 when its estimate needs fewer rotation layers."""
+"""The split orders `evolve` weighs: order 4 when it's guessed to cost fewer rotation layers."""
+BACKWARD = 3
+"""A gradient run's backward pass costs about this many forward passes a rotation layer (an
+RTX 3090 at N = 26: 38 ms against 13; the CPU at N = 20: about 2): the order rule weighs its
+kept run's layers by it."""
 N_SUB_MAX = {"cpu": 512, "cuda": 64}
 """`method="auto"` without gradients: above this many substeps per cell, `krylov` instead
 of `split`. Per device class. CPU (Intel i7, torch 2.2, N = 6-14, 4-6 µm): a Krylov cell
@@ -95,6 +108,25 @@ def evolve(problem: Problem, options: EngineOptions | None = None) -> Evolution:
     return _split_or_krylov(problem, options, dtype, tol, grad, budget, start, notes)
 
 
+def repeat(options: EngineOptions, info: EngineInfo) -> EngineOptions:
+    """The options that take the very steps of the run `info` reports, with no error control
+    (and so no tol): a split run's backend, precision, n_sub and order (other runs' options are
+    returned as they are). The front end's checkpointed chunks recompute their forward with
+    them in the backward pass, so that the recompute can't settle on another n_sub or order
+    where the arithmetic isn't bitwise reproducible (CUDA), and the gradient is the state's."""
+    if info.method != "split" or info.n_sub is None or info.order not in (2, 4):
+        return options
+    return replace(
+        options,
+        method="split",
+        backend=cast(Backend, info.backend),
+        precision="double" if info.dtype == "complex128" else "single",
+        tol=None,
+        n_sub=info.n_sub,
+        order=cast(Literal[2, 4], info.order),
+    )
+
+
 def memory_estimate(
     n_atoms: int,
     batch_size: int,
@@ -149,123 +181,235 @@ def _split_or_krylov(
     start: float,
     notes: list[str],
     spent: float = 0.0,
+    probes: tuple[Probe, ...] = (),
 ) -> Evolution:
-    """`spent`: error-control seconds of an earlier attempt (complex64, before double)."""
+    """`spent` and `probes`: the error control's seconds and runs of an earlier attempt
+    (complex64, before double)."""
     atoms, device = problem.n_atoms, problem.omega.device
     estimator: _split.Backend = (
         _split.RefBackend(atoms) if options.backend == "torch-ref" else _split.KronBackend(atoms)
     )
-    fourth, strang = _split.FOURTH, _split.STRANG
-    four = (
-        4 in ORDERS
-        and _need(problem, "split", estimator.name, dtype, grad, fourth) <= budget.capacity
-    )
-    _fits(problem, "split", estimator.name, dtype, grad, budget.limit, fourth if four else strang)
     v = interaction_diagonal(problem.positions, problem.c6)
+    if options.n_sub is not None:
+        scheme = _split.FOURTH if options.order == 4 else _split.STRANG
+        _fits(problem, "split", estimator.name, dtype, grad, budget.limit, scheme)
+        notes.append(
+            f"order {scheme.order} ({scheme.name}) and n_sub {options.n_sub} given: no error"
+            " control"
+        )
+        bound = _split.drive_bound(
+            problem.omega.detach(),
+            problem.detuning.detach(),
+            local_field(problem.positions, problem.c6),
+        )
+        least = _split.least_n(scheme, problem.dt, bound)
+        if options.n_sub < least:
+            notes.append(
+                f"n_sub {options.n_sub} is below the {least} substeps the error control's"
+                f" angle floor asks for (PROBE_ANGLE, {_split.PROBE_ANGLE:g} rad)"
+            )
+        layers = options.n_sub * scheme.stages
+        backend = _backend(options, problem, dtype, layers, estimator, notes)
+        n_sub = options.n_sub
+        return _main(problem, options, dtype, grad, budget, start, notes, backend, scheme, n_sub, v)
     omega, phase, detuning = (
         problem.omega.detach(),
         problem.phase.detach(),
         problem.detuning.detach(),
     )
     psi0 = initial_state(problem, dtype).detach()
-    local = local_field(problem.positions, problem.c6)
-    bound = _split.drive_bound(omega, detuning, local)
+    bound = _split.drive_bound(omega, detuning, local_field(problem.positions, problem.c6))
+    scheme, guesses = _order(problem, bound, tol, dtype, grad, estimator.name, budget, notes)
+    _fits(problem, "split", estimator.name, dtype, grad, budget.limit, scheme)
+    least = _split.least_n(scheme, problem.dt, bound)
+    first = guesses[scheme.order]
+    limit = N_SUB_MAX.get(device.type, N_SUB_MAX["cpu"])
+    krylov = _need(problem, "krylov", "", dtype, False) <= budget.limit
+    # method auto without a gradient: past `limit` layers a cell, krylov instead (when it fits).
+    routed = options.method == "auto" and not grad and krylov
+    backend = _backend(options, problem, dtype, first * scheme.stages, estimator, notes)
+    runs = list(probes)
 
-    def estimate(scheme: _split.Scheme, grow: bool = True) -> _split.Choice:
-        def run(n: int) -> torch.Tensor:
-            tau = problem.dt / n
-            u = _split.scheme_u(omega, phase, detuning, tau, scheme)
-            phases = _split.Phases.build(v, tau, dtype, scheme)
-            return _split.integrate(estimator, u, psi0, phases, n, scheme)
+    def run(n: int) -> torch.Tensor:
+        began = time.perf_counter()
+        tau = problem.dt / n
+        u = _split.scheme_u(omega, phase, detuning, tau, scheme)
+        phases = _split.Phases.build(v, tau, dtype, scheme)
+        state = _split.integrate(backend, u, psi0, phases, n, scheme)
+        _sync(device)
+        seconds = time.perf_counter() - began
+        runs.append(Probe(n, scheme.name, backend.name, dtype_name(dtype), seconds))
+        return state
 
-        rounding = _split.rounding_rate(atoms, problem.n_cells, dtype, scheme)
-        return _split.choose_n_sub(
-            bound=bound,
-            dt=problem.dt,
-            tol=tol,
-            rounding=rounding,
-            run=run,
-            order=scheme.order,
-            reach=scheme.reach,
-            grow=grow,
-            inflate=not grad,
+    choice = _split.control(
+        run=run,
+        order=scheme.order,
+        tol=tol,
+        rounding=_split.rounding_rate(atoms, problem.n_cells, dtype, scheme),
+        start=first,
+        least=least,
+        smallest=grad,
+        cap=limit // scheme.stages if routed else None,
+    )
+    ours = runs[len(probes) :]
+    if ours:
+        notes.append(_runs(ours))
+    if choice.capped:
+        notes.append(
+            f"method auto: krylov, since split would need about {choice.n_sub * scheme.stages}"
+            f" layers a cell > {limit}"
         )
-
-    # With order 4 on the table, one Strang pair tells whether it's worth a look.
-    scheme, choice = strang, estimate(strang, grow=not four)
-    seconds = spent + choice.seconds
-    if four and (2 not in ORDERS or choice.minimal > fourth.stages):
-        other = estimate(fourth)
-        seconds += other.seconds
-        if 2 in ORDERS and not choice.settled and not _better(other, fourth, choice, scheme):
-            choice = replace(choice, state=None)  # its memory, for the next probes
-            choice = estimate(strang)  # Strang may win: settle its estimate first
-            seconds += choice.seconds
-        if 2 not in ORDERS or _better(other, fourth, choice, scheme):
-            notes.append(_compare(fourth, other, scheme, choice))
-            scheme, choice = fourth, other
-        else:
-            notes.append(_compare(scheme, choice, fourth, other))
-    else:
-        if not choice.settled:
-            choice = replace(choice, state=None)
-            choice = estimate(strang)
-            seconds += choice.seconds
-        notes.append(f"order 2 ({scheme.name}): n_sub {choice.n_sub}")
-    notes.append(f"n_sub estimated: probe pair at {choice.probe} and {2 * choice.probe}")
-    n_sub = choice.n_sub
-    layers = n_sub * scheme.stages
-    needed = choice.minimal * scheme.stages  # what this order costs, without a free probe run
+        seconds = spent + choice.seconds
+        return _krylov(problem, options, dtype, tol, budget, start, notes, v, seconds, runs)
+    # The kept run is a probe run: its own time is the forward's, not the error control's.
+    kept = next(r for r in reversed(ours) if r.n == choice.n_sub)
+    seconds = spent + choice.seconds - kept.seconds
+    coarse, fine = choice.pair
+    notes.append(f"n_sub {choice.n_sub}: of the probe pair at {coarse} and {fine}")
+    layers = choice.n_sub * scheme.stages
     if not choice.meets:
         why = _above(dtype, layers * problem.n_cells, "steps", choice.error, tol)
+        spent_all = seconds + kept.seconds  # nothing of this attempt is kept
         if (
             _to_double(options, dtype)
             and options.method == "auto"
             and not grad
             and atoms >= KRYLOV_SINGLE_FROM
-            and _need(problem, "krylov", "", dtype, False) <= budget.capacity
+            and krylov
         ):
             notes.append(f"{why}; using krylov in {dtype_name(dtype)}")
-            return _krylov(problem, options, dtype, tol, budget, start, notes, v, seconds)
+            return _krylov(problem, options, dtype, tol, budget, start, notes, v, spent_all, runs)
         if (
             _to_double(options, dtype)
-            and _need(problem, "split", estimator.name, C128, grad) <= budget.capacity
+            and _need(problem, "split", estimator.name, C128, grad) <= budget.limit
         ):
             notes.append(f"{why}; using double")
             return _split_or_krylov(
-                problem, options, C128, tol, grad, budget, start, notes, seconds
+                problem, options, C128, tol, grad, budget, start, notes, spent_all, tuple(runs)
             )
         notes.append(why)
     if options.method == "auto":
-        limit = N_SUB_MAX.get(device.type, N_SUB_MAX["cpu"])
         if grad:
             notes.append("method auto: split, since inputs require grad (n_sub uncapped)")
-        elif needed > limit and _need(problem, "krylov", "", dtype, False) <= budget.capacity:
-            notes.append(f"method auto: krylov, since split needs {needed} layers a cell > {limit}")
-            return _krylov(problem, options, dtype, tol, budget, start, notes, v, seconds)
-        elif needed > limit:
+        elif layers > limit:
             notes.append(
-                f"method auto: split with {needed} layers a cell > {limit}, since krylov's"
+                f"method auto: split with {layers} layers a cell > {limit}, since krylov's"
                 " vectors don't fit max_memory"
             )
         else:
-            notes.append(f"method auto: split ({needed} layers a cell <= {limit})")
-    backend = estimator
-    if options.backend in ("auto", "triton"):
-        use, why = _triton.gate(
-            device,
-            dtype,
-            atoms,
-            problem.batch_size,
-            layers * problem.n_cells,
-            explicit=options.backend == "triton",
+            notes.append(f"method auto: split ({layers} layers a cell <= {limit})")
+    evolution = _main(
+        problem,
+        options,
+        dtype,
+        grad,
+        budget,
+        start,
+        notes,
+        backend,
+        scheme,
+        choice.n_sub,
+        v,
+        choice.state,
+    )
+    info = evolution.info
+    info.error_estimate, info.re_estimated, info.estimate_seconds = choice.error, True, seconds
+    info.probes = tuple(runs)
+    return evolution
+
+
+def _order(
+    problem: Problem,
+    bound: tuple[float, float, float],
+    tol: float,
+    dtype: torch.dtype,
+    grad: bool,
+    backend: str,
+    budget: "_Memory",
+    notes: list[str],
+) -> tuple[_split.Scheme, dict[int, int]]:
+    """The split order, and each order's guess at its kept run's n, from the drive bound and the
+    problem (`_split.guess`, at least `_split.least_n`), without probing either: the order
+    guessed to cost fewer rotation layers a cell (order 4 on a tie). The cost is the first
+    probe pair's two runs (`_split.pair_for`), and in a gradient run BACKWARD times the kept
+    run's, the coarse one when the guess says it meets tol. Order 4 falls back to Strang when
+    only Strang fits max_memory, the budget `_fits` enforces."""
+    strang, fourth = _split.STRANG, _split.FOURTH
+    guesses, layers = {}, {}
+    for s in (strang, fourth):
+        least = _split.least_n(s, problem.dt, bound)
+        guess = _split.guess(
+            s, dt=problem.dt, cells=problem.n_cells, atoms=problem.n_atoms, bound=bound, tol=tol
         )
-        if use:
-            backend = _triton.TritonBackend(atoms)
-        notes.append(f"backend {options.backend}: {backend.name}" + ("" if use else f" ({why})"))
+        coarse, fine = _split.pair_for(max(least, guess), least)
+        kept = coarse if grad and guess <= coarse else fine
+        guesses[s.order] = max(least, guess)
+        layers[s.order] = s.stages * (coarse + fine + (BACKWARD * kept if grad else 0))
+    four = 4 in ORDERS and (2 not in ORDERS or layers[4] <= layers[2])
+    if four and 2 in ORDERS:
+        need = _need(problem, "split", backend, dtype, grad, fourth)
+        if need > budget.limit:
+            notes.append(
+                f"order 2 (Strang): order 4 would need about {need / 2**30:.2f} GiB, more than"
+                f" max_memory ({budget.limit / 2**30:.2f} GiB)"
+            )
+            return strang, guesses
+    chosen, other = (fourth, strang) if four else (strang, fourth)
+    notes.append(
+        f"order {chosen.order} ({chosen.name}): guessed {guesses[chosen.order]} substeps a cell,"
+        f" {layers[chosen.order]} rotation layers with its probes"
+        + (" and backward" if grad else "")
+        + f", against order {other.order}'s {layers[other.order]}"
+    )
+    return chosen, guesses
+
+
+def _backend(
+    options: EngineOptions,
+    problem: Problem,
+    dtype: torch.dtype,
+    layers: int,
+    estimator: _split.Backend,
+    notes: list[str],
+) -> _split.Backend:
+    """`estimator`, or Triton when its gate passes for a run of `layers` rotation layers a cell
+    (the probes and the kept run all use it)."""
+    if options.backend not in ("auto", "triton"):
+        return estimator
+    use, why = _triton.gate(
+        problem.omega.device,
+        dtype,
+        problem.n_atoms,
+        problem.batch_size,
+        layers * problem.n_cells,
+        explicit=options.backend == "triton",
+    )
+    backend = _triton.TritonBackend(problem.n_atoms) if use else estimator
+    notes.append(f"backend {options.backend}: {backend.name}" + ("" if use else f" ({why})"))
+    return backend
+
+
+def _main(
+    problem: Problem,
+    options: EngineOptions,
+    dtype: torch.dtype,
+    grad: bool,
+    budget: "_Memory",
+    start: float,
+    notes: list[str],
+    backend: _split.Backend,
+    scheme: _split.Scheme,
+    n_sub: int,
+    v: torch.Tensor,
+    precomputed: torch.Tensor | None = None,
+) -> Evolution:
+    """The run itself at n_sub, on V = `v`: the error control's kept run (`precomputed`), or a
+    run of its own (`options.n_sub` given); with a gradient, wrapped in the adjoint's
+    Function."""
+    atoms, device = problem.n_atoms, problem.omega.device
     phases = _split.Phases.build(v, problem.dt / n_sub, dtype, scheme)
     mode = options.gradient
-    steps_count = layers * problem.n_cells
+    steps_count = n_sub * scheme.stages * problem.n_cells
     sizes = {
         "shared_positions": problem.positions.shape[0] == 1,
         "requires_grad": True,
@@ -308,19 +452,24 @@ def _split_or_krylov(
             limit=certificate_limit(dtype),
             checkpoint_bytes=checkpoint_bytes,
             max_memory=budget.limit,
-            precomputed=choice.state if backend is estimator else None,
+            precomputed=precomputed,
             slots=slots,
         )
         state = SplitFunction.apply(u, initial, payload)  # type: ignore[no-untyped-call,unused-ignore]  # typed in torch >= 2.5 stubs
-    else:
-        if choice.state is not None and backend is estimator:
-            state = choice.state
-        else:
-            u = _split.scheme_u(omega, phase, detuning, problem.dt / n_sub, scheme)
-            state = _split.integrate(backend, u, psi0, phases, n_sub, scheme)
+    elif precomputed is not None:
+        state = precomputed
         info = _info("split", backend.name, dtype, start, device, notes)
-    info.n_sub, info.error_estimate = n_sub, choice.error
-    info.re_estimated, info.estimate_seconds = True, seconds
+    else:
+        omega, phase, detuning = (
+            problem.omega.detach(),
+            problem.phase.detach(),
+            problem.detuning.detach(),
+        )
+        u = _split.scheme_u(omega, phase, detuning, problem.dt / n_sub, scheme)
+        psi0 = initial_state(problem, dtype).detach()
+        state = _split.integrate(backend, u, psi0, phases, n_sub, scheme)
+        info = _info("split", backend.name, dtype, start, device, notes)
+    info.n_sub, info.order = n_sub, scheme.order
     info.wall_seconds, info.peak_memory = time.perf_counter() - start, _peak(device)
     return Evolution(state, info)
 
@@ -335,6 +484,7 @@ def _krylov(
     notes: list[str],
     v: torch.Tensor | None = None,
     spent: float = 0.0,
+    probes: Sequence[Probe] = (),
 ) -> Evolution:
     _fits(problem, "krylov", "", dtype, False, budget.limit)
     if v is None:
@@ -343,42 +493,22 @@ def _krylov(
         state, error = evolve_krylov(problem, v, dtype, tol)
     if error > tol:
         why = _above(dtype, problem.n_cells, "cells", error, tol)
-        if (
-            _to_double(options, dtype)
-            and _need(problem, "krylov", "", C128, False) <= budget.capacity
-        ):
+        if _to_double(options, dtype) and _need(problem, "krylov", "", C128, False) <= budget.limit:
             notes.append(f"{why}; using double")
-            return _krylov(problem, options, C128, tol, budget, start, notes, v, spent)
+            return _krylov(problem, options, C128, tol, budget, start, notes, v, spent, probes)
         notes.append(why)
     info = _info("krylov", None, dtype, start, problem.omega.device, notes)
     info.error_estimate, info.estimate_seconds = error, spent
+    info.probes = tuple(probes)
     return Evolution(state, info)
-
-
-def _better(a: _split.Choice, sa: _split.Scheme, b: _split.Choice, sb: _split.Scheme) -> bool:
-    """Whether a beats b: meeting tol first, then fewer rotation layers at each one's
-    smallest n_sub (or, when neither meets it, the smaller estimate)."""
-    if a.meets != b.meets:
-        return a.meets
-    if a.meets:
-        return a.minimal * sa.stages < b.minimal * sb.stages
-    return a.error < b.error
-
-
-def _compare(
-    chosen: _split.Scheme, c: _split.Choice, other: _split.Scheme, o: _split.Choice
-) -> str:
-    return (
-        f"order {chosen.order} ({chosen.name}): n_sub {c.n_sub}, {c.minimal * chosen.stages}"
-        f" rotation layers a cell, against order {other.order}'s {o.minimal * other.stages}"
-    )
 
 
 @dataclass(frozen=True)
 class _Memory:
-    """`limit` refuses a run that can't fit (MemoryError); `capacity`, a figure that doesn't
-    change from call to call, is what the choices of method, order and precision weigh, so
-    they don't depend on how much memory happens to be free."""
+    """`limit` (80% of the free CUDA memory) refuses a run that can't fit (MemoryError), so the
+    choices of method, order and precision weigh it too: a fallback that `_fits` would refuse
+    isn't taken. `capacity` (80% of the total), the same on every call, sizes the checkpoint
+    path's slots."""
 
     limit: int
     capacity: int
@@ -468,6 +598,20 @@ def _too_big(need: int, budget: int, problem: Problem, what: str, dtype: torch.d
     )
 
 
+def _runs(probes: Sequence[Probe]) -> str:
+    """One attempt's error-control runs (one scheme, backend and dtype), without their
+    times."""
+    first = probes[0]
+    ns = ", ".join(str(probe.n) for probe in probes)
+    return f"error control ran {first.scheme} n = {ns} ({first.backend}, {first.dtype})"
+
+
+def _sync(device: torch.device) -> None:
+    """Waits for a CUDA device, so a probe's time is its run's."""
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
+
+
 def _reset_peak(device: torch.device) -> None:
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
@@ -492,6 +636,27 @@ def _check_options(options: EngineOptions) -> None:
         raise FormatError(
             f"max_memory must be a positive number of bytes, got {options.max_memory!r}"
         )
+    n_sub, order = options.n_sub, options.order
+    if (n_sub is None) != (order is None):
+        raise FormatError(
+            f"n_sub and order go together, got n_sub={n_sub!r} and order={order!r}; fix: give"
+            " both, or neither for the error control"
+        )
+    if n_sub is not None:
+        if not (isinstance(n_sub, int) and n_sub >= 1):
+            raise FormatError(f"n_sub must be a positive int, got {n_sub!r}")
+        if order not in (2, 4):
+            raise FormatError(f"order must be 2 or 4, got {order!r}")
+        if options.method not in ("auto", "split"):
+            raise FormatError(
+                f"n_sub and order are split's, got method={options.method!r}; fix: use"
+                " method='split'"
+            )
+        if options.tol is not None:
+            raise FormatError(
+                f"n_sub fixes split's steps, so no error control meets a tol, got"
+                f" tol={options.tol!r}; fix: drop tol, or n_sub and order for the error control"
+            )
 
 
 def _needs_grad(problem: Problem) -> bool:

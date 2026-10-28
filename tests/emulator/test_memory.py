@@ -63,15 +63,17 @@ def test_split_counts_its_arrays() -> None:
     blocks = kron.buffer_bytes(1, C128, 1, cells, backward=False)
     forward = v + 5 * state + phases + build + blocks + piece + readout
     assert split(20, 1) == _memory.OVERHEAD + forward
-    backward = 6 * state + 2 * phases + kron.buffer_bytes(1, C128, 1, cells, backward=True)
+    # The backward holds the phases once: the sweep applies their conjugates in place.
+    backward = 6 * state + phases + kron.buffer_bytes(1, C128, 1, cells, backward=True)
     backward += grad_piece + readout
-    assert split(20, 1, requires_grad=True) == _memory.OVERHEAD + backward
-    assert backward > forward - piece + grad_piece
-    ref = _split.RefBackend(20)
-    assert split(20, 1, requires_grad=True, backend="torch-ref") - split(
-        20, 1, requires_grad=True
-    ) == ref.buffer_bytes(1, C128, 1, _split.BLOCK, backward=True) - kron.buffer_bytes(
-        1, C128, 1, cells, backward=True
+    with_grad = max(forward - piece + grad_piece, backward)
+    assert split(20, 1, requires_grad=True) == _memory.OVERHEAD + with_grad
+    # At B = 4 the backward is the larger: each backend counts its own buffers there.
+    ref, wide_cells = _split.RefBackend(20), _split.block_cells(kron, 4)
+    assert split(20, 4, requires_grad=True, backend="torch-ref") - split(
+        20, 4, requires_grad=True
+    ) == ref.buffer_bytes(4, C128, 1, _split.BLOCK, backward=True) - kron.buffer_bytes(
+        4, C128, 1, wide_cells, backward=True
     )
     assert split(20, 1, dtype=C64) < split(20, 1)
     assert split(20, 4, shared_positions=False) > 4 * split(20, 1) - 4 * _memory.OVERHEAD
@@ -94,11 +96,14 @@ def test_complex64_counts_its_widened_chunks() -> None:
     single = split(20, 2, dtype=C64, requires_grad=True)
     kron = _split.KronBackend(20)
     cells = _split.block_cells(kron, 2)
-    wide = 16 * _precision.CHUNK
-    backward = 6 * state + 2 * 2 * (1 << 20) * 8 + wide
+    wide, phases = 16 * _precision.CHUNK, 2 * (1 << 20) * 8
+    backward = 6 * state + phases + wide
     backward += kron.buffer_bytes(2, C64, 1, cells, backward=True)
     backward += _memory.PIECE_BYTES[1] * _split.U_PIECE + _memory.READOUT * state
-    assert single == _memory.OVERHEAD + backward
+    forward = (8 << 20) + (4 << 20) + 5 * state + phases + 32 * _precision.CHUNK
+    forward += kron.buffer_bytes(2, C64, 1, cells, backward=False)
+    forward += _memory.PIECE_BYTES[1] * _split.U_PIECE + _memory.READOUT * state
+    assert single == _memory.OVERHEAD + max(forward, backward)
 
 
 def test_checkpointing_adds_its_buffers_and_marks() -> None:
@@ -151,10 +156,10 @@ def test_the_capacity_is_the_device_total_on_cuda(monkeypatch: pytest.MonkeyPatc
     assert _memory.capacity(torch.device("cpu")) == default_max_memory(torch.device("cpu"))
 
 
-def test_each_phase_array_counts_twice_with_a_gradient() -> None:
+def test_each_phase_array_counts_once_with_a_gradient() -> None:
     plain = split(20, 1, requires_grad=True)
     five = split(20, 1, requires_grad=True, phase_arrays=5)
-    assert five - plain == 2 * 3 * (16 << 20)  # three more arrays, and their conjugates
+    assert five - plain == 3 * (16 << 20)  # three more arrays; their conjugates aren't stored
 
 
 def test_the_checkpoint_plan_is_capped() -> None:

@@ -23,7 +23,9 @@ AMPLITUDE_MAX = "analog.rydberg_global.amplitude.max"
 OMEGA_MAX = 15.707  # cosmiq-ref-1's Ω maximum, on its 1e-3 grid
 T = [0.0, 0.08, 0.14, 0.22]
 WEIGHTS = torch.tensor([1.0, -0.5], dtype=F64)
-EXACT = Emulator(precision="double", observable=density())
+# tol well below the comparisons' rtol: the default tol bounds the state's error, not the
+# gradient's, so a gradient checked to 1e-6 needs a tighter run.
+EXACT = Emulator(precision="double", tol=1e-9, observable=density())
 
 
 class Pulse(cq.AnalogProgram):

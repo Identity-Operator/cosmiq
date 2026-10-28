@@ -144,10 +144,30 @@ class EngineOptions:
     """"auto": the reversible adjoint, falling back to checkpointing (at most 64 saved states)
     when the certificate fails. "none" refuses inputs that require grad."""
     tol: float | None = None
-    """The error target, (4/3)·‖ψ_n - ψ_2n‖₂ at the end of the run. None: 1e-6 in double,
-    1e-4 in single."""
+    """The error target, for `split` the Richardson estimate ‖ψ_n/2 - ψ_n‖₂/(2^p - 1) of the
+    kept run (with a margin) plus its rounding term. None: 1e-6 in double, 1e-4 in single."""
     max_memory: int | None = None
     """Bytes the engine may use. None: 80% of free GPU memory, or half the machine's RAM."""
+    n_sub: int | None = None
+    """`split`'s substeps per cell, taken as given with `order`: the error control doesn't
+    run, so `tol` is refused with it, and the report has no estimate. For a run that must take
+    the very steps of an earlier one, with its precision and backend: the front end's
+    checkpointed chunks recompute their forward this way, with the first forward's choices
+    (`_engine.repeat`)."""
+    order: Literal[2, 4] | None = None
+    """The split order that goes with `n_sub`: 2 for Strang, 4 for the fourth-order scheme."""
+
+
+@dataclass(frozen=True)
+class Probe:
+    """One run of `split`'s error control: ψ(T) at `n` substeps a cell."""
+
+    n: int
+    scheme: str
+    """"Strang", or the fourth-order scheme's name."""
+    backend: str
+    dtype: str
+    seconds: float
 
 
 @dataclass(eq=False)
@@ -165,7 +185,8 @@ class EngineInfo:
     re_estimated: bool
     """True when this run re-ran the error control."""
     estimate_seconds: float
-    """Time spent on the error control (step doubling costs about 3x one forward pass)."""
+    """Time spent on the error control's runs other than the one kept (`probes` lists them all,
+    the kept one too): about half one forward pass when the first probe pair meets tol."""
     wall_seconds: float
     peak_memory: int | None
     """Bytes, when the device reports it."""
@@ -175,6 +196,12 @@ class EngineInfo:
     """‖ψ₀^rebuilt - ψ₀‖₂ from the adjoint's backward sweep."""
     gradient_mode: str | None = None
     """"adjoint" or "checkpoint", once a backward pass has run."""
+    order: int | None = None
+    """The split order (2 for Strang, 4 for the fourth-order scheme), None otherwise."""
+    probes: tuple[Probe, ...] = ()
+    """Every run of the error control, in order, with its time (`split`, and a split attempt
+    before `krylov` or before complex128). The notes list them without the times, so that
+    the notes stay a function of the problem and the options."""
 
 
 @dataclass(eq=False)

@@ -91,7 +91,8 @@ class EmulationReport:
 
     @property
     def estimate_seconds(self) -> float:
-        """Time spent on the error control (step doubling costs about 3x one forward pass)."""
+        """Time spent on the error control: its probe runs other than the kept one (about half a
+        forward pass)."""
         return sum(info.estimate_seconds for info in self.engines)
 
     @property

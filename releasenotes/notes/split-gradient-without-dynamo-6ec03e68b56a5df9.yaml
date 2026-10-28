@@ -1,0 +1,10 @@
+---
+fixes:
+  - |
+    The first gradient run through ``split`` no longer imports ``torch._dynamo``, nor
+    ``torch.fx``'s symbolic shapes with sympy: on the CPU with torch 2.2, it takes 0.04 s
+    instead of 1.2 s. ``torch.utils.checkpoint`` imports ``torch._dynamo`` on its first call;
+    the closed-form single-atom factors are now built a piece at a time by a small autograd
+    Function of their own, which rebuilds each piece's graph in the backward pass, with
+    bitwise the same values and gradients. A gradient run in more than one chunk still
+    checkpoints each chunk, so it still imports them.
