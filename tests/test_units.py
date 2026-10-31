@@ -21,6 +21,7 @@ def test_the_multipliers_convert_into_us_um_and_rad_per_us() -> None:
     ("value", "text"),
     [
         (2.5 * MHz, "15.708 rad/µs (2π·2.500 MHz)"),
+        (2.4 * MHz, "15.080 rad/µs (2π·2.400 MHz)"),  # the docstring's example
         (-2.5 * MHz, "-15.708 rad/µs (-2π·2.500 MHz)"),
         (0.0, "0.000 rad/µs (2π·0.000 MHz)"),
         (-0.0, "0.000 rad/µs (2π·0.000 MHz)"),
@@ -44,6 +45,7 @@ def test_format_frequency_accepts_ints() -> None:
     [
         # 15.707 is the largest 0.001 step inside 2π·2.5 MHz: 2π·2.49985 MHz, not 2π·2.500.
         (15.707, 2.5 * MHz, "15.707 rad/µs (2π·2.4998 MHz)"),
+        (15.079, 2.4 * MHz, "15.079 rad/µs (2π·2.3999 MHz)"),  # cosmiq-ref-1's, the docstring's
         (2.5 * MHz, 15.707, "15.708 rad/µs (2π·2.5000 MHz)"),
         (15.708, 2.5 * MHz, "15.708 rad/µs (2π·2.50001 MHz)"),
         (-15.708, -2.5 * MHz, "-15.708 rad/µs (-2π·2.50001 MHz)"),

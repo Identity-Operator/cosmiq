@@ -4,14 +4,27 @@ documented ramp sampling. Pulser itself checks the same output in tests_upstream
 
 import json
 import math
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
 import pytest
 
-from cosmiq import CapabilityError
+from cosmiq import CapabilityError, FormatError
+from cosmiq.devices import get
 from cosmiq.export import to_pulser
-from reference._schedules import amplitude, batched, detuning, local, phase, schedule, with_channel
+from cosmiq.export._pulser import PULSER_C6
+from cosmiq.units import MHz
+from reference._schedules import (
+    amplitude,
+    batched,
+    detuning,
+    local,
+    phase,
+    schedule,
+    spec_with,
+    with_channel,
+)
 
 
 def _sequence(data: Any, **kwargs: Any) -> dict[str, Any]:
@@ -39,7 +52,7 @@ def _pulses(sequence: dict[str, Any]) -> list[dict[str, Any]]:
 def test_the_sequence_structure() -> None:
     sequence = _sequence(schedule())
     assert sequence["version"] == "1"
-    assert sequence["device"] == "MockDevice"
+    assert sequence["device"]["name"] == "cosmiq-ref-1"  # a device built from the target
     assert sequence["channels"] == {"rydberg_global": "rydberg_global"}
     assert sequence["variables"] == {}
     assert sequence["measurement"] is None
@@ -132,6 +145,66 @@ def test_the_batch_row() -> None:
     rows = with_channel(rows, amplitude(values=[[0.0, 1.0, 1.0, 0.0], [0.0, 2.0, 2.0, 0.0]]))
     first = _pulses(_sequence(rows, batch_index=1))[0]
     assert first["amplitude"]["waveforms"][1]["value"] == 2.0
+
+
+def test_the_device_carries_the_targets_c6_and_limits() -> None:
+    # N-2: not MockDevice, whose limits are none and whose C6 is fixed, but the target's.
+    device = _sequence(schedule())["device"]
+    ref = get("cosmiq-ref-1")
+    assert ref.species.c6 == PULSER_C6  # Pulser's level 70: the export's only C6
+    assert (device["rydberg_level"], device["is_virtual"], device["dimensions"]) == (70, True, 2)
+    assert (device["min_atom_distance"], device["max_atom_num"]) == (4.8, 120)
+    assert device["max_radial_distance"] is None  # Pulser's is a disc, cosmiq's a rectangle
+    assert device["max_sequence_duration"] == 5000
+    (channel,) = device["channels"]
+    assert channel["id"] == "rydberg_global"
+    assert channel["max_amp"] == 2.4 * MHz
+    assert channel["max_abs_detuning"] == 18 * MHz
+    assert (channel["clock_period"], channel["min_duration"], channel["max_duration"]) == (
+        4,
+        52,
+        5000,
+    )
+    assert "dmm_objects" not in device  # no local detuning, no DMM
+    (dmm,) = _sequence(schedule(weights=[1.0, 0.25]))["device"]["dmm_objects"]
+    assert (dmm["id"], dmm["bottom_detuning"], dmm["max_amp"]) == ("dmm_0", -18 * MHz, 0)
+    # A custom device: its own name and limits (an asymmetric Δ range as Pulser's |Δ| bound).
+    lab = spec_with(
+        {
+            "analog.rydberg_global.detuning.min": -300.0,
+            "timing.clock_period": 0.001,
+            "timing.min_segment": 0.01,
+            "geometry.min_spacing": 6.0,
+        },
+        device_id="lab",
+    )
+    custom = _sequence(schedule(device=None), spec=lab)["device"]
+    assert (custom["name"], custom["min_atom_distance"]) == ("lab", 6.0)
+    assert custom["channels"][0]["max_abs_detuning"] == 300.0
+    assert (custom["channels"][0]["clock_period"], custom["channels"][0]["min_duration"]) == (1, 10)
+    assert _sequence(replace(schedule(), device="lab"), spec=lab)["device"] == custom
+
+
+def test_the_device_must_be_known_and_representable() -> None:
+    with pytest.raises(FormatError, match="has no device, so the C6 and limits"):
+        to_pulser(schedule(device=None))
+    with pytest.raises(FormatError, match="'my-lab-qpu', which isn't a bundled device"):
+        to_pulser(schedule(device="my-lab-qpu"))
+    with pytest.raises(FormatError, match="targets 'cosmiq-ref-1', but spec= is 'lab'"):
+        to_pulser(schedule(), spec=spec_with({}, device_id="lab"))
+    with pytest.raises(TypeError, match="spec must be a DeviceSpec or None, not str"):
+        to_pulser(schedule(), spec="cosmiq-ref-1")  # type: ignore[arg-type]
+    # Pulser takes C6 from its Rydberg level only: another C6 is refused, never replaced.
+    other = spec_with({"species.c6": 862690.0}, device_id="lab")
+    with pytest.raises(CapabilityError, match=r"C6 = 862690.0 .* Pulser derives C6 from its"):
+        to_pulser(schedule(device=None), spec=other)
+    odd = spec_with({"timing.clock_period": 0.0025, "timing.min_segment": 0.05}, device_id="lab")
+    with pytest.raises(CapabilityError, match=r"whole nanoseconds, but lab@2\.0\.0's clock period"):
+        to_pulser(schedule(device=None), spec=odd)
+    flat = spec_with({"analog.rydberg_local": None}, device_id="lab")
+    assert to_pulser(schedule(device=None), spec=flat)
+    with pytest.raises(CapabilityError, match="no local detuning map"):
+        to_pulser(schedule(weights=[1.0, 0.0], device=None), spec=flat)
 
 
 def test_what_pulser_cant_take() -> None:

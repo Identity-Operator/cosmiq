@@ -154,7 +154,7 @@ model = NoiseModel({"laser.amplitude_sigma": 0.02})  # by hand, in NoiseModel.KE
 A calibration's keys are a fixed vocabulary, each with a unit and a range, checked when a spec
 loads: a typo is an error, not "no noise of that kind" (units may write µ as `u`, `µ` or `μ`).
 Its `valid_from` and `valid_until` are ISO 8601 times with a time zone, which is required:
-`2026-10-25T00:00:00Z`. `cosmiq-ref-1-ideal` has no noise, so `noise="device"` there gives
+`2026-10-31T00:00:00Z`. `cosmiq-ref-1-ideal` has no noise, so `noise="device"` there gives
 exactly the noiseless answer. A hand-built model with a `laser.detuning_offset_sigma` needs a
 `calibration_id=`, since the offset is drawn once per snapshot, from its id.
 
@@ -172,7 +172,7 @@ exactly the noiseless answer. A hand-built model with a `laser.detuning_offset_s
 | `local.weight_sigma`                         | T1   | each local weight cᵢ·(1 + σξ) per trajectory                               |
 | `local.crosstalk`                            | T1   | an atom within 1.5× the nearest-neighbour distance of an addressed atom gets that fraction of its δ |
 | `spam.false_positive`, `spam.false_negative` | T3   | g read as r with ε, r read as g with ε′, on shots and exactly on expectations |
-| `coherence.*`, `ramp.*`                      | –    | not modelled yet (Stage 6 and Stage 5); the report lists them as unused     |
+| `coherence.*`, `ramp.*`                      | –    | not modelled yet (Stage 6 and Stage 5); the report lists them as unused. cosmiq-ref-1's ramp corrections, at 52, 100 and 200 ns, are cosmiq's model, not a measurement: Ω reached = 1 − exp(−t/τ) at the ramp time t, with τ = 25 ns |
 
 **Two modes:**
 

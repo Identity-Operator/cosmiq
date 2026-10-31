@@ -51,6 +51,10 @@ class ScheduleData:
     local_weights: Floats | None  # [N] in [0, 1], or None
     device: str | None  # the target device id, or None for an untargeted schedule
     batch_size: int  # B >= 1
+    capabilities_version: str | None = None
+    """The device's capabilities version the schedule was checked against, as a document
+    recorded it (`formats.loads` keeps it, so a round trip keeps the digest); None when it
+    isn't known, and `formats.dumps` then writes the bundled device's own version."""
 
     @property
     def duration(self) -> float:

@@ -29,7 +29,7 @@ QUICK = os.environ.get("COSMIQ_TUTORIAL_QUICK") == "1"
 STEPS = 2 if QUICK else 40
 ATOMS = 4
 TARGET = [1, 0, 0, 1]  # r g g r, atom 0 first
-OMEGA_MAX = 15.7  # rad/µs: inside cosmiq-ref-1's 15.707, on its 0.001 rad/µs grid
+OMEGA_MAX = 15.0  # rad/µs: inside cosmiq-ref-1's 15.079, on its 0.001 rad/µs grid
 
 # 1. The block. Its drive_fn takes cosmiq's named parameters, as a cq.program's function does.
 # PennyLane owns the values: one tensor, in `names` order. Ω goes through a sigmoid, so no

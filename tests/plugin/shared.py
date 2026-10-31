@@ -18,7 +18,7 @@ T = (0.0, 0.052, 0.248, 0.3)
 """µs, on cosmiq-ref-1's 4 ns clock: a 52 ns ramp up, a plateau, a 52 ns ramp down."""
 NAMES = ("omega", "d0", "d1")
 THETA = (9.0, -4.0, 4.0)
-"""rad/µs: inside cosmiq-ref-1's limits (Ω ≤ 15.707, its slew 9 / 0.052 < 200)."""
+"""rad/µs: inside cosmiq-ref-1's limits (Ω ≤ 15.079, its slew 9 / 0.052 < 200)."""
 
 
 def drive(p: Mapping[str, torch.Tensor]) -> cq.GlobalDrive:

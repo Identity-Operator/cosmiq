@@ -9,7 +9,7 @@ pip install cosmiq
 ```
 
 Plain numbers mean µs, µm and rad/µs. The multipliers in `cosmiq.units` convert into them:
-`2.5 * MHz` is 2π·2.5 rad/µs. [Conventions](conventions.md) has the Hamiltonian, the signs and
+`1.5 * MHz` is 2π·1.5 rad/µs. [Conventions](conventions.md) has the Hamiltonian, the signs and
 the units in full.
 
 ## A first program
@@ -94,7 +94,7 @@ the parameters behind the bad value:
 ```python
 too_strong = Sweep()
 with torch.no_grad():
-    too_strong.omega.fill_(3.0 * MHz)  # above cosmiq-ref-1's 2π·2.5 MHz
+    too_strong.omega.fill_(3.0 * MHz)  # above cosmiq-ref-1's 2π·2.4 MHz
 try:
     too_strong.to_target("cosmiq-ref-1")
 except cq.ConstraintError as error:
@@ -166,13 +166,13 @@ class Safe(cq.AnalogProgram):
 
 
 safe = Safe().to_target("cosmiq-ref-1")
-print(safe.omega.high)  # 15.707: the largest 1e-3 step inside 2π·2.5 MHz
+print(safe.omega.high)  # 15.079: the largest 1e-3 step inside 2π·2.4 MHz
 ```
 
 Without `bounded`, a value very close to a limit can still cross it when it's rounded to the
 device's resolution. That's reported as a violation caused by rounding, never clamped. The limit
-itself can be such a value: `2.5 * MHz`, exactly cosmiq-ref-1's Ω maximum, rounds to 15.708 and
-fails R6, so the largest Ω to play there is 15.707.
+itself can be such a value: `2.4 * MHz`, exactly cosmiq-ref-1's Ω maximum, rounds to 15.080 and
+fails R6, so the largest Ω to play there is 15.079.
 
 ## Without a device
 

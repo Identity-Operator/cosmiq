@@ -1,0 +1,20 @@
+---
+features:
+  - |
+    ``cosmiq.ScheduleData`` and ``cosmiq.Schedule`` have a ``capabilities_version`` field
+    (default ``None``): the device's capabilities version a schedule was checked against.
+    ``Schedule.from_data`` keeps it and ``to_data`` writes it back; ``devices.discretize`` sets
+    it to the target's.
+fixes:
+  - |
+    ``formats.loads`` kept only the device's id, so ``dumps(loads(text))`` wrote the local
+    capabilities version and changed the digest. It now keeps the document's version, through
+    a ``Schedule`` too, so the digest survives a round trip, and so does the text of a
+    document written without a Jacobian (which ``loads`` doesn't return) and without
+    indentation. A document for a bundled device whose version here differs still loads, so
+    it can be checked against the limits in force, with a ``UserWarning`` that says so.
+upgrade:
+  - |
+    ``formats.loads`` refuses (``FormatError``) a schedule document that names a bundled
+    device without its ``capabilities_version``: the limits it was checked against would be
+    unknown. cosmiq always writes the version for a bundled device.

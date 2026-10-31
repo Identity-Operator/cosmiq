@@ -20,7 +20,7 @@ from cosmiq.results import RYDBERG
 F64 = torch.float64
 REF = "cosmiq-ref-1"
 AMPLITUDE_MAX = "analog.rydberg_global.amplitude.max"
-OMEGA_MAX = 15.707  # cosmiq-ref-1's Ω maximum, on its 1e-3 grid
+OMEGA_MAX = 15.079  # cosmiq-ref-1's Ω maximum (D44), on its 1e-3 grid
 T = [0.0, 0.08, 0.14, 0.22]
 WEIGHTS = torch.tensor([1.0, -0.5], dtype=F64)
 # tol well below the comparisons' rtol: the default tol bounds the state's error, not the
@@ -335,18 +335,18 @@ def test_at_an_optimum_on_the_limit_the_sign_is_right() -> None:
 
 
 def test_a_clamp_limit_too_tight_for_the_step_or_a_value_outside_is_refused() -> None:
-    narrow = pulse(omega=OMEGA_MAX, mode="clamp", low=15.6)
+    narrow = pulse(omega=OMEGA_MAX, mode="clamp", low=14.972)
     with pytest.raises(
         FormatError,
-        match=r"a step of 0.1 doesn't fit inside omega\.raw's limits \(15\.6, 15\.707\) at "
-        r"15\.707: .* two steps on one side; fix: a step= of at most 0\.0356667",
+        match=r"a step of 0.1 doesn't fit inside omega\.raw's limits \(14\.972, 15\.079\) at "
+        r"15\.079: .* two steps on one side; fix: a step= of at most 0\.0356667",
     ):
         estimate(narrow, weighted, method="spsa", emulator=EXACT)
     outside = pulse(omega=10.0, mode="clamp")
     with torch.no_grad():
         outside.omega.raw.fill_(16.0)
     with pytest.raises(
-        FormatError, match=r"omega\.raw = 16\.0 is outside its limits \(0\.0, 15\.707\)"
+        FormatError, match=r"omega\.raw = 16\.0 is outside its limits \(0\.0, 15\.079\)"
     ):
         estimate(outside, weighted, method="finite-diff", emulator=EXACT)
     below = pulse(omega=10.0, mode="clamp", low=5.0)

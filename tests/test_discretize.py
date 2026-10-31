@@ -28,7 +28,7 @@ from cosmiq.devices import (
     discretize,
     get,
 )
-from cosmiq.devices._discretize import round_tensor, round_to
+from cosmiq.devices._discretize import round_schedule, round_tensor, round_to
 from reference._schedules import spec_with
 
 REF = get("cosmiq-ref-1")
@@ -67,18 +67,26 @@ def test_an_on_grid_schedule_is_unchanged() -> None:
 
 def test_times_round_half_to_even_onto_the_clock() -> None:
     # 0.25 µs and 0.05 µs are 62.5 and 12.5 clock periods; 0.75 µs is 187.5.
-    out, report = discretize(_schedule(times=(0.0, 0.05, 0.75, 1.0)), REF)
+    out, report = round_schedule(_schedule(times=(0.0, 0.05, 0.75, 1.0)), REF)
     assert out.channels["amplitude"].times == (0.0, 0.048, 0.752, 1.0)
     assert out.channels["phase"].times == (0.0, 0.5, 1.0)
     assert Rounding("time", "amplitude.t[1]", 0.05, 0.048) in report.roundings
     assert report.max_shift["time"] == pytest.approx(0.002)
     out, _ = discretize(_schedule(times=(0.0, 0.25, 0.75, 1.0)), REF)
     assert out.channels["amplitude"].times == (0.0, 0.248, 0.752, 1.0)
+    # 0.102 and 0.154 µs are 25.5 and 38.5 periods: ties go to 26 and 38, so a 52 ns
+    # segment becomes 48 ns. discretize itself refuses that (N-14), blaming the rounding and
+    # saying how to avoid it (N-11).
+    with pytest.raises(ConstraintError) as raised:
+        discretize(_schedule(times=(0.0, 0.102, 0.154, 1.0)), REF)
+    (short,) = raised.value.violations
+    assert (short.rule, short.caused_by_rounding) == ("R13", True)
+    assert str(short.fix).startswith("rounding onto the 0.004 µs clock shortened it")
 
 
 def test_values_round_onto_their_resolutions() -> None:
-    out, report = discretize(_schedule(omega=OMEGA_MAX, phase=0.12345678), REF)
-    assert out.channels["amplitude"].values.tolist() == [[0.0, 15.708, 15.708, 0.0]]
+    out, report = round_schedule(_schedule(omega=OMEGA_MAX, phase=0.12345678), REF)
+    assert out.channels["amplitude"].values.tolist() == [[0.0, 15.08, 15.08, 0.0]]
     assert out.channels["phase"].values.tolist() == [[0.0, 0.123457]]
     assert [r.where for r in report.roundings] == ["amplitude.v[1]", "amplitude.v[2]", "phase.v[1]"]
     assert {r.kind for r in report.roundings} == {"value"}
@@ -86,9 +94,25 @@ def test_values_round_onto_their_resolutions() -> None:
 
 def test_rounding_past_a_limit_is_reported_as_caused_by_rounding() -> None:
     schedule = _schedule(omega=OMEGA_MAX)
-    out, _ = discretize(schedule, REF)
-    violations = check(out.to_data(), REF, rounded_from=schedule.to_data())
-    assert [(v.rule, v.caused_by_rounding) for v in violations] == [("R6", True), ("R6", True)]
+    with pytest.raises(ConstraintError) as raised:
+        discretize(schedule, REF)
+    found = raised.value.violations
+    assert [(v.rule, v.caused_by_rounding) for v in found] == [("R6", True), ("R6", True)]
+    out, _ = round_schedule(schedule, REF)
+    assert check(out.to_data(), REF, rounded_from=schedule.to_data()) == found
+
+
+def test_a_label_always_means_a_passing_check() -> None:
+    # N-14: discretize labels a schedule only after check finds nothing; a schedule that
+    # breaks a rule (here Ω = 500 rad/µs, far past R6) raises instead of coming back labelled.
+    with pytest.raises(ConstraintError) as raised:
+        discretize(_schedule(omega=500.0), REF)
+    assert {v.rule for v in raised.value.violations} == {"R6", "R10"}
+    assert not any(v.caused_by_rounding for v in raised.value.violations)
+    labelled = Schedule.from_drive(Register([(-3.0, 0.0), (3.0, 0.0)]), _drive(), device="lab")
+    out, _ = discretize(labelled, REF)  # checked for cosmiq-ref-1, so labelled for it
+    assert out.device == "cosmiq-ref-1"
+    assert check(out, REF) == []
 
 
 def test_value_rounding_is_straight_through() -> None:
@@ -140,7 +164,9 @@ def test_atoms_that_rounding_merges_raise() -> None:
     assert str(raised.value).splitlines() == [
         "1 device rule broken",
         "[R3] atoms q0, q1 land on the same point after rounding to the 0.05 µm position grid",
-        "  fix: space the atoms at least 5 µm apart",
+        "  fix: rounding onto the 0.05 µm position grid made them meet: put the positions on "
+        "that grid first, at least 4.800 µm apart, or space them at least 4.871 µm apart "
+        "before rounding (rounding moves a distance by at most √2 grid steps)",
     ]
 
 
@@ -175,7 +201,7 @@ def test_exact_raises_on_any_rounding() -> None:
     ]
     assert str(raised.value).startswith("5 device rules broken\n[R12] amplitude.t[1] = 0.1001")
     first = raised.value.violations[0]
-    assert first.device == "cosmiq-ref-1@1.0.0"
+    assert first.device == "cosmiq-ref-1@2.0.0"
     assert first.value == 0.1001
     assert first.limit == 0.004
     assert first.unit == "µs"
@@ -194,7 +220,7 @@ def test_a_batch_names_its_rows() -> None:
 
 
 def test_discretising_twice_rounds_nothing_more() -> None:
-    once, _ = discretize(_schedule(omega=OMEGA_MAX, times=(0.0, 0.25, 0.75, 1.0)), REF)
+    once, _ = discretize(_schedule(omega=15.0791, times=(0.0, 0.25, 0.75, 1.0)), REF)
     twice, report = discretize(once, REF)
     assert report.roundings == ()
     assert torch.equal(twice.channels["amplitude"].values, once.channels["amplitude"].values)

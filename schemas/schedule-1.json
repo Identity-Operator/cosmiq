@@ -59,7 +59,7 @@
     },
     "DeviceRef": {
       "additionalProperties": false,
-      "description": "The device the schedule was discretised and checked for.",
+      "description": "The device the schedule was discretised and checked for, with the capabilities\nversion it was checked against. cosmiq labels a schedule only after its check passed (a\nprogram's forward, devices.discretize); Schedule.from_drive(device=...) and a hand-built\nScheduleData name a device without a check, so check a document from elsewhere before\ntrusting it (devices.check refuses one labelled for another device).",
       "properties": {
         "capabilities_version": {
           "anyOf": [

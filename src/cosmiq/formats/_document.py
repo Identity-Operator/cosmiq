@@ -25,13 +25,22 @@ def slot_index(data: ScheduleData) -> SlotIndex:
     ]
 
 
-def _device(device_id: str | None) -> dict[str, Any] | None:
-    if device_id is None:
-        return None
+def bundled_version(device_id: str) -> str | None:
+    """The capabilities version of the bundled device `device_id`, or None if it isn't one."""
     from cosmiq.devices._registry import available, cached
 
-    version = cached(device_id).device.capabilities_version if device_id in available() else None
-    return {"id": device_id, "capabilities_version": version}
+    return cached(device_id).device.capabilities_version if device_id in available() else None
+
+
+def _device(data: ScheduleData) -> dict[str, Any] | None:
+    """The device section: the schedule's own capabilities version (a loaded document's), or
+    else the bundled device's (N-8)."""
+    if data.device is None:
+        return None
+    version = data.capabilities_version
+    if version is None:
+        version = bundled_version(data.device)
+    return {"id": data.device, "capabilities_version": version}
 
 
 def skeleton(data: ScheduleData) -> dict[str, Any]:
@@ -66,7 +75,7 @@ def skeleton(data: ScheduleData) -> dict[str, Any]:
             "positions": data.positions.tolist(),
             "labels": list(data.labels),
         },
-        "device": _device(data.device),
+        "device": _device(data),
         "channels": channels,
         "local_weights": None if data.local_weights is None else data.local_weights.tolist(),
         "slots": [f"{name}.v[{k}]" for name, k in slot_index(data)],
@@ -130,6 +139,15 @@ def from_document(doc: ScheduleDocument) -> ScheduleData:
         raise FormatError("the digest doesn't match the skeleton")
     if doc.jacobian is not None:
         _check_jacobian(doc.jacobian, len(doc.rows), width)
+    device = shape.device
+    if device is not None and device.capabilities_version is None:
+        local = bundled_version(device.id)
+        if local is not None:
+            raise FormatError(
+                f"the document names the bundled device {device.id!r} without its "
+                f"capabilities_version, so the limits it was checked against are unknown; "
+                f"fix: add the version it was written for (this cosmiq's is {local!r})"
+            )
 
     table = np.asarray(doc.rows, dtype=np.float64).reshape(len(doc.rows), width)
     channels: dict[ChannelName, ChannelData] = {}
@@ -153,8 +171,9 @@ def from_document(doc: ScheduleDocument) -> ScheduleData:
         local_weights=None
         if shape.local_weights is None
         else np.asarray(shape.local_weights, dtype=np.float64),
-        device=None if shape.device is None else shape.device.id,
+        device=None if device is None else device.id,
         batch_size=len(doc.rows),
+        capabilities_version=None if device is None else device.capabilities_version,
     )
     validate(data)
     return data

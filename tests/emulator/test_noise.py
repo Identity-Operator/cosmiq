@@ -62,12 +62,12 @@ def test_from_spec_reads_the_stage_2_keys_and_lists_the_rest() -> None:
     assert set(model.unused) == {
         "coherence.t1_rydberg",
         "coherence.dephasing_rate",
-        "ramp.rabi_correction_50ns",
-        "ramp.rabi_correction_75ns",
+        "ramp.rabi_correction_52ns",
         "ramp.rabi_correction_100ns",
+        "ramp.rabi_correction_200ns",
     }
     assert "Stage 6" in model.unused["coherence.t1_rydberg"]
-    assert "Stage 5" in model.unused["ramp.rabi_correction_50ns"]
+    assert "Stage 5" in model.unused["ramp.rabi_correction_52ns"]
     assert not model.is_empty
     assert model.stochastic(has_local=False)
     ideal = NoiseModel.from_spec(get("cosmiq-ref-1-ideal"))
@@ -367,7 +367,7 @@ def test_the_ideal_device_gives_exactly_the_noiseless_answer() -> None:
         assert torch.equal(noisy.expectations[name], clean.expectations[name])
     assert noisy.report.trajectories == 1
     assert noisy.report.noise_used == ()
-    assert noisy.report.calibration_id == "cosmiq-ref-1-ideal/2026-10-25T00:00Z"
+    assert noisy.report.calibration_id == "cosmiq-ref-1-ideal/2026-10-31T00:00Z"
     shots = DENSE.run(ideal, shots=20, noise="device", seed=3).shots
     same = DENSE.run(ideal, shots=20, seed=3).shots
     assert shots is not None

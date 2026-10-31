@@ -8,6 +8,7 @@ canonical skeleton. Slots are the `free` values, in CHANNEL_ORDER then index ord
 """
 
 import json
+import warnings
 from collections.abc import Mapping
 from typing import Any, Literal
 
@@ -82,7 +83,16 @@ def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 def loads(text: str) -> ScheduleData | DeviceSpec:
     """Parse either format (by its "format" field). Raises FormatError: unknown fields in
-    physics content, NaN or inf, size limits, a digest mismatch.
+    physics content, NaN or inf, size limits, a digest mismatch, a bundled device named
+    without its capabilities version.
+
+    A schedule keeps the device's `capabilities_version` it was written with
+    (`ScheduleData.capabilities_version`), so the digest always survives a round trip, and
+    `dumps(loads(text)) == text` for a document written without a Jacobian (which `loads`
+    doesn't return) and without indentation. When it names a bundled device whose version
+    here differs, `loads` still returns it (a re-check against the limits in force is the
+    point of loading it) and warns with a UserWarning: check it again before running it
+    (N-8).
 
     `cosmiq.device/1` documents carry their format as "spec_format" (the DeviceSpec field)."""
     if not isinstance(text, str):
@@ -99,7 +109,9 @@ def loads(text: str) -> ScheduleData | DeviceSpec:
         raise FormatError("a cosmiq document is a JSON object")
     try:
         if doc.get("format") == SCHEDULE_FORMAT:
-            return _document.from_document(ScheduleDocument.model_validate(doc))
+            data = _document.from_document(ScheduleDocument.model_validate(doc))
+            _warn_on_another_version(data)
+            return data
         if doc.get("spec_format") == DEVICE_FORMAT:
             return DeviceSpec.model_validate(doc)
     except ValueError as error:
@@ -110,6 +122,20 @@ def loads(text: str) -> ScheduleData | DeviceSpec:
     raise FormatError(
         f"unknown format {found!r}; this cosmiq reads {SCHEDULE_FORMAT} and {DEVICE_FORMAT}"
     )
+
+
+def _warn_on_another_version(data: ScheduleData) -> None:
+    if data.device is None or data.capabilities_version is None:
+        return
+    local = _document.bundled_version(data.device)
+    if local is not None and local != data.capabilities_version:
+        warnings.warn(
+            f"this document was written for {data.device}@{data.capabilities_version}, but "
+            f"this cosmiq's {data.device} is {local}: its limits may differ; check it again "
+            f"before running it (cosmiq.devices.check)",
+            UserWarning,
+            stacklevel=3,
+        )
 
 
 def schema(kind: Literal["schedule", "device"]) -> dict[str, Any]:

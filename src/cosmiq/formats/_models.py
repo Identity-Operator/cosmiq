@@ -43,7 +43,11 @@ class RegisterModel(BaseModel):
 
 
 class DeviceRef(BaseModel):
-    """The device the schedule was discretised and checked for."""
+    """The device the schedule was discretised and checked for, with the capabilities
+    version it was checked against. cosmiq labels a schedule only after its check passed (a
+    program's forward, devices.discretize); Schedule.from_drive(device=...) and a hand-built
+    ScheduleData name a device without a check, so check a document from elsewhere before
+    trusting it (devices.check refuses one labelled for another device)."""
 
     model_config = _PHYSICS
     id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]*$", max_length=128)

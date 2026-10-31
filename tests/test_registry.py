@@ -3,6 +3,7 @@ intended."""
 
 import json
 import math
+import re
 from datetime import UTC, datetime
 from importlib import resources
 from typing import Any
@@ -11,11 +12,9 @@ import pytest
 
 from cosmiq.devices import DeviceSpec, available, get, strictest
 from cosmiq.devices._registry import STRICT_ID, envelope
+from cosmiq.units import MHz
 
-DISCLAIMER = (
-    "a synthetic reference device built from published averages; it does not model any "
-    "vendor's machine"
-)
+DISCLAIMER = "a synthetic reference device; it does not model any vendor's machine"
 REF = "cosmiq-ref-1"
 
 
@@ -42,10 +41,11 @@ def test_the_three_reference_devices_are_bundled() -> None:
         spec = get(name)
         assert isinstance(spec, DeviceSpec)
         assert spec.device.id == name
-        assert spec.ref == f"{name}@1.0.0"
+        assert spec.ref == f"{name}@2.0.0"
         assert DISCLAIMER in spec.device.description
         assert spec.calibration.id.startswith(f"{name}/")
-        assert spec.calibration.valid_from == datetime(2026, 10, 25, tzinfo=UTC)
+        assert spec.calibration.valid_from == datetime(2026, 10, 31, tzinfo=UTC)
+        assert spec.calibration.id == f"{name}/2026-10-31T00:00Z"
 
 
 def test_get_names_the_available_devices() -> None:
@@ -73,18 +73,19 @@ def test_the_stored_limits_are_exact() -> None:
     detuning = spec.analog.rydberg_global.detuning
     local = spec.analog.rydberg_local
     assert local is not None
-    assert amplitude.max == 15.707963267948966 == 2 * math.pi * 2.5
-    assert detuning.max == 125.66370614359172 == 2 * math.pi * 20 == -detuning.min
-    assert local.min == -125.66370614359172
+    # D44: our own limits, stored exactly.
+    assert amplitude.max == 15.079644737231007 == 2.4 * MHz
+    assert detuning.max == 113.09733552923255 == 18 * MHz == -detuning.min
+    assert local.min == -113.09733552923255 == -18 * MHz
     assert local.max == 0.0
     assert spec.species.c6 == 5420158.53
     assert spec.species.c6_source == "Pulser's table, n = 70, computed with ARC"
     assert (spec.geometry.half_width, spec.geometry.half_height) == (37.5, 37.5)
-    assert spec.geometry.max_atoms == 100
-    assert spec.geometry.min_spacing == 5.0
+    assert spec.geometry.max_atoms == 120
+    assert spec.geometry.min_spacing == 4.8
     assert spec.geometry.position_resolution == 0.05
     assert (spec.timing.clock_period, spec.timing.min_segment) == (0.004, 0.052)
-    assert spec.timing.max_duration == 6.0
+    assert spec.timing.max_duration == 5.0
     assert (amplitude.slew_max, detuning.slew_max, local.slew_max) == (200.0, 2000.0, 1000.0)
     assert (amplitude.resolution, detuning.resolution, local.resolution) == (1e-3, 1e-6, 1e-6)
     assert spec.analog.rydberg_global.phase.resolution == 1e-6
@@ -92,7 +93,8 @@ def test_the_stored_limits_are_exact() -> None:
         -50.0,
         50.0,
     )
-    assert local.max_sites == 100
+    assert local.max_sites == 120
+    assert local.min_spacing == 4.8
     # R13 is a whole number of clock periods, so rounding never shortens it.
     assert spec.timing.min_segment / spec.timing.clock_period == pytest.approx(13)
 
@@ -101,9 +103,9 @@ def test_every_limit_records_its_provenance() -> None:
     for name in available():
         raw = _raw(name)
         limits = _leaves({key: raw[key] for key in ("geometry", "timing", "analog")})
-        limits = {path: value for path, value in limits.items() if path != "geometry.dimensions"}
         provenance = raw["provenance"]
-        assert set(limits) | {"species.c6", "calibration"} == set(provenance), name
+        physics = {"species.atom", "species.rydberg_state", "species.c6", "geometry.dimensions"}
+        assert set(limits) | physics | {"calibration"} == set(provenance), name
         assert all(text.strip() for text in provenance.values())
 
 
@@ -134,6 +136,28 @@ def test_the_variants_differ_only_where_intended() -> None:
             assert new == old / 2, key
 
 
+def test_the_ramp_corrections_follow_their_stated_model() -> None:
+    # D44: not a vendor's table, but 1 - exp(-t/τ) at ramp times the 4 ns clock can play
+    # (52 ns is the minimum segment), rounded to 4 decimals; τ is stated in each source.
+    spec = get(REF)
+    ramps = {k: v for k, v in spec.calibration.values.items() if k.startswith("ramp.")}
+    assert set(ramps) == {f"ramp.rabi_correction_{t}ns" for t in (52, 100, 200)}
+    for key, entry in ramps.items():
+        found = re.search(r"τ = (\d+) ns", entry.source or "")
+        assert found is not None, key
+        tau = float(found.group(1))
+        t = float(key.removeprefix("ramp.rabi_correction_").removesuffix("ns"))
+        assert entry.value == round(1 - math.exp(-t / tau), 4), key
+        periods = t / 1000 / spec.timing.clock_period
+        assert periods == pytest.approx(round(periods))  # on the clock
+        assert t / 1000 >= spec.timing.min_segment
+    assert [ramps[f"ramp.rabi_correction_{t}ns"].value for t in (52, 100, 200)] == [
+        0.8751,
+        0.9817,
+        0.9997,
+    ]
+
+
 def test_every_calibration_value_has_a_unit_and_a_source() -> None:
     values = get(REF).calibration.values
     assert len(values) == 18
@@ -151,7 +175,7 @@ def test_the_strict_envelope() -> None:
     # The bundled devices share their limits, so the envelope is cosmiq-ref-1's limits.
     for section in ("geometry", "timing", "analog", "species"):
         assert getattr(env, section) == getattr(ref, section)
-    assert "cosmiq-ref-1@1.0.0" in env.device.description
+    assert "cosmiq-ref-1@2.0.0" in env.device.description
 
 
 def test_the_envelope_takes_every_limit_at_once() -> None:
@@ -168,7 +192,7 @@ def test_the_envelope_takes_every_limit_at_once() -> None:
     env = envelope([ref, other])
     assert env.geometry.max_atoms == 10
     assert env.geometry.half_width == 37.5
-    assert env.geometry.min_spacing == 5.0
+    assert env.geometry.min_spacing == 4.8
     assert env.geometry.requires_layout is True
     assert env.timing.clock_period == 0.004
     assert env.timing.max_duration == 4.0

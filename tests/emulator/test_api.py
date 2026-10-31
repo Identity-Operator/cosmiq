@@ -80,7 +80,7 @@ def test_a_targeted_program_runs_on_its_device_and_matches_the_reference() -> No
     result = DENSE.run(schedule, observables=[density(), correlation()], keep_state=True)
     report = result.report
     assert (report.device, report.dt, report.n_cells, report.batch_size) == (
-        "cosmiq-ref-1@1.0.0",
+        "cosmiq-ref-1@2.0.0",
         0.004,
         50,
         1,
@@ -139,7 +139,7 @@ def test_the_device_comes_from_the_target_or_spec() -> None:
     schedule = targeted()
     with pytest.raises(FormatError, match="'lab-device', which isn't a bundled device; fix"):
         DENSE.run(schedule)
-    assert DENSE.run(schedule, spec=custom).report.device == "lab-device@1.0.0"
+    assert DENSE.run(schedule, spec=custom).report.device == "lab-device@2.0.0"
     with pytest.raises(FormatError, match="targets 'lab-device', but spec= is 'cosmiq-ref-1'"):
         DENSE.run(schedule, spec=REF)
     with pytest.raises(TypeError, match="spec must be a DeviceSpec, not str"):
@@ -771,4 +771,4 @@ def test_the_guides_first_example_runs(capsys: pytest.CaptureFixture[str]) -> No
     guide = Path(__file__).resolve().parents[2] / "docs" / "emulator.md"
     first = re.findall(r"```python\n(.*?)```", guide.read_text(encoding="utf-8"), re.S)[0]
     exec(compile(first, str(guide), "exec"), {})  # noqa: S102 (our own document)
-    assert "emulation on cosmiq-ref-1@1.0.0" in capsys.readouterr().out
+    assert "emulation on cosmiq-ref-1@2.0.0" in capsys.readouterr().out

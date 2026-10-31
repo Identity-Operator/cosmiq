@@ -170,7 +170,9 @@ def validate(data: ScheduleData) -> ScheduleData:
     weights = None
     if data.local_weights is not None:
         weights = _weights(data.local_weights, len(labels))
-    return ScheduleData(positions, labels, channels, weights, data.device, batch)
+    return ScheduleData(
+        positions, labels, channels, weights, data.device, batch, data.capabilities_version
+    )
 
 
 def _channel(name: ChannelName, data: ChannelData, batch: int) -> ChannelData:

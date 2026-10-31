@@ -60,6 +60,11 @@ class Schedule:
     local_weights: tuple[float, ...] | None
     device: str | None
     batch_size: int
+    capabilities_version: str | None = None
+    """The capabilities version of `device` the schedule was checked against: kept from a
+    document by `from_data` (and `to_data` writes it back), set to the target's by
+    discretisation, which checks against it; None for a schedule nothing checked yet
+    (`from_drive`), for which `formats.dumps` writes the bundled device's own version."""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "channels", MappingProxyType(dict(self.channels)))
@@ -141,6 +146,7 @@ class Schedule:
             local_weights=None if weights is None else np.array(weights, dtype=np.float64),
             device=self.device,
             batch_size=self.batch_size,
+            capabilities_version=self.capabilities_version,
         )
 
     @classmethod
@@ -149,7 +155,7 @@ class Schedule:
 
         Runs the same structural checks as `from_drive` (RD, RF, RT, R15, R16, shapes;
         cosmiq._structure) and raises FormatError, so every Schedule keeps the same
-        invariants."""
+        invariants. The device label and its capabilities version are kept as they are."""
         clean = validate(data)
         channels = {
             name: Channel(
@@ -161,7 +167,8 @@ class Schedule:
         if clean.local_weights is not None:
             weights = tuple(float(c) for c in clean.local_weights)
         register = Register(clean.positions, clean.labels)
-        return cls(register, channels, weights, clean.device, clean.batch_size)
+        version = clean.capabilities_version
+        return cls(register, channels, weights, clean.device, clean.batch_size, version)
 
     def _with_values(self, values: dict[ChannelName, torch.Tensor]) -> "Schedule":
         """The same schedule with new channel values, keeping the autograd graph (the

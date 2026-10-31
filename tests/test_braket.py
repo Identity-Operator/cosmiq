@@ -60,11 +60,11 @@ def test_a_program_without_local_detuning() -> None:
 
 
 def test_si_values_are_clean_decimals() -> None:
-    data = with_channel(schedule(), amplitude([0.0, 0.248, 0.752, 1.0], [0.0, 15.707, 15.707, 0.0]))
+    data = with_channel(schedule(), amplitude([0.0, 0.248, 0.752, 1.0], [0.0, 15.079, 15.079, 0.0]))
     (drive,) = to_braket_ahs(data)["hamiltonian"]["drivingFields"]
     assert _series(drive["amplitude"]) == (
         [0.0, 2.48e-7, 7.52e-7, 1e-6],
-        [0.0, 1.5707e7, 1.5707e7, 0.0],
+        [0.0, 1.5079e7, 1.5079e7, 0.0],
     )
 
 
@@ -144,19 +144,24 @@ def test_the_rewrite_is_rechecked_against_the_global_limits() -> None:
 
 def test_a_spec_rechecks_custom_devices() -> None:
     deep = local([0.0, 0.2, 0.8, 1.0], [0.0, -120.0, -120.0, 0.0])
-    data = with_channel(schedule(weights=[1.0, 0.0], device="my-lab-qpu"), deep)
+    data = with_channel(schedule(weights=[1.0, 0.0], device=None), deep)
     data = with_channel(data, detuning(values=[-10.0, 10.0]))
     ref = get("cosmiq-ref-1")
     with pytest.raises(ConstraintError) as raised:
         to_braket_ahs(data, spec=ref)
-    assert {v.device for v in raised.value.violations} == {"cosmiq-ref-1@1.0.0"}
-    # The spec wins over the schedule's own (bundled) device, both ways.
+    assert {v.device for v in raised.value.violations} == {"cosmiq-ref-1@2.0.0"}
     wide = spec_with({"analog.rydberg_global.detuning.min": -300.0}, device_id="my-lab-qpu")
     assert to_braket_ahs(data, spec=wide)["hamiltonian"]["localDetuning"]
+    mine = replace(data, device="my-lab-qpu")
+    assert to_braket_ahs(mine, spec=wide)["hamiltonian"]["localDetuning"]
     targeted = replace(data, device="cosmiq-ref-1")
-    assert to_braket_ahs(targeted, spec=wide)["hamiltonian"]["localDetuning"]
     with pytest.raises(ConstraintError):
         to_braket_ahs(targeted)
+    # N-14: a label names the device a schedule was checked for, so another device's spec
+    # is refused, both ways, rather than winning over it.
+    for schedule_for, spec in ((targeted, wide), (mine, ref)):
+        with pytest.raises(FormatError, match=r"this schedule targets .* but spec= is"):
+            to_braket_ahs(schedule_for, spec=spec)
 
 
 def test_the_recheck_reads_the_exported_row() -> None:

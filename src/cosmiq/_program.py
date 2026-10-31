@@ -33,6 +33,7 @@ from cosmiq._waveforms import finite
 from cosmiq._wire import ChannelName, ScheduleData
 from cosmiq.devices import _check as _device_check
 from cosmiq.devices import _discretize as _device_discretize
+from cosmiq.devices._check import grid_inside as _grid_inside
 from cosmiq.devices._spec import DeviceSpec
 
 UNKNOWN_WITHOUT_AUTOGRAD = "unknown (evaluated without autograd)"
@@ -45,6 +46,8 @@ or tensor inputs moves it (a captured tensor, or a zero gradient)."""
 
 _Candidates = list[tuple[str, torch.Tensor]]
 _Static = tuple[DeviceSpec, Hashable]
+_TIME_RULES = frozenset({"RT", "R12", "R13", "R14", "R15"})
+"""Rules on breakpoint times, which name no parameter (times are fixed numbers)."""
 
 
 class AnalogProgram(torch.nn.Module):
@@ -151,7 +154,7 @@ class AnalogProgram(torch.nn.Module):
         schedule = Schedule.from_drive(self._register, drive, device=target)
         if spec is None:
             return schedule
-        discretized, report = devices.discretize(schedule, spec)
+        discretized, report = _device_discretize.round_schedule(schedule, spec)
         # The static rules (register, times, weights) depend only on the skeleton: check them
         # once per skeleton, and only the values after that.
         skeleton = _skeleton(discretized, strict)
@@ -293,9 +296,9 @@ class Bounded(torch.nn.Module):
       After each optimiser step, project it back inside with `cq.project_(program)`, or let
       `cq.project_(program, after=optimizer)` do it after every `optimizer.step()`. A value
       left outside raises FormatError when it's called. Use it when the optimum may lie on
-      a limit, full Ω for example. With an optimum at cosmiq-ref-1's Ω maximum (15.707
-      rad/µs), Adam (lr 0.25) reached it exactly in clamp mode, at step 32 of 60, while the
-      sigmoid was still 0.051 rad/µs short at step 60 (tests/test_program.py).
+      a limit, full Ω for example. With an optimum at cosmiq-ref-1's Ω maximum (15.079
+      rad/µs on its grid), Adam (lr 0.25) reached it exactly in clamp mode, at step 29 of
+      60, while the sigmoid was still 0.045 rad/µs short at step 60 (tests/test_program.py).
 
     A "device" limit is read from the target's spec at `field` when the program is
     targeted, and moved onto the device's grid (see `resolve`); until then calling the value
@@ -365,8 +368,8 @@ class Bounded(torch.nn.Module):
 
         The limit is moved onto the device's grid, the multiples of its section's
         `resolution`: a maximum to the largest grid value inside it, a minimum to the smallest.
-        So rounding a value inside the limits can't push it outside them (15.707963… with
-        resolution 1e-3 becomes 15.707). `field` may also name a section with `min` and `max`
+        So rounding a value inside the limits can't push it outside them (15.079644… with
+        resolution 1e-3 becomes 15.079). `field` may also name a section with `min` and `max`
         (for example "analog.rydberg_global.detuning"), which is how both limits come from
         the device."""
         if "device" not in (self._low_arg, self._high_arg):
@@ -544,9 +547,12 @@ def _free_values(
 ) -> tuple[Channel, tuple[int, ...]] | None:
     """The free values (tensors) a value rule depends on, with their channel in `schedule`,
     or None when there are none. A violation that already names its parameters is left
-    alone."""
+    alone, and so is a time rule: breakpoint times are fixed numbers, so no parameter moves
+    them (N-15)."""
     index = violation.index
     if violation.parameters or violation.channel is None or index is None:
+        return None
+    if violation.rule in _TIME_RULES:  # a fixed time, whatever the values
         return None
     name = cast(ChannelName, violation.channel)
     channel = schedule.channels.get(name)
@@ -651,25 +657,6 @@ def _resolution(spec: DeviceSpec, section: str, path: str) -> float:
             "grid to stay on; bound a drive value (amplitude, detuning, phase, local detuning)"
         ) from None
     return _number(spec, step, where)
-
-
-def _grid_inside(limit: float, step: float, *, upper: bool) -> float:
-    """The grid value nearest `limit` on its allowed side. On a 1/n grid it is computed as
-    k / n, exactly as discretize rounds, so the float itself never crosses the limit."""
-    inverse = 1.0 / step
-    whole = round(inverse)
-    exact = whole >= 1 and abs(inverse - whole) <= 1e-9 * inverse
-
-    def at(k: int) -> float:
-        return k / whole if exact else k * step
-
-    ticks = limit * whole if exact else limit / step
-    k = math.floor(ticks + 1e-9) if upper else math.ceil(ticks - 1e-9)
-    if upper and at(k) > limit:
-        k -= 1
-    if not upper and at(k) < limit:
-        k += 1
-    return at(k)
 
 
 def _raw_for(value: float, low: float | None, high: float | None) -> float | None:

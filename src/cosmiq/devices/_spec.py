@@ -35,6 +35,10 @@ class DeviceInfo(_Model):
     id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]*$")
     kind: Literal["virtual", "hardware"]
     capabilities_version: str = Field(pattern=r"^\d+\.\d+\.\d+$")
+    """Semantic versioning of everything but the calibration (which has its own id): the
+    major number moves when a schedule that passed may now fail or run differently (a limit
+    tightens, C6 changes, a field changes meaning), the minor when limits only loosen or a
+    capability is added, the patch when only descriptions or provenance change."""
     description: str
 
 
@@ -179,14 +183,14 @@ CALIBRATION_KEYS: dict[str, CalibrationKey] = {
         "relative", 0.0, 1.0, "the fraction of the local detuning that spills onto a neighbour"
     ),
     "local.weight_sigma": _sigma("relative", "the rms error of the local weights"),
-    "ramp.rabi_correction_50ns": CalibrationKey(
-        "factor", 0.0, 1.0, "the Rabi frequency reached in a 50 ns ramp", low_open=True
-    ),
-    "ramp.rabi_correction_75ns": CalibrationKey(
-        "factor", 0.0, 1.0, "the Rabi frequency reached in a 75 ns ramp", low_open=True
+    "ramp.rabi_correction_52ns": CalibrationKey(
+        "factor", 0.0, 1.0, "the Rabi frequency reached in a 52 ns ramp", low_open=True
     ),
     "ramp.rabi_correction_100ns": CalibrationKey(
         "factor", 0.0, 1.0, "the Rabi frequency reached in a 100 ns ramp", low_open=True
+    ),
+    "ramp.rabi_correction_200ns": CalibrationKey(
+        "factor", 0.0, 1.0, "the Rabi frequency reached in a 200 ns ramp", low_open=True
     ),
 }
 """Every calibration value a device spec may carry, by key. The emulator's noise model

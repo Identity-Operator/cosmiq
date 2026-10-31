@@ -7,6 +7,7 @@ One test fakes the check, for violation shapes the real check never produces.
 
 import importlib
 import inspect
+import itertools
 import math
 from collections.abc import Callable
 from typing import Any
@@ -18,17 +19,18 @@ from torch.autograd.gradcheck import gradcheck
 
 import cosmiq as cq
 from cosmiq import CapabilityError, ConstraintError, FormatError, Violation, devices
-from cosmiq._program import UNKNOWN_SOURCE, UNKNOWN_WITHOUT_AUTOGRAD, _grid_inside
+from cosmiq._program import UNKNOWN_SOURCE, UNKNOWN_WITHOUT_AUTOGRAD
 from cosmiq.devices import DeviceSpec, DiscretizationReport, _check, _discretize
+from cosmiq.devices._check import grid_inside
 from cosmiq.units import MHz
 
 F64 = torch.float64
 REF = "cosmiq-ref-1"
 T = [0.0, 0.248, 2.752, 3.0]
 PAIR = cq.Register.chain(2, spacing=6.0)
-OMEGA_MAX = 2 * math.pi * 2.5
-OMEGA_GRID_MAX = 15.707  # the largest multiple of the 1e-3 resolution inside OMEGA_MAX
-DELTA_GRID = 125.663706  # 2π·20 MHz, inside, on the 1e-6 grid
+OMEGA_MAX = 2 * math.pi * 2.4  # cosmiq-ref-1's (D44)
+OMEGA_GRID_MAX = 15.079  # the largest multiple of the 1e-3 resolution inside OMEGA_MAX
+DELTA_GRID = 113.097335  # 2π·18 MHz, inside, on the 1e-6 grid
 AMPLITUDE_MAX = "analog.rydberg_global.amplitude.max"
 
 
@@ -38,16 +40,16 @@ def make_spec(
     amplitude_max: float = OMEGA_MAX,
     requires_layout: bool = False,
     local: bool = False,
-    min_spacing: float = 5.0,
+    min_spacing: float = 4.8,
 ) -> DeviceSpec:
     """cosmiq-ref-1's limits, with the changes a test needs."""
     rydberg_local = {
-        "min": -2 * math.pi * 20,
+        "min": -2 * math.pi * 18,
         "resolution": 1e-6,
         "slew_max": 1000.0,
         "weight_resolution": 0.01,
-        "max_sites": 100,
-        "min_spacing": 5.0,
+        "max_sites": 120,
+        "min_spacing": 4.8,
     }
     return DeviceSpec.model_validate(
         {
@@ -59,20 +61,20 @@ def make_spec(
             },
             "species": {"atom": "Rb87", "rydberg_state": "70S", "c6": 5420158.53, "c6_source": "t"},
             "geometry": {
-                "max_atoms": 100,
+                "max_atoms": 120,
                 "half_width": 37.5,
                 "half_height": 37.5,
                 "min_spacing": min_spacing,
                 "position_resolution": 0.05,
                 "requires_layout": requires_layout,
             },
-            "timing": {"clock_period": 0.004, "min_segment": 0.052, "max_duration": 6.0},
+            "timing": {"clock_period": 0.004, "min_segment": 0.052, "max_duration": 5.0},
             "analog": {
                 "rydberg_global": {
                     "amplitude": {"max": amplitude_max, "resolution": 1e-3, "slew_max": 200.0},
                     "detuning": {
-                        "min": -2 * math.pi * 20,
-                        "max": 2 * math.pi * 20,
+                        "min": -2 * math.pi * 18,
+                        "max": 2 * math.pi * 18,
                         "resolution": 1e-6,
                         "slew_max": 2000.0,
                     },
@@ -259,7 +261,7 @@ def test_to_target_binds_the_device_and_checks_the_rounded_register(calls: Calls
     program = Sweep(register=register)
     assert program.to_target(REF) is program
     assert program.target == devices.get(REF)
-    assert repr(program) == "Sweep(atoms=2, target='cosmiq-ref-1@1.0.0', strict=False)"
+    assert repr(program) == "Sweep(atoms=2, target='cosmiq-ref-1@2.0.0', strict=False)"
     ((atoms, _spec), options) = calls.named("check_register")[0]
     np.testing.assert_array_equal(atoms.positions, [[0.0, 0.0], [6.0, 0.0]])
     np.testing.assert_array_equal(options["rounded_from"].positions, register.positions)
@@ -284,6 +286,36 @@ def test_off_grid_registers_target_once_rounded(register: cq.Register) -> None:
     np.testing.assert_allclose(schedule.register.positions, register.positions, atol=0.025)
 
 
+TRIANGULAR = [(2, 2), (2, 3), (3, 3), (3, 4), (4, 4), (5, 5), (6, 6), (7, 7)]
+
+
+@pytest.mark.parametrize("center", [True, False])
+@pytest.mark.parametrize("shape", TRIANGULAR, ids=str)
+def test_triangular_lattices_at_exactly_5_um_target(shape: tuple[int, int], center: bool) -> None:
+    # N-13 (C21): the √3/2 row pitch is off the 0.05 µm grid, so rounding brings some pairs
+    # to 4.974 µm. Under the old 5 µm minimum 12 of these 16 failed R3; D44's 4.8 µm passes
+    # them all.
+    rows, columns = shape
+    register = cq.Register.triangular(rows, columns, spacing=5.0, center=center)
+    schedule = Sweep(register=register).to_target(REF)()
+    distances = schedule.register.distances()
+    assert float(np.min(distances[~np.eye(len(register), dtype=bool)])) >= 4.8
+
+
+def test_rounding_brings_most_5_um_triangular_lattices_below_5_um() -> None:
+    # So the test above reaches the case N-13 found: 12 of the 16 lattices come out closer
+    # than 5 µm (4.974 µm), the other 4 at 5 µm.
+    spec = devices.get(REF)
+    closest = []
+    for (rows, columns), center in itertools.product(TRIANGULAR, (True, False)):
+        register = cq.Register.triangular(rows, columns, spacing=5.0, center=center)
+        rounded, _ = _discretize.round_register(register, spec)
+        distances = rounded.distances()
+        closest.append(float(np.min(distances[~np.eye(len(register), dtype=bool)])))
+    assert sum(d < 5.0 for d in closest) == 12
+    assert min(closest) == pytest.approx(4.974, abs=1e-3)
+
+
 @pytest.mark.parametrize(
     ("positions", "rule"),
     [
@@ -304,9 +336,10 @@ def test_register_violations_raise_at_once(
 
 
 def test_register_rounding_that_breaks_a_rule_is_marked() -> None:
-    # 5.0001 µm apart; rounded onto the 0.05 µm grid they are 4.95 µm apart.
-    register = cq.Register.from_coordinates([[0.026, 0.026], [3.5616, 3.5616]])
-    assert register.distances()[0, 1] >= 5.0
+    # 4.8021 µm apart; rounded onto the 0.05 µm grid ((0.05, 0.05) and (3.4, 3.4)) they are
+    # 4.738 µm apart.
+    register = cq.Register.from_coordinates([[0.026, 0.026], [3.4216, 3.4216]])
+    assert register.distances()[0, 1] >= 4.8
     with pytest.raises(ConstraintError) as raised:
         Sweep(register=register).to_target(REF)
     (violation,) = raised.value.violations
@@ -415,14 +448,14 @@ def test_strict_mode_checks_the_strictest_envelope_too(calls: Calls) -> None:
     roomy = make_spec("roomy", amplitude_max=40.0)
     program = Sweep(omega=3.0 * MHz).to_target(roomy)  # 2π·3 MHz fits roomy
     with pytest.raises(ConstraintError) as raised:
-        program.to_target(roomy, strict=True)  # but not cosmiq-ref-1's 2π·2.5 MHz
+        program.to_target(roomy, strict=True)  # but not cosmiq-ref-1's 2π·2.4 MHz
     assert rules_of(raised) == [("R6", 1), ("R6", 2)]
     assert {v.envelope for v in raised.value.violations} == {"strict"}
     assert all(v.parameters == ("omega",) for v in raised.value.violations)
     assert [kwargs["strict"] for _, kwargs in calls.named("check_register")] == [False, True]
     assert program.target is roomy
     strict = Sweep().to_target(REF, strict=True)
-    assert repr(strict) == "Sweep(atoms=2, target='cosmiq-ref-1@1.0.0', strict=True)"
+    assert repr(strict) == "Sweep(atoms=2, target='cosmiq-ref-1@2.0.0', strict=True)"
     assert strict().device == REF
     assert [kwargs["strict"] for _, kwargs in calls.named("check_values")][-1] is True
 
@@ -447,6 +480,33 @@ def test_new_times_rerun_the_static_rules_and_catch_what_they_break(calls: Calls
     program.ramp = 0.248  # the skeleton that passed is still the cached one
     program()
     assert calls.checks == ["check", "check_values", "check", "check_values"]
+
+
+def test_time_rules_name_no_parameters() -> None:
+    # N-15: breakpoint times are fixed numbers, so R13 and RT blame no parameter, though the
+    # values at the segment's ends depend on one. R10, a value rule, still names it.
+    program = Sweep().to_target(REF)
+    program.ramp = 0.02
+    with pytest.raises(ConstraintError) as raised:
+        program()
+    found = raised.value.violations
+    assert {v.parameters for v in found if v.rule == "R13"} == {()}
+    assert {v.parameters for v in found if v.rule == "R10"} == {("omega",)}
+    # 0.502 and 0.506 µs both round to 0.504 (ties to even): RT, caused by the rounding.
+    merging = cq.program(
+        PAIR,
+        lambda p: cq.GlobalDrive(
+            cq.pwl([0.0, 0.1, 0.502, 0.506, 1.0], [0.0, p["a"], p["a"], p["b"], 0.0]),
+            cq.constant(1.0, 0.0),
+        ),
+        {"a": 5.0, "b": 4.0},
+    )
+    with pytest.raises(ConstraintError) as raised:
+        merging.to_target(REF)
+    (merged,) = [v for v in raised.value.violations if v.rule == "RT"]
+    assert merged.parameters == ()
+    assert merged.caused_by_rounding
+    assert "at least 0.056 µs apart before rounding" in str(merged.fix)
 
 
 def test_new_weights_rerun_the_static_rules(calls: Calls) -> None:
@@ -860,14 +920,14 @@ def test_a_device_limit_is_read_when_resolved() -> None:
         (-0.007, 1e-3, False, -0.007),
         (math.nextafter(0.007, 0.0), 1e-3, True, 0.006),
         (math.nextafter(-0.007, 0.0), 1e-3, False, -0.006),
-        (1.0, 0.3, True, 3 * 0.3),
-        (-1.0, 0.3, False, -3 * 0.3),
+        (1.0, 0.3, True, 0.9),  # the decimal grid value, not 3 * 0.3 = 0.8999999999999999
+        (-1.0, 0.3, False, -0.9),
     ],
 )
 def test_device_limits_move_onto_the_grid_inside_them(
     limit: float, step: float, upper: bool, inside: float
 ) -> None:
-    value = _grid_inside(limit, step, upper=upper)
+    value = grid_inside(limit, step, upper=upper)
     assert value == inside
     assert value <= limit if upper else value >= limit
 
@@ -1148,7 +1208,7 @@ def test_clamp_reaches_an_optimum_on_the_limit_and_the_sigmoid_only_approaches_i
             final[mode] = float(program.omega().detach())
             if reached[mode] is None and final[mode] == OMEGA_GRID_MAX:
                 reached[mode] = step + 1
-    assert reached["clamp"] == 32  # then stays there
+    assert reached["clamp"] == 29  # then stays there
     assert final["clamp"] == OMEGA_GRID_MAX
     assert reached["sigmoid"] is None
-    assert OMEGA_GRID_MAX - final["sigmoid"] == pytest.approx(0.0507, abs=5e-4)
+    assert OMEGA_GRID_MAX - final["sigmoid"] == pytest.approx(0.0452, abs=5e-4)

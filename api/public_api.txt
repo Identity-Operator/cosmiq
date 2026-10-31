@@ -78,8 +78,9 @@ cosmiq.Samples.local_weights: field
 cosmiq.Samples.phase: field
 cosmiq.Samples.t: field
 cosmiq.Schedule: class
-cosmiq.Schedule.__init__: method(register, channels, local_weights, device, batch_size)
+cosmiq.Schedule.__init__: method(register, channels, local_weights, device, batch_size, capabilities_version=...)
 cosmiq.Schedule.batch_size: field
+cosmiq.Schedule.capabilities_version: field=...
 cosmiq.Schedule.channels: field
 cosmiq.Schedule.device: field
 cosmiq.Schedule.duration: property
@@ -90,8 +91,9 @@ cosmiq.Schedule.register: field
 cosmiq.Schedule.sample: method(dt=..., rule=...)
 cosmiq.Schedule.to_data: method()
 cosmiq.ScheduleData: class
-cosmiq.ScheduleData.__init__: method(positions, labels, channels, local_weights, device, batch_size)
+cosmiq.ScheduleData.__init__: method(positions, labels, channels, local_weights, device, batch_size, capabilities_version=...)
 cosmiq.ScheduleData.batch_size: field
+cosmiq.ScheduleData.capabilities_version: field=...
 cosmiq.ScheduleData.channels: field
 cosmiq.ScheduleData.device: field
 cosmiq.ScheduleData.duration: property
@@ -230,7 +232,7 @@ cosmiq.emulator.probabilities: function(*, allow_large=...)
 cosmiq.emulator.projector: function(bitstrings, *, name=...)
 cosmiq.export.shots_to_braket_bits: function(shots, *, loss=...)
 cosmiq.export.to_braket_ahs: function(schedule, *, batch_index=..., local_detuning=..., spec=...)
-cosmiq.export.to_pulser: function(schedule, *, batch_index=...)
+cosmiq.export.to_pulser: function(schedule, *, batch_index=..., spec=...)
 cosmiq.formats.digest: function(obj)
 cosmiq.formats.dumps: function(obj, *, jacobian_wrt=..., assume_affine=..., indent=...)
 cosmiq.formats.loads: function(text)

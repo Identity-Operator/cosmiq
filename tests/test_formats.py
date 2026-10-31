@@ -69,7 +69,7 @@ def test_the_document_has_a_skeleton_slots_and_rows() -> None:
     skeleton = doc["skeleton"]
     assert skeleton["slots"] == ["amplitude.v[1]", "amplitude.v[2]"]
     assert skeleton["channels"][0]["values"] == [0, None, None, 0]
-    assert skeleton["device"] == {"id": "cosmiq-ref-1", "capabilities_version": "1.0.0"}
+    assert skeleton["device"] == {"id": "cosmiq-ref-1", "capabilities_version": "2.0.0"}
     assert skeleton["conventions"] == "1"
     assert skeleton["register"] == {"positions": [[-3, 0], [3, 0]], "labels": ["q0", "q1"]}
     assert doc["rows"] == [[10.25, 3.0000000000000004], [1e-7, 15.707963267948966]]
@@ -80,6 +80,67 @@ def test_the_document_has_a_skeleton_slots_and_rows() -> None:
 def test_an_unknown_device_has_no_version() -> None:
     doc = json.loads(formats.dumps(schedule(device="my-lab-qpu")))
     assert doc["skeleton"]["device"] == {"id": "my-lab-qpu", "capabilities_version": None}
+
+
+def _with_device(text: str, device: dict[str, Any]) -> str:
+    """The document `text` with another device section, and its digest made to match."""
+    doc = json.loads(text)
+    doc["skeleton"]["device"] = device
+    doc["digest"] = _canonical.sha256(doc["skeleton"])
+    return _canonical.encode(doc)
+
+
+def test_a_document_keeps_its_capabilities_version() -> None:
+    # N-8: loads used to keep only the id, so dumps rewrote the version and the digest.
+    ours = formats.dumps(schedule())
+    older = _with_device(ours, {"id": "cosmiq-ref-1", "capabilities_version": "1.0.0"})
+    with pytest.warns(UserWarning, match=r"written for cosmiq-ref-1@1\.0\.0, but this cosmiq's "):
+        back = formats.loads(older)
+    assert isinstance(back, ScheduleData)
+    assert back.capabilities_version == "1.0.0"
+    assert formats.dumps(back) == older  # byte for byte, digest included
+    assert formats.digest(back) == json.loads(older)["digest"]
+    # A re-check against the limits in force is what loading an older document is for.
+    assert check(back, get("cosmiq-ref-1")) == []
+    # The local version, or a device that isn't bundled: kept, and nothing to warn about.
+    for device in (
+        {"id": "cosmiq-ref-1", "capabilities_version": "2.0.0"},
+        {"id": "my-lab-qpu", "capabilities_version": "3.1.4"},
+        {"id": "my-lab-qpu", "capabilities_version": None},
+    ):
+        text = _with_device(ours, device)
+        loaded = formats.loads(text)
+        assert isinstance(loaded, ScheduleData)
+        assert loaded.capabilities_version == device["capabilities_version"]
+        assert formats.dumps(loaded) == text
+    # A bundled device without a version: which limits it was checked against is unknown.
+    with pytest.raises(FormatError, match="'cosmiq-ref-1' without its capabilities_version"):
+        formats.loads(_with_device(ours, {"id": "cosmiq-ref-1", "capabilities_version": None}))
+
+
+def test_a_schedule_keeps_the_documents_capabilities_version() -> None:
+    # L1: Schedule.from_data used to drop the version, so dumps wrote the local one, claiming
+    # limits the schedule was never checked against.
+    older = _with_device(
+        formats.dumps(schedule()), {"id": "cosmiq-ref-1", "capabilities_version": "1.0.0"}
+    )
+    with pytest.warns(UserWarning, match="written for cosmiq-ref-1@1.0.0"):
+        data = formats.loads(older)
+    assert isinstance(data, ScheduleData)
+    as_schedule = Schedule.from_data(data)
+    assert as_schedule.capabilities_version == "1.0.0"
+    assert as_schedule.to_data().capabilities_version == "1.0.0"
+    assert formats.dumps(as_schedule) == older  # byte for byte
+    # The emulator's document path (vjp) builds its schedule the same way.
+    from cosmiq.emulator import _api
+
+    leaves, _ = _api._leaf_slots(data)
+    assert formats.dumps(leaves) == older
+    # Discretising checks it against the limits in force, so it then carries their version;
+    # a fresh schedule carries none, and dumps writes the bundled device's.
+    rechecked, _ = discretize(as_schedule, get("cosmiq-ref-1"))
+    assert rechecked.capabilities_version == "2.0.0"
+    assert Schedule.from_data(schedule()).capabilities_version is None
 
 
 def test_the_output_is_canonical() -> None:
@@ -94,7 +155,7 @@ def test_the_output_is_canonical() -> None:
 
 def test_the_digest_is_stable_and_ignores_the_rows() -> None:
     assert formats.digest(schedule()) == (
-        "sha256:35a15137d9827e4e56582759ebae9e4f458ff614b90b439441e1da2fb7b658f4"
+        "sha256:7b348a204e97bc1de1147ada211a1e95abaae7812f36014bed0395303b963247"
     )
 
 
@@ -123,7 +184,8 @@ def test_device_documents_are_strict() -> None:
     # E-m1: no number from a string, no integer from a bool or a float; a JSON integer still
     # counts as a float (the canonical encoding writes 5.0 as 5).
     doc = json.loads(formats.dumps(get("cosmiq-ref-1")))
-    assert doc["geometry"]["min_spacing"] == 5
+    assert doc["timing"]["max_duration"] == 5
+    assert isinstance(doc["timing"]["max_duration"], int)
     for path, value in [("half_width", "75"), ("max_atoms", True), ("max_atoms", 2.0)]:
         bad = json.loads(json.dumps(doc))
         bad["geometry"][path] = value
@@ -139,7 +201,7 @@ def test_device_documents_round_trip_byte_for_byte() -> None:
     for name in available():
         text = formats.dumps(get(name))
         assert formats.dumps(formats.loads(text)) == text
-        assert '"valid_from":"2026-10-25T00:00:00Z"' in text
+        assert '"valid_from":"2026-10-31T00:00:00Z"' in text
         # DeviceSpec reads the same text directly too (the registry loads its files so).
         assert DeviceSpec.model_validate_json(text) == get(name)
 

@@ -19,7 +19,7 @@ from typing import Any, Literal
 
 import numpy as np
 
-from cosmiq._errors import CapabilityError, ConstraintError
+from cosmiq._errors import CapabilityError, ConstraintError, FormatError
 from cosmiq._schedule import Schedule
 from cosmiq._wire import ChannelData, ChannelName, Floats, ScheduleData
 from cosmiq.devices._check import TIME_TOL, check
@@ -66,15 +66,22 @@ def to_braket_ahs(
     """A dict that braket.ir.ahs.Program.parse_obj accepts. Raises ConstraintError when the
     rewrite leaves the global detuning limits of `spec`. Without `spec`, the schedule's
     device is used when it's a bundled one (cosmiq.devices.get); an untargeted schedule, or
-    one for a device that isn't bundled, isn't re-checked: pass its spec.
+    one for a device that isn't bundled, isn't re-checked: pass its spec. A schedule
+    targeted at one device isn't exported against another's spec (its label names the
+    device it was checked for, N-14).
 
-    Raises FormatError for a malformed schedule or a batch_index outside it, and TypeError
-    for an argument of the wrong type."""
+    Raises FormatError for a malformed schedule, a batch_index outside it, or a `spec` for
+    another device than the schedule's; and TypeError for an argument of the wrong type."""
     if local_detuning not in ("rewrite", "direct"):
         raise ValueError(f"local_detuning must be 'rewrite' or 'direct', not {local_detuning!r}")
     if spec is not None and not isinstance(spec, DeviceSpec):
         raise TypeError(f"spec must be a DeviceSpec or None, not {type(spec).__name__}")
     one = row(schedule, batch_index, "Braket's AHS")
+    if spec is not None and one.data.device not in (None, spec.device.id):
+        raise FormatError(
+            f"this schedule targets {one.data.device!r}, but spec= is {spec.device.id!r}; fix: "
+            f"drop spec=, or discretise the schedule for {spec.device.id!r}"
+        )
     phase_values = np.append(one.phase.values, one.phase.values[-1])
     detuning_times, detuning_values = one.detuning.times, one.detuning.values
     shifts: list[dict[str, Any]] = []

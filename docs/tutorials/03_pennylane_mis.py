@@ -58,7 +58,7 @@ times = [0.0, 0.3 * us, 1.7 * us, 2.0 * us]
 
 
 def sweep(p: dict[str, torch.Tensor]) -> cq.GlobalDrive:
-    omega = 15.7 * torch.sigmoid(p["omega"])
+    omega = 15.0 * torch.sigmoid(p["omega"])  # rad/µs: inside cosmiq-ref-1's 15.079
     return cq.GlobalDrive(
         amplitude=cq.pwl(times, [0.0, omega, omega, 0.0]),
         detuning=cq.pwl(times, [p["start"], p["start"], p["stop"], p["stop"]]),

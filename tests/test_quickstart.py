@@ -37,4 +37,4 @@ def test_the_quickstart_runs(tmp_path: Path) -> None:
     (table,) = re.findall(r"```text\n(.*?)```", QUICKSTART.read_text(encoding="utf-8"), re.S)
     assert result.stdout.startswith(table)  # the printed schedule, exactly as documented
     assert "('omega',)" in result.stdout
-    assert "15.707\n" in result.stdout
+    assert "15.079\n" in result.stdout

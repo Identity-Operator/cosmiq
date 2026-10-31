@@ -32,6 +32,7 @@ from cosmiq._errors import CapabilityError, ConstraintError, FormatError, Violat
 from cosmiq._register import Register
 from cosmiq._schedule import Channel, Schedule
 from cosmiq._wire import CHANNEL_ORDER, ChannelName, Floats
+from cosmiq.devices._check import check, spacing_fix
 from cosmiq.devices._registry import cached
 from cosmiq.devices._spec import DeviceSpec
 
@@ -307,15 +308,33 @@ def round_register(register: Register, spec: DeviceSpec) -> tuple[Register, tupl
 def discretize(
     schedule: Schedule, spec: DeviceSpec | str, *, exact: bool = False
 ) -> tuple[Schedule, DiscretizationReport]:
-    """`exact=True` raises ConstraintError on any non-zero rounding.
+    """The schedule on `spec`'s grids, checked against it: the result targets `spec` (its
+    `device` and `capabilities_version` are the spec's) only after `cosmiq.devices.check`
+    found nothing, so a device label always means a check passed (N-14). Otherwise it raises
+    ConstraintError with every violation, those that only rounding caused marked
+    `caused_by_rounding` (with the fix to put the values on the grid first). `exact=True`
+    raises ConstraintError on any non-zero rounding, before the check.
 
     `spec` is a DeviceSpec or a bundled device's id ("cosmiq-ref-1"); an id that isn't
-    bundled raises FormatError naming the ones that are, and anything else TypeError. The
-    result targets `spec` (its `device` is the spec's id). Rounding that makes two atoms
-    coincide raises ConstraintError (R3), since no register can hold them."""
+    bundled raises FormatError naming the ones that are, and anything else TypeError.
+    Rounding that makes two atoms coincide raises ConstraintError (R3), since no register
+    can hold them."""
     if not isinstance(schedule, Schedule):
         raise TypeError(f"discretize needs a Schedule, not {type(schedule).__name__}")
     spec = _spec(spec)
+    result, report = round_schedule(schedule, spec, exact=exact)
+    violations = check(result.to_data(), spec, rounded_from=schedule.to_data())
+    if violations:
+        raise ConstraintError(violations)
+    return result, report
+
+
+def round_schedule(
+    schedule: Schedule, spec: DeviceSpec, *, exact: bool = False
+) -> tuple[Schedule, DiscretizationReport]:
+    """`discretize` without the check: the rounded schedule, labelled for `spec` (its id and
+    capabilities version). Only for a caller that checks the result itself before anyone
+    sees it (a program's forward, which checks the static rules once per skeleton)."""
     groups: list[_Group | None] = []
     clock = _Grid("R12", "timing.clock_period", spec.timing.clock_period, "µs")
     batched = schedule.batch_size > 1
@@ -355,7 +374,12 @@ def discretize(
     if exact and found:
         raise ConstraintError([v for group in found for v in _exact_violations(group, spec)])
     result = dataclasses.replace(
-        schedule, register=register, channels=channels, local_weights=weights, device=spec.device.id
+        schedule,
+        register=register,
+        channels=channels,
+        local_weights=weights,
+        device=spec.device.id,
+        capabilities_version=spec.device.capabilities_version,
     )
     return result, DiscretizationReport._deferred(found)
 
@@ -385,7 +409,7 @@ def _coincident(atoms: tuple[int, ...], names: str, grid: _Grid, spec: DeviceSpe
         limit=spec.geometry.min_spacing,
         unit="µm",
         caused_by_rounding=True,
-        fix=f"space the atoms at least {spec.geometry.min_spacing:.10g} µm apart",
+        fix=spacing_fix(spec.geometry.min_spacing, grid.step, "made them meet"),
     )
 
 

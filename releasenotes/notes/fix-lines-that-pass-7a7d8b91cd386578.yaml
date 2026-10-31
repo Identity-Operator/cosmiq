@@ -1,0 +1,23 @@
+---
+fixes:
+  - |
+    Every number a check's fix line prints now passes the check when followed. R6, R9, R17
+    and R18 print the grid value inside the limit with every digit it needs (113.097335
+    rad/µs, not 125.664 past the old limit), and an MHz form that rounds back onto it. R10
+    prints the duration rounded up to whole clock periods, and at least the minimum segment
+    ("at least 0.076 µs (19 clock periods)"). R1, R2, R13 and R14 print their limits
+    exactly, and R3 and R18's spacing the smallest position-grid value at least the minimum.
+  - |
+    With ``strict=True``, the strict envelope's fix lines are on the target's grids and clock,
+    inside both the envelope's limits and the target's: they named values on the envelope's
+    grid, which the target couldn't play (15.079 on a 0.0025 rad/µs grid).
+  - |
+    When rounding caused an R3 (or R18 spacing), R13 or RT violation, its fix says to put the
+    values on the grid first, or to leave the margin rounding can't undo: √2 grid steps for a
+    distance, one clock period for a segment. RT no longer claims that times one clock
+    period apart can't meet (0.502 and 0.506 µs both round to 0.504).
+  - |
+    R18's fix for a positive local detuning states the exact rewrite, Δ' = Δ + δ, weights
+    c' = 1 - c and δ' = -δ, which keeps every atom's detuning, and when it holds: Δ + δ within
+    Δ's limits (R9, R10, R13 on the union of breakpoints) and the new weights within the local
+    map's. "Shift every atom up with Δ" changed the detuning of atoms with c < 1.

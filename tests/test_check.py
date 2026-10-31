@@ -15,7 +15,7 @@ import pytest
 from cosmiq import CapabilityError, FormatError, Violation
 from cosmiq._wire import ChannelData, ScheduleData
 from cosmiq.devices import DeviceSpec, available, check, check_register, get, strictest
-from cosmiq.devices._check import check_values
+from cosmiq.devices._check import check_values, grid_inside
 from reference._schedules import (
     amplitude,
     batched,
@@ -35,6 +35,12 @@ SNAPSHOT = Path(__file__).parent / "reference" / "check_messages.txt"
 
 def rules(violations: list[Violation]) -> list[str]:
     return [v.rule for v in violations]
+
+
+def unlabelled(data: ScheduleData) -> ScheduleData:
+    """`data` targeting no device, for checks against a test spec (a label names the device
+    a schedule was checked for, and check refuses another one: N-14)."""
+    return replace(data, device=None)
 
 
 def test_a_compliant_schedule_passes_every_rule() -> None:
@@ -66,14 +72,14 @@ CASES: list[Case] = [
         ["RF"],
     ),
     ("RF weight", lambda: schedule(weights=[math.nan, 1.0]), lambda: REF, ["RF"]),
-    ("R1", lambda: schedule(positions=_grid(101)), lambda: REF, ["R1"]),
+    ("R1", lambda: schedule(positions=_grid(121)), lambda: REF, ["R1"]),
     ("R2 x", lambda: schedule(positions=[[-3.0, 0.0], [37.55, 0.0]]), lambda: REF, ["R2"]),
     ("R2 y", lambda: schedule(positions=[[0.0, -37.55], [0.0, 3.0]]), lambda: REF, ["R2"]),
-    ("R3", lambda: schedule(positions=[[0.0, 0.0], [4.95, 0.0]]), lambda: REF, ["R3"]),
+    ("R3", lambda: schedule(positions=[[0.0, 0.0], [4.75, 0.0]]), lambda: REF, ["R3"]),
     ("R4", lambda: schedule(positions=[[0.0, 0.0], [6.01, 0.0]]), lambda: REF, ["R4"]),
     (
         "R6",
-        lambda: with_channel(schedule(), amplitude(values=[0.0, 15.708, 15.708, 0.0])),
+        lambda: with_channel(schedule(), amplitude(values=[0.0, 15.08, 15.08, 0.0])),
         lambda: REF,
         ["R6", "R6"],
     ),
@@ -91,13 +97,13 @@ CASES: list[Case] = [
     ),
     (
         "R9 max",
-        lambda: with_channel(schedule(), detuning(values=[-10.0, 125.664])),
+        lambda: with_channel(schedule(), detuning(values=[-10.0, 113.098])),
         lambda: REF,
         ["R9"],
     ),
     (
         "R9 min",
-        lambda: with_channel(schedule(), detuning(values=[-125.664, 0.0])),
+        lambda: with_channel(schedule(), detuning(values=[-113.098, 0.0])),
         lambda: REF,
         ["R9"],
     ),
@@ -149,9 +155,9 @@ CASES: list[Case] = [
         "R14",
         lambda: schedule(
             channels=[
-                amplitude([0.0, 0.1, 6.0, 6.104]),
-                detuning([0.0, 6.104]),
-                phase([0.0, 6.104], [0.0]),
+                amplitude([0.0, 0.1, 5.0, 5.104]),
+                detuning([0.0, 5.104]),
+                phase([0.0, 5.104], [0.0]),
             ]
         ),
         lambda: REF,
@@ -189,22 +195,24 @@ CASES: list[Case] = [
     ),
     (
         "R18 min",
-        lambda: with_channel(
-            schedule(weights=[1.0, 0.0]),
-            local([0.0, 0.2, 0.8, 1.0], [0.0, -125.664, -125.664, 0.0]),
+        lambda: unlabelled(
+            with_channel(
+                schedule(weights=[1.0, 0.0]),
+                local([0.0, 0.2, 0.8, 1.0], [0.0, -113.098, -113.098, 0.0]),
+            )
         ),
         lambda: spec_with({"analog.rydberg_local.slew_max": 2000.0}),
         ["R18", "R18"],
     ),
     (
         "R18 sites",
-        lambda: schedule(weights=[1.0, 0.5]),
+        lambda: unlabelled(schedule(weights=[1.0, 0.5])),
         lambda: spec_with({"analog.rydberg_local.max_sites": 1}),
         ["R18"],
     ),
     (
         "R18 spacing",
-        lambda: schedule(weights=[1.0, 0.5]),
+        lambda: unlabelled(schedule(weights=[1.0, 0.5])),
         lambda: spec_with({"analog.rydberg_local.min_spacing": 8.0}),
         ["R18"],
     ),
@@ -243,12 +251,12 @@ def test_each_rule_rejects_a_violating_schedule(
 
 def test_the_spacing_rule_of_the_local_map_passes_when_one_site_is_addressed() -> None:
     spec = spec_with({"analog.rydberg_local.min_spacing": 8.0})
-    assert check(schedule(weights=[1.0, 0.0]), spec) == []
-    assert check(schedule(weights=[1.0, 0.5]), spec)[0].atoms == (0, 1)
+    assert check(unlabelled(schedule(weights=[1.0, 0.0])), spec) == []
+    assert check(unlabelled(schedule(weights=[1.0, 0.5])), spec)[0].atoms == (0, 1)
 
 
 def test_value_violations_say_where_and_how_much() -> None:
-    data = with_channel(schedule(), amplitude(values=[0.0, 15.708, 10.0, 0.0]))
+    data = with_channel(schedule(), amplitude(values=[0.0, 15.08, 10.0, 0.0]))
     (violation,) = check(data, REF)
     assert violation.rule == "R6"
     assert violation.field == "analog.rydberg_global.amplitude.max"
@@ -256,15 +264,17 @@ def test_value_violations_say_where_and_how_much() -> None:
     assert violation.index == 1
     assert (violation.t_start, violation.t_end) == (0.1, 0.1)
     assert violation.batch_index == 0
-    assert violation.value == 15.708
+    assert violation.value == 15.08
     assert violation.limit == OMEGA_MAX
     assert violation.unit == "rad/µs"
-    # The MHz parts get the digits that tell the value from the limit (2.500 would hide it).
-    assert "15.708 rad/µs (2π·2.50001 MHz) (exactly 15.708)" in violation.message
-    assert "maximum 15.708 rad/µs (2π·2.50000 MHz) (exactly 15.707963267948966)" in (
+    # The MHz parts get the digits that tell the value from the limit (2.400 would hide it).
+    assert "15.080 rad/µs (2π·2.4001 MHz) (exactly 15.08)" in violation.message
+    assert "maximum 15.080 rad/µs (2π·2.4000 MHz) (exactly 15.079644737231007)" in (
         violation.message
     )
-    assert "at most 15.707 rad/µs (2π·2.4998 MHz)" in str(violation.fix)
+    # N-9: the fix names the grid value inside the limit exactly, and its MHz form rounds
+    # back onto it (2π·2.39989 MHz is 15.07893 rad/µs, which the 0.001 grid makes 15.079).
+    assert "at most 15.079 rad/µs (2π·2.39989 MHz)" in str(violation.fix)
 
 
 def test_pwc_violations_carry_the_segment_window() -> None:
@@ -278,10 +288,10 @@ def test_pwc_violations_carry_the_segment_window() -> None:
 
 
 def test_register_rules_name_the_atoms() -> None:
-    (violation,) = check(schedule(positions=[[0.0, 0.0], [4.95, 0.0]]), REF)
+    (violation,) = check(schedule(positions=[[0.0, 0.0], [4.75, 0.0]]), REF)
     assert violation.atoms == (0, 1)
-    assert violation.value == pytest.approx(4.95)
-    assert violation.limit == 5.0
+    assert violation.value == pytest.approx(4.75)
+    assert violation.limit == 4.8
     assert violation.unit == "µm"
     (outside,) = check_register(schedule(positions=[[-3.0, 0.0], [37.55, 0.0]]), REF)
     assert (outside.rule, outside.atoms, outside.field) == ("R2", (1,), "geometry.half_width")
@@ -292,23 +302,23 @@ def test_register_rules_name_the_atoms() -> None:
 def test_r5_trap_layouts_raise() -> None:
     spec = spec_with({"geometry.requires_layout": True})
     with pytest.raises(CapabilityError, match="trap layout"):
-        check(schedule(), spec)
+        check(unlabelled(schedule()), spec)
     with pytest.raises(CapabilityError, match="trap layout"):
-        check_register(schedule(), spec)
+        check_register(unlabelled(schedule()), spec)
 
 
 def test_a_local_detuning_needs_a_device_with_one() -> None:
     spec = spec_with({"analog.rydberg_local": None})
-    assert check(schedule(), spec) == []
-    too_strong = with_channel(schedule(), amplitude(values=[0.0, 15.708, 10.0, 0.0]))
+    assert check(unlabelled(schedule()), spec) == []
+    too_strong = with_channel(unlabelled(schedule()), amplitude(values=[0.0, 15.08, 10.0, 0.0]))
     assert rules(check(too_strong, spec)) == ["R6"]
     with pytest.raises(CapabilityError, match="no local detuning map"):
-        check(schedule(weights=[1.0, 0.0]), spec)
+        check(unlabelled(schedule(weights=[1.0, 0.0])), spec)
 
 
 def test_rounding_caused_violations_are_marked() -> None:
     before = with_channel(schedule(), amplitude(values=[0.0, OMEGA_MAX, OMEGA_MAX, 0.0]))
-    after = with_channel(schedule(), amplitude(values=[0.0, 15.708, 15.708, 0.0]))
+    after = with_channel(schedule(), amplitude(values=[0.0, 15.08, 15.08, 0.0]))
     assert check(before, REF) != []  # off the 0.001 grid, so R11
     found = check(after, REF, rounded_from=before)
     assert rules(found) == ["R6", "R6"]
@@ -339,11 +349,17 @@ def test_breakpoints_that_rounding_merges_say_how_to_avoid_it() -> None:
     )
     (merged,) = [v for v in check(after, REF, rounded_from=before) if v.rule == "RT"]
     assert merged.caused_by_rounding
+    # N-11: one clock period apart isn't enough (0.502 and 0.506 both round to 0.504), so the
+    # fix names the clock and a margin of the minimum segment plus one period.
     assert merged.fix == (
-        "breakpoint times must increase strictly: keep them at least one clock period "
-        "(0.004 µs) apart, so that rounding onto the clock can't make two meet, and the "
-        "minimum segment (0.052 µs) apart for R13"
+        "rounding onto the 0.004 µs clock made them meet: put the breakpoints on the clock "
+        "first, at least 0.052 µs (13 clock periods) apart, or keep them at least 0.056 µs "
+        "apart before rounding (rounding moves a time by at most half a clock period)"
     )
+    (given,) = check(after, REF)  # the same merge, typed in: no rounding to blame
+    assert given.fix is not None
+    assert given.fix.startswith("breakpoint times must increase")
+    assert "at least 0.052 µs (13 clock periods) apart for R13" in given.fix
 
 
 def test_a_violation_present_before_rounding_is_not_blamed_on_it() -> None:
@@ -360,28 +376,44 @@ def test_rounding_notes_cover_every_measured_quantity() -> None:
         return schedule(
             positions=[[-3.0, 0.0], [x, 0.0], [x - gap, 0.0]],
             channels=[
-                amplitude([0.0, ramp, end - 0.1, end], [0.0, 15.708, 15.0, 0.0]),
+                amplitude([0.0, ramp, end - 0.1, end], [0.0, 15.08, 15.0, 0.0]),
                 detuning([0.0, end]),
                 channel("phase", [0.0, end], [0.0, 0.0], kind="pwl"),
             ],
         )
 
-    before = build(37.53, 4.97, 0.0745, 6.103)
-    after = build(37.55, 4.95, 0.072, 6.104)
+    before = build(37.53, 4.77, 0.0745, 5.103)
+    after = build(37.55, 4.75, 0.072, 5.104)
     found = check(after, REF, rounded_from=before)
     assert rules(found) == ["R2", "R3", "R6", "R10", "R16", "R14"]
     notes = {v.rule: v.message for v in found}
     assert "(it was 37.530 µm before discretisation)" in notes["R2"]
-    assert "(it was 4.970 µm before discretisation)" in notes["R3"]
+    assert "(it was 4.770 µm before discretisation)" in notes["R3"]
     assert "before discretisation" not in notes["R6"]  # the same value before and after
     assert "rad/µs² (2π·" in notes["R10"].split("(it was")[1]
-    assert "(it was 6.103 µs before discretisation)" in notes["R14"]
+    assert "(it was 5.103 µs before discretisation)" in notes["R14"]
     assert not any(v.caused_by_rounding for v in found)
 
 
 def test_local_rules_skip_spacing_when_positions_are_not_2d() -> None:
-    data = schedule(positions=[[0.0, 0.0, 0.0], [6.0, 0.0, 0.0]], weights=[1.0, 1.0])
+    data = unlabelled(schedule(positions=[[0.0, 0.0, 0.0], [6.0, 0.0, 0.0]], weights=[1.0, 1.0]))
     assert rules(check(data, spec_with({"analog.rydberg_local.min_spacing": 8.0}))) == ["RD"]
+
+
+def test_a_label_for_another_device_is_refused() -> None:
+    # N-14: a label names the device a schedule was checked for; checking it against another
+    # device's limits would let the label claim a check that never ran.
+    other = spec_with({})
+    with pytest.raises(FormatError, match="labelled for 'cosmiq-ref-1', but spec is 'test-device'"):
+        check(schedule(), other)
+    with pytest.raises(FormatError, match="labelled for 'cosmiq-ref-1'"):
+        check_register(schedule(), other)
+    with pytest.raises(FormatError, match="labelled for 'cosmiq-ref-1'"):
+        check_values(schedule(), other)
+    assert check(unlabelled(schedule()), other) == []
+    assert check(replace(schedule(), device="test-device"), other) == []
+    # Another capabilities version of the same device is a re-check, not another device.
+    assert check(replace(schedule(), capabilities_version="1.0.0"), REF) == []
 
 
 def test_rounded_from_must_match_the_structure() -> None:
@@ -392,15 +424,15 @@ def test_rounded_from_must_match_the_structure() -> None:
 
 def test_strict_mode_checks_the_strict_envelope_too() -> None:
     wide = spec_with({"analog.rydberg_global.amplitude.max": 30.0})
-    data = with_channel(schedule(), amplitude(values=[0.0, 20.0, 20.0, 0.0]))
+    data = with_channel(unlabelled(schedule()), amplitude(values=[0.0, 20.0, 20.0, 0.0]))
     assert check(data, wide) == []
     found = check(data, wide, strict=True)
     assert rules(found) == ["R6", "R6"]
     assert {v.envelope for v in found} == {"strict"}
-    assert {v.device for v in found} == {"cosmiq-strict@1.0.0"}
+    assert {v.device for v in found} == {"cosmiq-strict@2.0.0"}
     assert found[0].message.startswith("strict envelope: ")
     # A violation the target already reports isn't repeated for the envelope.
-    both = with_channel(schedule(), amplitude(values=[0.0, 40.0, 10.0, 0.0]))
+    both = with_channel(unlabelled(schedule()), amplitude(values=[0.0, 40.0, 10.0, 0.0]))
     assert [(v.rule, v.envelope) for v in check(both, wide, strict=True)] == [
         ("R6", "target"),
         ("R10", "target"),
@@ -409,15 +441,15 @@ def test_strict_mode_checks_the_strict_envelope_too() -> None:
 
 def test_a_value_broken_in_every_batch_row_is_reported_once() -> None:
     two = batched(schedule(), 2)
-    fixed = amplitude(values=[[0.0, 15.708, 10.0, 0.0], [0.0, 15.708, 10.0, 0.0]])
+    fixed = amplitude(values=[[0.0, 15.08, 10.0, 0.0], [0.0, 15.08, 10.0, 0.0]])
     (violation,) = check(with_channel(two, fixed), REF)
     assert violation.batch_index is None
     assert "every batch row" in violation.message
-    varying = amplitude(values=[[0.0, 15.708, 10.0, 0.0], [0.0, 15.709, 10.0, 0.0]])
+    varying = amplitude(values=[[0.0, 15.08, 10.0, 0.0], [0.0, 15.081, 10.0, 0.0]])
     found = check(with_channel(two, varying), REF)
     assert [v.batch_index for v in found] == [0, 1]
     assert "(batch row 1)" in found[1].message
-    some = amplitude(values=[[0.0, 15.708, 10.0, 0.0], [0.0, 10.0, 10.0, 0.0]])
+    some = amplitude(values=[[0.0, 15.08, 10.0, 0.0], [0.0, 10.0, 10.0, 0.0]])
     (only,) = check(with_channel(two, some), REF)
     assert only.batch_index == 0
 
@@ -482,7 +514,7 @@ def test_check_register_reads_only_the_register() -> None:
 
 
 def test_every_violation_field_is_filled_for_value_rules() -> None:
-    (violation,) = check(with_channel(schedule(), detuning(values=[-10.0, 125.664])), REF)
+    (violation,) = check(with_channel(schedule(), detuning(values=[-10.0, 113.098])), REF)
     for item in fields(Violation):
         if item.name not in ("atoms", "parameters", "caused_by_rounding"):
             assert getattr(violation, item.name) is not None, item.name
@@ -498,7 +530,7 @@ def _render() -> str:
         lines.extend(str(v) for v in check(data(), spec()))
     lines.append("## rounding")
     before = with_channel(schedule(), amplitude(values=[0.0, OMEGA_MAX, OMEGA_MAX, 0.0]))
-    after = with_channel(schedule(), amplitude(values=[0.0, 15.708, 15.708, 0.0]))
+    after = with_channel(schedule(), amplitude(values=[0.0, 15.08, 15.08, 0.0]))
     lines.extend(str(v) for v in check(after, REF, rounded_from=before))
     return "\n".join(lines) + "\n"
 
@@ -528,7 +560,7 @@ def test_check_takes_a_schedule_or_its_data() -> None:
     assert check(good, REF) == []
     assert check_register(good, REF) == []
     strong = Schedule.from_data(
-        with_channel(schedule(), amplitude(values=[0.0, 15.708, 15.708, 0.0]))
+        with_channel(schedule(), amplitude(values=[0.0, 15.08, 15.08, 0.0]))
     )
     found = check(strong, REF, rounded_from=strong)
     assert rules(found) == ["R6", "R6"]
@@ -592,29 +624,30 @@ def test_values_mode_still_measures_slew_and_skips_layouts() -> None:
     data = with_channel(schedule(), amplitude([0.0, 0.052, 0.9, 1.0], [0.0, 15.0, 15.0, 0.0]))
     assert rules(check_values(data, REF)) == ["R10"]
     layout = spec_with({"geometry.requires_layout": True})
-    assert check_values(schedule(), layout) == []
+    assert check_values(unlabelled(schedule()), layout) == []
 
 
 def test_check_register_in_strict_mode() -> None:
     wide = spec_with({"geometry.min_spacing": 4.0})
-    close = schedule(positions=[[0.0, 0.0], [4.5, 0.0]])
+    close = unlabelled(schedule(positions=[[0.0, 0.0], [4.5, 0.0]]))
     assert check_register(close, wide) == []
     (violation,) = check_register(close, wide, strict=True)
     assert (violation.rule, violation.envelope) == ("R3", "strict")
-    assert violation.device == "cosmiq-strict@1.0.0"
+    assert violation.device == "cosmiq-strict@2.0.0"
     assert check_register(close, REF, strict=True)[0].envelope == "target"  # same limits
     tighter = spec_with({"geometry.min_spacing": 6.0})
     assert [v.envelope for v in check_register(close, tighter, strict=True)] == ["target"]
 
 
 def test_check_register_marks_what_rounding_caused() -> None:
-    # q1 is 5.0015 µm from q0 before rounding, 4.975 µm after; q2 is outside both times.
-    before = schedule(positions=[[0.0, 0.0], [4.974, 0.524], [37.53, 9.0]])
-    after = schedule(positions=[[0.0, 0.0], [4.95, 0.5], [37.55, 9.0]])
+    # q1 is 4.8027 µm from q0 before rounding, 4.776 µm after; q2 is outside both times.
+    before = schedule(positions=[[0.0, 0.0], [4.774, 0.524], [37.53, 9.0]])
+    after = schedule(positions=[[0.0, 0.0], [4.75, 0.5], [37.55, 9.0]])
     found = check_register(after, REF, rounded_from=before)
     assert [(v.rule, v.caused_by_rounding) for v in found] == [("R2", False), ("R3", True)]
     assert "(it was 37.530 µm before discretisation)" in found[0].message
-    assert "(it was 5.002 µm (exactly 5.0015" in found[1].message
+    assert "(it was 4.803 µm (exactly 4.80267" in found[1].message
+    assert "at least 4.871 µm apart before rounding" in str(found[1].fix)  # 4.8 + √2·0.05
     assert "caused by discretisation" in found[1].message
     with pytest.raises(FormatError, match="same atoms"):
         check_register(after, REF, rounded_from=schedule())
@@ -634,6 +667,7 @@ def test_the_strict_envelope_skips_the_grids() -> None:
         device_id="six-ns",
     )
     data = schedule(
+        device=None,
         positions=[[-3.03, 0.0], [3.03, 0.0]],
         channels=[
             amplitude([0.0, 0.102, 0.9, 1.002], [0.0, 10.002, 10.002, 0.0]),
@@ -705,7 +739,11 @@ def _near(rng: np.random.Generator, low: float, high: float, step: float, snap: 
         limit = high if rng.random() < 0.5 else low
         offset = float(rng.choice(_OFFSETS)) * max(1.0, abs(limit))
         return limit + offset * float(rng.choice((-1.0, 1.0)))
-    value = high if r < 0.2 else low if r < 0.35 else float(rng.uniform(low, high))
+    if r < 0.35:  # a limit itself, or on the grid the value nearest it inside
+        upper = r < 0.2
+        limit = high if upper else low
+        return grid_inside(limit, step, upper=upper) if snap else limit
+    value = float(rng.uniform(low, high))
     return round(value / step) * step if snap else value
 
 
@@ -797,4 +835,4 @@ def test_the_fast_pass_agrees_with_the_detailed_one_at_the_limits(
     passing = sum(fast for fast, _ in agree)
     one_rule = sum(len({v.rule for v in slow}) == 1 for _, slow in agree)
     assert passing > 40  # both answers are common, and so are near misses
-    assert one_rule > 80
+    assert one_rule > 60  # (72 to 148 of 400 under D44's limits, depending on the mode)

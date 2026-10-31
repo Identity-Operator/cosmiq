@@ -72,7 +72,7 @@ def test_bad_constructor_arguments_are_refused() -> None:
     layout = REF.model_copy(
         update={"geometry": REF.geometry.model_copy(update={"requires_layout": True})}
     )
-    with pytest.raises(CapabilityError, match=r"\[R5\] cosmiq-ref-1@1.0.0 needs the atoms placed"):
+    with pytest.raises(CapabilityError, match=r"\[R5\] cosmiq-ref-1@2.0.0 needs the atoms placed"):
         EmulatorDevice(1, target=layout)
     for seed in (-1, 1.5, True):
         with pytest.raises(FormatError, match="seed must be a whole number >= 0"):
@@ -525,7 +525,7 @@ def test_a_broadcast_block_runs_one_tape_per_row() -> None:
 
 
 def test_a_broken_device_rule_names_the_parameter() -> None:
-    too_strong = [20.0, -4.0, 4.0]  # Ω above cosmiq-ref-1's 15.707 rad/µs
+    too_strong = [20.0, -4.0, 4.0]  # Ω above cosmiq-ref-1's 15.079 rad/µs
     with pytest.raises(ConstraintError) as raised:
         run(EmulatorDevice(2), [block(too_strong)], [qml.expval(qml.PauliZ(0))])
     assert {v.parameters for v in raised.value.violations} == {("omega",)}
@@ -536,7 +536,7 @@ def test_a_broken_device_rule_names_the_parameter() -> None:
 
 
 def test_the_register_is_checked_as_to_target_checks_it() -> None:
-    close = cq.Register.chain(2, 2.0)  # below cosmiq-ref-1's 5 µm
+    close = cq.Register.chain(2, 2.0)  # below cosmiq-ref-1's 4.8 µm
     with pytest.raises(ConstraintError, match=r"\[R3\]"):
         run(EmulatorDevice(2), [block(register=close)], [qml.expval(qml.PauliZ(0))])
 

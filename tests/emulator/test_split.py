@@ -560,7 +560,10 @@ def test_torch_ref_reduces_a_piece_at_a_time(monkeypatch: pytest.MonkeyPatch) ->
 # --- hard problems (the bench's adversarial set, bench/stage2-cpu/adversarial_honesty.py) ------
 
 
-OMEGA_MAX, DELTA_MAX = 2 * math.pi * 2.5, 2 * math.pi * 20.0  # the reference device's limits
+# The bench's adversarial bounds: cosmiq-ref-1's limits before D44 (2π·2.5 and 2π·20 MHz),
+# above today's 2π·2.4 and 2π·18 MHz, so the engine is held to harder problems than a device
+# allows.
+OMEGA_MAX, DELTA_MAX = 2 * math.pi * 2.5, 2 * math.pi * 20.0
 
 
 def exact(p: Problem) -> torch.Tensor:

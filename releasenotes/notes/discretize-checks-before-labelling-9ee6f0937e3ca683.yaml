@@ -1,0 +1,17 @@
+---
+upgrade:
+  - |
+    ``devices.discretize`` checks the rounded schedule and raises ``ConstraintError`` when
+    it breaks a rule (with the violations rounding caused marked), instead of returning it
+    labelled for the device: a device label now always means a check passed. To see a
+    rounded schedule's violations, catch the error.
+  - |
+    ``devices.check`` and ``check_register`` raise ``FormatError`` for a schedule labelled for
+    another device than ``spec``, and ``to_braket_ahs(..., spec=)`` and ``to_pulser(...,
+    spec=)`` refuse a ``spec`` for another device than the schedule's, as the emulator
+    already did. Another capabilities version of the same device is fine.
+fixes:
+  - |
+    ``devices.discretize`` labelled a schedule for a device without checking it, so a
+    document could claim a check that never ran (Ω = 500 rad/µs exported to Braket as
+    5e8 rad/s).

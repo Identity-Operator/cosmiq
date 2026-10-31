@@ -28,7 +28,7 @@ import numpy.typing as npt
 
 from cosmiq._errors import CapabilityError, FormatError, Violation
 from cosmiq._wire import CHANNEL_ORDER, ChannelData, ChannelName, Floats, ScheduleData
-from cosmiq.devices._spec import DeviceSpec, Geometry, LocalDetuningLimits
+from cosmiq.devices._spec import DeviceSpec, Geometry, LocalDetuningLimits, Timing
 from cosmiq.units import _distinct_digits, format_frequency
 from cosmiq.units import _number as _mhz_number
 
@@ -67,9 +67,11 @@ def check(
     """All violations of `spec` (and, with strict=True, of the strict envelope). A Schedule
     is checked as its `to_data()`. Pass the pre-discretisation schedule as `rounded_from` so
     violations caused by rounding are marked. Never raises for a rule; raises FormatError
-    only for malformed data, TypeError for an argument of the wrong type, and
+    for malformed data or data labelled for another device (`data.device` is not None and
+    isn't `spec`'s id: N-14), TypeError for an argument of the wrong type, and
     CapabilityError when the device can't run the schedule at all (R5 trap layouts, or a
-    local detuning on a device without one).
+    local detuning on a device without one). A label with another capabilities version is
+    fine: checking a document against the limits in force is what a re-check is for.
 
     The strict envelope is checked for every range, slew, spacing and duration rule, but
     not for the grids (R4, R11, R12, the weight grid): a schedule is discretised for its
@@ -119,6 +121,7 @@ def _run(
     static: bool,
 ) -> list[Violation]:
     validate_structure(data)
+    _same_device(data, spec)
     if rounded_from is not None:
         validate_structure(rounded_from)
         _same_structure(data, rounded_from)
@@ -132,7 +135,8 @@ def _run(
         return []
     violations: list[Violation] = []
     for target, envelope_name, grids in targets:
-        found = _check_one(data, target, envelope_name, rounded_from, static, grids)
+        fixes = _fix_spec(target, spec)
+        found = _check_one(data, target, envelope_name, rounded_from, static, grids, fixes)
         seen = {_key(v) for v in violations}
         violations += [v for v in found if _key(v) not in seen]
     return violations
@@ -146,15 +150,17 @@ def check_register(
     rounded_from: "Schedule | ScheduleData | None" = None,
 ) -> list[Violation]:
     """The register rules alone (R1-R4, RD, RF; R5 raises CapabilityError), for to_target
-    before any drive is known. Only `positions` and `labels` are read (of a Schedule, its
-    `to_data()`). With strict=True, the strict envelope's register rules too (but not its
-    position grid, R4). Pass the positions before rounding
+    before any drive is known. Only `positions`, `labels` and `device` are read (of a
+    Schedule, its `to_data()`). With strict=True, the strict envelope's register rules too
+    (but not its position grid, R4). Pass the positions before rounding
     (`devices._discretize.round_register`) as `rounded_from`, so violations that only the
-    rounding caused are marked. Raises TypeError for an argument of the wrong type."""
+    rounding caused are marked. Raises TypeError for an argument of the wrong type, and
+    FormatError for a register labelled for another device, as `check` does."""
     positions_and_labels, rounded_from = _arguments(
         positions_and_labels, spec, rounded_from, "positions_and_labels"
     )
     positions = _positions(positions_and_labels)
+    _same_device(positions_and_labels, spec)
     labels = positions_and_labels.labels
     before: Floats | None = None
     if rounded_from is not None:
@@ -165,9 +171,10 @@ def check_register(
     violations: list[Violation] = []
     for target, envelope_name, grids in targets:
         _require_no_layout(target)
-        findings = list(_register_rules(positions, labels, target, grids))
+        fixes = _fix_spec(target, spec)
+        findings = list(_register_rules(positions, labels, target, grids, fixes))
         if rounded_from is not None and before is not None:
-            earlier = _register_rules(before, rounded_from.labels, target, grids)
+            earlier = _register_rules(before, rounded_from.labels, target, grids, fixes)
             _mark(findings, earlier, rounded_from)
         seen = {_key(v) for v in violations}
         found = _finalize(findings, target, envelope_name, batch_size=1)
@@ -269,6 +276,17 @@ def _same_structure(data: ScheduleData, other: ScheduleData) -> None:
         raise FormatError("rounded_from must have the same structure as the checked data")
 
 
+def _same_device(data: ScheduleData, spec: DeviceSpec) -> None:
+    """A schedule labelled for one device isn't checked against another's limits: its label
+    would then claim a check that never ran (N-14)."""
+    if data.device is not None and data.device != spec.device.id:
+        raise FormatError(
+            f"this schedule is labelled for {data.device!r}, but spec is {spec.device.id!r}; "
+            f"fix: check it against that device's spec, or discretise it for "
+            f"{spec.device.id!r} (cosmiq.devices.discretize)"
+        )
+
+
 def _require_no_layout(spec: DeviceSpec) -> None:
     if spec.geometry.requires_layout:
         raise CapabilityError(
@@ -278,6 +296,67 @@ def _require_no_layout(spec: DeviceSpec) -> None:
 
 def _same_limits(spec: DeviceSpec, other: DeviceSpec) -> bool:
     return (spec.geometry, spec.timing, spec.analog) == (other.geometry, other.timing, other.analog)
+
+
+def _fix_spec(limits: DeviceSpec, target: DeviceSpec) -> DeviceSpec:
+    """What fix lines are computed from: `limits` (the strict envelope's) and `target`'s at
+    once, on the target's grids and clock, since a schedule is rounded onto those (M1). The
+    target itself when it is the one checked. Not validated: its minimum segment needn't be
+    a whole number of the target's clock periods, and fix lines round it up."""
+    if limits is target:
+        return target
+    g, tg = limits.geometry, target.geometry
+    geometry = tg.model_copy(
+        update={
+            "max_atoms": min(g.max_atoms, tg.max_atoms),
+            "half_width": min(g.half_width, tg.half_width),
+            "half_height": min(g.half_height, tg.half_height),
+            "min_spacing": max(g.min_spacing, tg.min_spacing),
+        }
+    )
+    timing = target.timing.model_copy(
+        update={
+            "min_segment": max(limits.timing.min_segment, target.timing.min_segment),
+            "max_duration": min(limits.timing.max_duration, target.timing.max_duration),
+        }
+    )
+    d, td = limits.analog.rydberg_global, target.analog.rydberg_global
+    drive = td.model_copy(
+        update={
+            "amplitude": td.amplitude.model_copy(
+                update={
+                    "max": min(d.amplitude.max, td.amplitude.max),
+                    "slew_max": min(d.amplitude.slew_max, td.amplitude.slew_max),
+                }
+            ),
+            "detuning": td.detuning.model_copy(
+                update={
+                    "min": max(d.detuning.min, td.detuning.min),
+                    "max": min(d.detuning.max, td.detuning.max),
+                    "slew_max": min(d.detuning.slew_max, td.detuning.slew_max),
+                }
+            ),
+            "phase": td.phase.model_copy(
+                update={
+                    "min": max(d.phase.min, td.phase.min),
+                    "max": min(d.phase.max, td.phase.max),
+                }
+            ),
+        }
+    )
+    local, tl = limits.analog.rydberg_local, target.analog.rydberg_local
+    if local is not None and tl is not None:
+        tl = tl.model_copy(
+            update={
+                "min": max(local.min, tl.min),
+                "max": min(local.max, tl.max),
+                "slew_max": min(local.slew_max, tl.slew_max),
+                "max_sites": min(local.max_sites, tl.max_sites),
+                "min_spacing": max(local.min_spacing, tl.min_spacing),
+            }
+        )
+    analog = target.analog.model_copy(update={"rydberg_global": drive, "rydberg_local": tl})
+    return target.model_copy(update={"geometry": geometry, "timing": timing, "analog": analog})
 
 
 # --- the fast pass -------------------------------------------------------------------------
@@ -498,6 +577,8 @@ class _Finding:
     unit: str | None = None
     probe: Probe | None = None
     caused_by_rounding: bool = False
+    rounding_fix: str | None = None
+    """The fix when discretisation caused it (N-11): put the values on the grid first."""
 
     def key(self) -> tuple[object, ...]:
         return (self.rule, self.field, self.channel, self.index, self.atoms, self.batch_index)
@@ -514,18 +595,25 @@ def _check_one(
     pre: ScheduleData | None,
     static: bool,
     grids: bool,
+    fixes: DeviceSpec | None = None,
 ) -> list[Violation]:
-    findings = list(_all_rules(data, spec, static, grids))
+    """`spec`'s violations; their fix lines are computed from `fixes` (`_fix_spec`), or from
+    `spec` itself."""
+    fixes = spec if fixes is None else fixes
+    findings = list(_all_rules(data, spec, static, grids, fixes))
     if pre is not None:
-        _mark(findings, _all_rules(pre, spec, static, grids), pre)
+        _mark(findings, _all_rules(pre, spec, static, grids, fixes), pre)
     return _finalize(findings, spec, envelope, batch_size=data.batch_size)
 
 
 def _mark(findings: list[_Finding], earlier: Iterator[_Finding], pre: ScheduleData) -> None:
-    """Mark the findings that only discretisation caused, and note the earlier values."""
+    """Mark the findings that only discretisation caused, and note the earlier values. Their
+    fix becomes the rounding fix, where the rule has one: the limit itself was met before."""
     before = {f.key() for f in earlier if not _is_grid(f)}
     for finding in findings:
         finding.caused_by_rounding = not _is_grid(finding) and finding.key() not in before
+        if finding.caused_by_rounding and finding.rounding_fix is not None:
+            finding.fix = finding.rounding_fix
         if finding.probe is not None and finding.unit is not None:
             old = finding.probe(pre)
             if old != finding.value:
@@ -589,21 +677,22 @@ def _violation(finding: _Finding, spec: DeviceSpec, envelope: str, where: str) -
 
 
 def _all_rules(
-    data: ScheduleData, spec: DeviceSpec, static: bool, grids: bool = True
+    data: ScheduleData, spec: DeviceSpec, static: bool, grids: bool, fixes: DeviceSpec
 ) -> Iterator[_Finding]:
     local = spec.analog.rydberg_local
-    limits = _limits(spec, local)
+    limits = _limits(spec, local, fixes)
     positions = _positions(data)
     if static:
-        yield from _register_rules(positions, data.labels, spec, grids)
+        yield from _register_rules(positions, data.labels, spec, grids, fixes)
     for name in CHANNEL_ORDER:
         if name in data.channels:
-            yield from _channel_rules(data.channels[name], limits[name], spec, static, grids)
+            channel = data.channels[name]
+            yield from _channel_rules(channel, limits[name], spec, static, grids, fixes)
     if static:
-        yield from _duration_rules(data, spec)
+        yield from _duration_rules(data, spec, fixes)
         if data.local_weights is not None and local is not None:
             weights = np.asarray(data.local_weights, dtype=np.float64)
-            yield from _local_rules(positions, weights, data.labels, local, grids)
+            yield from _local_rules(positions, weights, data.labels, local, grids, fixes)
 
 
 # --- formatting ----------------------------------------------------------------------------
@@ -654,11 +743,72 @@ def _versus(value: float, limit: float, unit: str) -> tuple[str, str]:
     return a, b
 
 
-def _grid_inside(limit: float, step: float, *, upper: bool) -> float:
-    """The grid value closest to `limit` on its allowed side."""
-    ticks = limit / step
-    whole = math.floor(ticks + GRID_TOL) if upper else math.ceil(ticks - GRID_TOL)
-    return whole * step
+def _whole(step: float) -> int | None:
+    """n when `step` is 1/n for a whole n (0.004 µs, 0.001 rad/µs), else None."""
+    inverse = 1.0 / step
+    whole = round(inverse)
+    return whole if whole >= 1 and abs(inverse - whole) <= 1e-9 * inverse else None
+
+
+def _tick(k: int, step: float) -> float:
+    """Grid point k, as the nearest float to the decimal grid value: on a 1/n grid k / n,
+    exactly as discretize rounds (0.248, not 0.24800000000000003); on another, k·step with
+    its float noise rounded off at 15 significant digits (-6.09e-05, not
+    -6.0899999999999996e-05), still within GRID_TOL of the grid."""
+    whole = _whole(step)
+    return k / whole if whole is not None else float(f"{k * step:.15g}")
+
+
+def grid_inside(limit: float, step: float, *, upper: bool) -> float:
+    """The grid value nearest `limit` on its allowed side, computed as discretize rounds, so
+    the float itself never crosses the limit (15.079644… on the 0.001 grid is 15.079)."""
+    whole = _whole(step)
+    ticks = limit * whole if whole is not None else limit / step
+    k = math.floor(ticks + 1e-9) if upper else math.ceil(ticks - 1e-9)
+    if upper and _tick(k, step) > limit:
+        k -= 1
+    if not upper and _tick(k, step) < limit:
+        k += 1
+    return _tick(k, step)
+
+
+def _exact(value: float) -> str:
+    """`value` with three decimals, or as many more as it takes to read back as the same
+    float: a number a fix line prints is the number to type."""
+    value = float(value) + 0.0
+    texts = (f"{value:.{digits}f}" for digits in range(3, 18))
+    return next((text for text in texts if float(text) == value), repr(value))
+
+
+def _at_least(value: float) -> str:
+    """`value` rounded up, to three decimals or as many more as it takes to stay at least
+    `value`: a margin a fix line asks for."""
+    texts = (f"{math.ceil(value * 10**d) / 10**d:.{d}f}" for d in range(3, 18))
+    return next((text for text in texts if float(text) >= value), repr(float(value)))
+
+
+def _inside(value: float, limit: float, unit: str, step: float, *, upper: bool) -> str:
+    """A grid value inside a limit, as a fix line prints it: exactly (typed in, it is on the
+    grid and inside the limit), and a frequency in MHz too, rounded toward the inside with
+    the digits that make `x * MHz` round onto the same grid value, as discretize rounds it
+    (2π·17.99999991 MHz for 113.097335 rad/µs)."""
+    shown = f"{_exact(value)} {unit}".rstrip()
+    if unit != "rad/µs":
+        return shown
+    mhz = value / _TWO_PI
+
+    def typed(digits: int) -> float:
+        scale = 10.0**digits
+        return (math.floor(mhz * scale) if upper else math.ceil(mhz * scale)) / scale
+
+    def plays_the_value(digits: int) -> bool:
+        played = typed(digits) * _TWO_PI
+        kept = played <= limit if upper else played >= limit
+        return kept and abs(played - value) <= step / 4
+
+    digits = next((d for d in range(3, 13) if plays_the_value(d)), 12)
+    sign = "-" if value < 0 else ""
+    return f"{shown} ({sign}2π·{abs(typed(digits)):.{digits}f} MHz)"
 
 
 def _window(kind: str, times: Floats, index: int) -> tuple[float, float]:
@@ -724,9 +874,14 @@ def _end_probe(data: ScheduleData) -> float:
 
 
 def _register_rules(
-    positions: Floats, labels: tuple[str, ...], spec: DeviceSpec, grids: bool = True
+    positions: Floats,
+    labels: tuple[str, ...],
+    spec: DeviceSpec,
+    grids: bool = True,
+    fixes: DeviceSpec | None = None,
 ) -> Iterator[_Finding]:
     geometry = spec.geometry
+    named = (spec if fixes is None else fixes).geometry  # the limits fix lines name
     count, dims = positions.shape
     if dims != 2:
         yield _Finding(
@@ -750,14 +905,17 @@ def _register_rules(
         yield _Finding(
             "R1",
             f"{count} atoms, more than the {geometry.max_atoms} this device holds",
-            f"use at most {geometry.max_atoms} atoms, or target a larger device",
+            f"use at most {named.max_atoms} atoms, or target a larger device",
             field="geometry.max_atoms",
             value=float(count),
             limit=float(geometry.max_atoms),
             unit="atoms",
         )
     width, height = geometry.half_width, geometry.half_height
-    window = f"|x| <= {_quantity(width, 'µm')} and |y| <= {_quantity(height, 'µm')}"
+    step, played = geometry.position_resolution, named.position_resolution
+    halves = (named.half_width, named.half_height)
+    inside = [_exact(grid_inside(half, played, upper=True)) for half in halves]
+    window = f"|x| <= {inside[0]} µm and |y| <= {inside[1]} µm"
     for axis, (name, half) in enumerate((("half_width", width), ("half_height", height))):
         coordinate = "xy"[axis]
         outside = finite & (np.abs(positions[:, axis]) > half + POSITION_TOL)
@@ -778,9 +936,14 @@ def _register_rules(
                 probe=_coordinate_probe(int(i), axis),
             )
     yield from _spacing(
-        positions, labels, finite, geometry.min_spacing, rule="R3", field="geometry.min_spacing"
+        positions,
+        labels,
+        finite,
+        geometry.min_spacing,
+        (named.min_spacing, played),
+        rule="R3",
+        field="geometry.min_spacing",
     )
-    step = geometry.position_resolution
     ticks = np.where(finite[:, None], positions, 0.0) / step
     on_grid = (np.abs(ticks - np.rint(ticks)) <= GRID_TOL).all(axis=1) | (not grids)
     for i in np.flatnonzero(finite & ~on_grid):
@@ -801,21 +964,26 @@ def _spacing(
     labels: tuple[str, ...],
     include: Bools,
     minimum: float,
+    fix_with: tuple[float, float],
     *,
     rule: str,
     field: str,
     channel: ChannelName | None = None,
 ) -> Iterator[_Finding]:
+    """`minimum` is the limit checked; `fix_with` the (minimum, position grid) fix lines use."""
     index = np.flatnonzero(include)
     pairs, distances = _close_pairs(positions[index], minimum)
     what = "addressed atoms" if channel else "atoms"
+    least, grid = fix_with
+    apart = _exact(grid_inside(least, grid, upper=False))  # on the grid, not below (m1)
+    rounded = spacing_fix(least, grid, "brought them closer")
     for (a, b), distance in zip(pairs.T.tolist(), distances.tolist(), strict=True):
         i, j = int(index[a]), int(index[b])
         shown, limit = _versus(distance, minimum, "µm")
         yield _Finding(
             rule,
             f"{what} {labels[i]} and {labels[j]} are {shown} apart, closer than {limit}",
-            f"space them at least {_quantity(minimum, 'µm')} apart",
+            f"space them at least {apart} µm apart",
             field=field,
             channel=channel,
             atoms=(i, j),
@@ -823,7 +991,21 @@ def _spacing(
             limit=minimum,
             unit="µm",
             probe=_distance_probe(i, j),
+            rounding_fix=rounded,
         )
+
+
+def spacing_fix(minimum: float, grid: float, what: str) -> str:
+    """The fix for atoms that rounding onto the position grid `what` ("brought them closer")
+    (N-11): the grid value at least `minimum`, and that plus √2 grid steps as a margin, since
+    rounding moves each coordinate by at most half a step, so a distance by at most √2."""
+    apart = grid_inside(minimum, grid, upper=False)
+    return (
+        f"rounding onto the {_step(grid, 'µm')} position grid {what}: put the positions on "
+        f"that grid first, at least {_exact(apart)} µm apart, or space them at least "
+        f"{_at_least(apart + math.sqrt(2) * grid)} µm apart before rounding (rounding moves "
+        f"a distance by at most √2 grid steps)"
+    )
 
 
 # --- channel limits -----------------------------------------------------------------------------
@@ -846,27 +1028,68 @@ class _Limits:
     resolution: float
     slew_field: str | None = None
     slew: float | None = None
+    fix_slew: float | None = None
+    """The slew fix lines spread a change for: `slew`, or within the target's too (strict)."""
+
+
+_REWRITE = (
+    "the local detuning is never positive (δ <= 0). Where δ >= 0 throughout, the rewrite "
+    "Δ' = Δ + δ, weights c' = 1 - c and δ' = -δ keeps every atom's detuning Δ + c·δ (what "
+    "cosmiq.export.to_braket_ahs does); it is valid when Δ + δ stays within Δ's limits (R9, "
+    "R10, and R13 on the union of both channels' breakpoints) and the new weights fit the "
+    "local map (its site count and spacing)"
+)
+"""R18's fix for δ > 0 on a device whose δ maximum is 0 (N-12, m2): shifting every atom up
+with Δ alone would change the detuning of the atoms with c < 1."""
 
 
 def _range(
-    rule: str, name: ChannelName, path: str, low: float, high: float, step: float
+    rule: str,
+    name: ChannelName,
+    path: str,
+    limits: tuple[float, float],
+    shown: tuple[float, float, float],
+    where: str,
 ) -> tuple[_Bound, ...]:
+    """A min-max rule checking `limits`; its fix names `shown`'s (low, high, step)."""
     symbol, unit = _SYMBOL[name], _UNIT[name]
-    low_in = _grid_inside(low, step, upper=False)
-    high_in = _grid_inside(high, step, upper=True)
-    shown = f"{_quantity(low_in, unit, low)}, {_quantity(high_in, unit, high)}"
-    fix = f"keep {symbol} within [{shown}], the grid values closest to the limits"
+    low, high, step = shown
+    low_in = _inside(grid_inside(low, step, upper=False), low, unit, step, upper=False)
+    high_in = _inside(grid_inside(high, step, upper=True), high, unit, step, upper=True)
+    fix = f"keep {symbol} within [{low_in}, {high_in}], the {where}"
     return (
-        _Bound(rule, f"{path}.min", low, upper=False, fix=fix),
-        _Bound(rule, f"{path}.max", high, upper=True, fix=fix),
+        _Bound(rule, f"{path}.min", limits[0], upper=False, fix=fix),
+        _Bound(rule, f"{path}.max", limits[1], upper=True, fix=fix),
     )
 
 
-def _limits(spec: DeviceSpec, local: LocalDetuningLimits | None) -> dict[ChannelName, _Limits]:
-    drive = spec.analog.rydberg_global
+def _limits(
+    spec: DeviceSpec, local: LocalDetuningLimits | None, fixes: DeviceSpec
+) -> dict[ChannelName, _Limits]:
+    """Each channel's bounds (`spec`'s) and fix lines (on `fixes`' limits and grids)."""
+    drive, shown = spec.analog.rydberg_global, fixes.analog.rydberg_global
     amp, det, phase = drive.amplitude, drive.detuning, drive.phase
     path = "analog.rydberg_global"
-    amp_max_in = _grid_inside(amp.max, amp.resolution, upper=True)
+    strict = fixes is not spec  # fix lines on the target's grid, inside both limits (M1)
+    where = (
+        "target's grid values closest to both its limits and the strict envelope's"
+        if strict
+        else "grid values closest to the limits"
+    )
+    one = (
+        "target's grid value closest to both its limit and the strict envelope's"
+        if strict
+        else "grid value closest to the limit"
+    )
+    a = shown.amplitude
+    amp_in = grid_inside(a.max, a.resolution, upper=True)
+    amp_shown = _inside(amp_in, a.max, "rad/µs", a.resolution, upper=True)
+    largest = (
+        "the largest value on the target's Ω grid inside both its limit and the strict envelope's"
+        if strict
+        else "the largest value on the device's Ω grid inside the limit"
+    )
+    d, ph = shown.detuning, shown.phase
     limits: dict[ChannelName, _Limits] = {
         "amplitude": _Limits(
             bounds=(
@@ -876,30 +1099,52 @@ def _limits(spec: DeviceSpec, local: LocalDetuningLimits | None) -> dict[Channel
                     f"{path}.amplitude.max",
                     amp.max,
                     upper=True,
-                    fix=f"keep Ω at most {_quantity(amp_max_in, 'rad/µs', amp.max)}, the "
-                    f"largest value on the device's Ω grid inside the limit",
+                    fix=f"keep Ω at most {amp_shown}, {largest}",
                 ),
             ),
             resolution_field=f"{path}.amplitude.resolution",
             resolution=amp.resolution,
             slew_field=f"{path}.amplitude.slew_max",
             slew=amp.slew_max,
+            fix_slew=a.slew_max,
         ),
         "detuning": _Limits(
-            bounds=_range("R9", "detuning", f"{path}.detuning", det.min, det.max, det.resolution),
+            bounds=_range(
+                "R9",
+                "detuning",
+                f"{path}.detuning",
+                (det.min, det.max),
+                (d.min, d.max, d.resolution),
+                where,
+            ),
             resolution_field=f"{path}.detuning.resolution",
             resolution=det.resolution,
             slew_field=f"{path}.detuning.slew_max",
             slew=det.slew_max,
+            fix_slew=d.slew_max,
         ),
         "phase": _Limits(
-            bounds=_range("R17", "phase", f"{path}.phase", phase.min, phase.max, phase.resolution),
+            bounds=_range(
+                "R17",
+                "phase",
+                f"{path}.phase",
+                (phase.min, phase.max),
+                (ph.min, ph.max, ph.resolution),
+                where,
+            ),
             resolution_field=f"{path}.phase.resolution",
             resolution=phase.resolution,
         ),
     }
     if local is not None:
-        low_in = _grid_inside(local.min, local.resolution, upper=False)
+        site = fixes.analog.rydberg_local or local
+        step = site.resolution
+        low_in = _inside(
+            grid_inside(site.min, step, upper=False), site.min, "rad/µs", step, upper=False
+        )
+        high_in = _inside(
+            grid_inside(site.max, step, upper=True), site.max, "rad/µs", step, upper=True
+        )
         limits["local_detuning"] = _Limits(
             bounds=(
                 _Bound(
@@ -907,22 +1152,21 @@ def _limits(spec: DeviceSpec, local: LocalDetuningLimits | None) -> dict[Channel
                     "analog.rydberg_local.min",
                     local.min,
                     upper=False,
-                    fix=f"keep δ at least {_quantity(low_in, 'rad/µs', local.min)}, the grid "
-                    f"value closest to the limit",
+                    fix=f"keep δ at least {low_in}, the {one}",
                 ),
                 _Bound(
                     "R18",
                     "analog.rydberg_local.max",
                     local.max,
                     upper=True,
-                    fix="the local detuning is never positive (δ <= 0); shift every atom up "
-                    "with the global Δ instead",
+                    fix=_REWRITE if site.max == 0.0 else f"keep δ at most {high_in}, the {one}",
                 ),
             ),
             resolution_field="analog.rydberg_local.resolution",
             resolution=local.resolution,
             slew_field="analog.rydberg_local.slew_max",
             slew=local.slew_max,
+            fix_slew=site.slew_max,
         )
     return limits
 
@@ -931,7 +1175,12 @@ def _limits(spec: DeviceSpec, local: LocalDetuningLimits | None) -> dict[Channel
 
 
 def _channel_rules(
-    channel: ChannelData, limits: _Limits, spec: DeviceSpec, static: bool, grids: bool
+    channel: ChannelData,
+    limits: _Limits,
+    spec: DeviceSpec,
+    static: bool,
+    grids: bool,
+    fixes: DeviceSpec,
 ) -> Iterator[_Finding]:
     name = channel.name
     times = np.asarray(channel.times, dtype=np.float64)
@@ -965,18 +1214,31 @@ def _channel_rules(
             channel=name,
         )
     if static and finite_times.all():
-        yield from _time_rules(name, times, spec, grids)
+        yield from _time_rules(name, times, spec, grids, fixes)
     yield from _value_rules(channel, times, values, finite, limits, spec, grids)
     if channel.kind == expected == "pwl" and limits.slew is not None:
         clean_times, segments = _segments(times)
         clean = np.where(finite, values, 0.0)
-        yield from _slew_rules(channel, clean_times, clean, finite, segments, limits)
+        yield from _slew_rules(channel, clean_times, clean, finite, segments, limits, fixes.timing)
 
 
 def _time_rules(
-    name: ChannelName, times: Floats, spec: DeviceSpec, grids: bool
+    name: ChannelName, times: Floats, spec: DeviceSpec, grids: bool, fixes: DeviceSpec
 ) -> Iterator[_Finding]:
     durations = np.diff(times)
+    clock, shortest = spec.timing.clock_period, spec.timing.min_segment
+    # Fix lines are on the played clock (the target's, in strict mode: M1), whole periods
+    # covering the minimum. Rounding onto the clock moves each time by at most half a period,
+    # so a segment shrinks by at most one period: that margin keeps the minimum (N-11).
+    played = fixes.timing.clock_period
+    periods = math.ceil(fixes.timing.min_segment / played - 1e-9)
+    minimum = f"{_exact(_tick(periods, played))} µs ({periods} clock periods)"
+    margin = f"{_exact(_tick(periods + 1, played))} µs"
+    on_clock = (
+        f"put the breakpoints on the clock first, at least {minimum} apart, or keep them at "
+        f"least {margin} apart before rounding (rounding moves a time by at most half a clock "
+        f"period)"
+    )
     if times[0] != 0.0:
         yield _Finding(
             "RT",
@@ -992,16 +1254,16 @@ def _time_rules(
             "RT",
             f"{name}: time {k + 1} ({_shown(times[k + 1], 'µs')}) is not after time {k} "
             f"({_shown(times[k], 'µs')})",
-            f"breakpoint times must increase strictly: keep them at least one clock period "
-            f"({_step(spec.timing.clock_period, 'µs')}) apart, so that rounding onto the clock "
-            f"can't make two meet, and the minimum segment "
-            f"({_step(spec.timing.min_segment, 'µs')}) apart for R13",
+            f"breakpoint times must increase strictly, at least {minimum} apart for R13; keep "
+            f"times off the {_step(played, 'µs')} clock at least {margin} apart, since rounding "
+            f"onto the clock moves each by up to half a period",
             channel=name,
             index=int(k + 1),
             t_start=float(times[k]),
             t_end=float(times[k + 1]),
+            rounding_fix=f"rounding onto the {_step(played, 'µs')} clock made them meet: "
+            f"{on_clock}",
         )
-    clock = spec.timing.clock_period
     ticks = times / clock
     for k in map(int, np.flatnonzero((np.abs(ticks - np.rint(ticks)) > GRID_TOL) & grids)):
         yield _Finding(
@@ -1016,14 +1278,12 @@ def _time_rules(
             limit=clock,
             unit="µs",
         )
-    shortest = spec.timing.min_segment
     for k in map(int, np.flatnonzero((durations > 0) & (durations < shortest - TIME_TOL))):
         shown, limit = _versus(float(durations[k]), shortest, "µs")
         yield _Finding(
             "R13",
             f"{name}: segment {k} lasts {shown}, shorter than the minimum {limit}",
-            f"make every segment at least {_quantity(shortest, 'µs')} "
-            f"({shortest / clock:.10g} clock periods)",
+            f"make every segment at least {minimum}",
             field="timing.min_segment",
             channel=name,
             index=int(k),
@@ -1033,6 +1293,7 @@ def _time_rules(
             limit=shortest,
             unit="µs",
             probe=_segment_probe(name, int(k)),
+            rounding_fix=f"rounding onto the {_step(played, 'µs')} clock shortened it: {on_clock}",
         )
 
 
@@ -1118,6 +1379,7 @@ def _slew_rules(
     finite: Bools,
     segments: Bools,
     limits: _Limits,
+    timing: Timing,
 ) -> Iterator[_Finding]:
     name = channel.name
     limit = float(limits.slew or 0.0)
@@ -1126,14 +1388,15 @@ def _slew_rules(
     slopes = change / durations
     usable = segments[None, :] & finite[:, :-1] & finite[:, 1:]
     for b, k in zip(*np.nonzero(usable & (slopes > limit * (1 + SLEW_RTOL))), strict=True):
-        needed = float(change[b, k]) / limit
+        periods = _spread(float(change[b, k]), float(limits.fix_slew or limit), timing)
+        spread = f"{_exact(_tick(periods, timing.clock_period))} µs ({periods} clock periods)"
         shown, maximum = _versus(float(slopes[b, k]), limit, "rad/µs²")
         yield _Finding(
             "R10",
             f"{_SYMBOL[name]} changes by {_quantity(float(change[b, k]), _UNIT[name])} in "
             f"{_quantity(float(durations[k]), 'µs')} ({_at(float(times[k]), float(times[k + 1]))})"
             f": a slew of {shown}, above the maximum {maximum}",
-            f"spread this change over at least {_quantity(needed, 'µs')}, or make it smaller",
+            f"spread this change over at least {spread}, or make it smaller",
             field=limits.slew_field,
             channel=name,
             index=int(k),
@@ -1147,10 +1410,19 @@ def _slew_rules(
         )
 
 
+def _spread(change: float, slew: float, timing: Timing) -> int:
+    """The clock periods a change needs to stay within `slew`: whole periods, rounded up, and
+    at least the minimum segment (N-10). Within 1e-9 of a whole number counts as it, which
+    SLEW_RTOL absorbs."""
+    clock = timing.clock_period
+    periods = math.ceil(change / slew / clock - 1e-9)
+    return max(periods, math.ceil(timing.min_segment / clock - 1e-9))
+
+
 # --- duration (R14, R15) -----------------------------------------------------------------------
 
 
-def _duration_rules(data: ScheduleData, spec: DeviceSpec) -> Iterator[_Finding]:
+def _duration_rules(data: ScheduleData, spec: DeviceSpec, fixes: DeviceSpec) -> Iterator[_Finding]:
     ends = {
         name: float(channel.times[-1])
         for name, channel in data.channels.items()
@@ -1160,12 +1432,13 @@ def _duration_rules(data: ScheduleData, spec: DeviceSpec) -> Iterator[_Finding]:
         return
     end = max(ends.values())
     longest = spec.timing.max_duration
+    fitting = grid_inside(fixes.timing.max_duration, fixes.timing.clock_period, upper=True)
     if end > longest + TIME_TOL:
         shown, limit = _versus(end, longest, "µs")
         yield _Finding(
             "R14",
             f"the schedule lasts {shown}, longer than the maximum {limit}",
-            f"shorten it to at most {_quantity(longest, 'µs')}",
+            f"shorten it to at most {_exact(fitting)} µs",
             field="timing.max_duration",
             t_start=0.0,
             t_end=end,
@@ -1200,7 +1473,9 @@ def _local_rules(
     labels: tuple[str, ...],
     local: LocalDetuningLimits,
     grids: bool,
+    fixes: DeviceSpec,
 ) -> Iterator[_Finding]:
+    site = fixes.analog.rydberg_local or local  # the limits fix lines name
     finite = np.isfinite(weights)
     for i in np.flatnonzero(~finite):
         yield _Finding(
@@ -1246,7 +1521,7 @@ def _local_rules(
             "R18",
             f"{count} atoms have a non-zero local weight, more than the local detuning can "
             f"address ({local.max_sites})",
-            f"give at most {local.max_sites} of them a non-zero weight",
+            f"give at most {site.max_sites} of them a non-zero weight",
             field="analog.rydberg_local.max_sites",
             channel="local_detuning",
             value=float(count),
@@ -1259,6 +1534,7 @@ def _local_rules(
             labels,
             addressed & np.isfinite(positions).all(axis=1),
             local.min_spacing,
+            (site.min_spacing, fixes.geometry.position_resolution),
             rule="R18",
             field="analog.rydberg_local.min_spacing",
             channel="local_detuning",

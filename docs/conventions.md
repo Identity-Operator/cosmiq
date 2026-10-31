@@ -34,7 +34,9 @@ Here nᵢ = |rᵢ⟩⟨rᵢ| counts a Rydberg excitation on atom i.
   and so is stored as one PWC segment.
 - **C₆ lives in the device spec,** never in a global constant. `cosmiq-ref-1` uses ⁸⁷Rb in
   70S, with C₆ = 5420158.53 rad·µm⁶/µs. Its recorded source is "Pulser's table, n = 70,
-  computed with ARC"; a Pulser `MockDevice` (Rydberg level 70) has exactly this value.
+  computed with ARC"; Pulser's Rydberg level 70 has exactly this value, so `to_pulser` gives
+  Pulser a device at that level, and refuses a device with any other C₆ (Pulser takes C₆ only
+  from its level).
 - The signs (Ω ≥ 0, δ ≤ 0) and the range of cᵢ are device rules (R7, R18). They're checked
   when a program is targeted at a device, not when it's built.
 
@@ -90,15 +92,16 @@ cosmiq computes in one system. Plain numbers always mean these units:
 | slew rate         | rad/µs²    |                               |
 | C₆                | rad·µm⁶/µs |                               |
 
-**MHz is an input and display unit only.** `1 * MHz` is 2π rad/µs, so `2.5 * MHz` is
-15.707963… rad/µs. Nothing is stored in MHz. Messages show both, with
-`cosmiq.units.format_frequency`: "15.708 rad/µs (2π·2.500 MHz)".
+**MHz is an input and display unit only.** `1 * MHz` is 2π rad/µs, so `2.4 * MHz` is
+15.079644… rad/µs. Nothing is stored in MHz. Messages show both, with
+`cosmiq.units.format_frequency`: "15.080 rad/µs (2π·2.400 MHz)".
 
 **A limit isn't always a playable value.** On `cosmiq-ref-1` the Ω maximum is exactly
-2π·2.5 MHz = 15.707963… rad/µs, which isn't on the device's 0.001 rad/µs grid. So `2.5 * MHz`
-rounds up to 15.708, above the limit, and always fails R6, marked "caused by discretisation".
-The largest Ω you can play there is 15.707. `cq.bounded(..., high="device")` moves the limit
-onto the grid for you (its `high` becomes 15.707), so a bounded value never rounds past it.
+2π·2.4 MHz = 15.079644… rad/µs, which isn't on the device's 0.001 rad/µs grid. So `2.4 * MHz`
+rounds up to 15.080, above the limit, and always fails R6, marked "caused by discretisation".
+The largest Ω you can play there is 15.079, which R6's fix names exactly. `cq.bounded(...,
+high="device")` moves the limit onto the grid for you (its `high` becomes 15.079), so a
+bounded value never rounds past it.
 
 Schedule values are float64 tensors, shaped [B, K] per channel, with a batch axis B ≥ 1
 always present.
