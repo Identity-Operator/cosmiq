@@ -225,6 +225,13 @@ gradient. The virtual QPU (Stage 5) builds on it.
   refused (it has no complex128).
 - `precision="auto"` is complex128 on the CPU and complex64 on CUDA, with float64 phases, norms
   and reductions; `"single"` and `"double"` override it.
+- In complex64, `split`'s error estimate adds a rounding term, κ·√N·eps per rotation layer. κ
+  is measured on `torch-kron`: 0.1 for Strang, 0.05 for the fourth-order scheme. `torch-ref`
+  applies each atom's complex64 factor in turn and rounds more: 0.3 and 0.2. Triton's forward
+  pass does the same, so it takes `torch-ref`'s κ until it's measured on a GPU. With the larger
+  κ, a run reports a missed `tol` sooner; under `precision="auto"` on CUDA it moves sooner to
+  complex128, or to `krylov` in complex64 from 20 atoms, and `method="auto"` may move to `krylov`
+  sooner. In complex128 the term is negligible whatever κ is.
 - The batch (rows × trajectories) is cut into chunks that fit the memory budget
   (`max_memory=`, in bytes; by default 80% of the free GPU memory, or half the RAM). A gradient
   run in more than one chunk checkpoints each one, so it never holds every chunk at once.

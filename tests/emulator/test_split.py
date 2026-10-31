@@ -9,7 +9,7 @@ import pytest
 import torch
 
 from cosmiq._errors import FormatError
-from cosmiq.emulator import _precision, _split
+from cosmiq.emulator import _precision, _split, _triton
 from cosmiq.emulator._contracts import EngineOptions, Problem
 from cosmiq.emulator._dense import evolve_dense, hamiltonians, initial_state
 from cosmiq.emulator._engine import evolve
@@ -317,11 +317,21 @@ def test_an_unreachable_tol_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_the_rounding_rate_is_the_precision_model() -> None:
     eps = torch.finfo(torch.float32).eps
-    rate = _split.rounding_rate(4, 3000, C64)
+    # torch-kron rounds one Kronecker factor per group of at most five atoms.
+    rate = _split.rounding_rate(4, 3000, C64, backend="torch-kron")
     assert rate == pytest.approx(_precision.ROUNDING * 2 * eps * 3000)
-    fourth = _split.rounding_rate(4, 3000, C64, _split.FOURTH)
+    fourth = _split.rounding_rate(4, 3000, C64, _split.FOURTH, backend="torch-kron")
     assert fourth == pytest.approx(_precision.ROUNDING_FOURTH * 2 * eps * 3000 * 6)  # 6 layers
-    assert _split.rounding_rate(4, 3000, C128) < 1e-11
+    # torch-ref and Triton's forward round each atom's complex64 factor, and add up more.
+    assert (_split.RefBackend.name, _triton.TritonBackend.name) == _split.PER_ATOM_BACKENDS
+    for backend in _split.PER_ATOM_BACKENDS:
+        rate = _split.rounding_rate(4, 3000, C64, backend=backend)
+        assert rate == pytest.approx(_precision.PER_ATOM_ROUNDING * 2 * eps * 3000)
+        fourth = _split.rounding_rate(4, 3000, C64, _split.FOURTH, backend=backend)
+        assert fourth == pytest.approx(_precision.PER_ATOM_ROUNDING_FOURTH * 2 * eps * 3000 * 6)
+    assert (_precision.PER_ATOM_ROUNDING, _precision.PER_ATOM_ROUNDING_FOURTH) == (0.3, 0.2)
+    assert (_precision.ROUNDING, _precision.ROUNDING_FOURTH) == (0.1, 0.05)
+    assert _split.rounding_rate(4, 3000, C128, backend="torch-ref") < 1e-11
 
 
 def test_a_pair_keeps_its_substeps_within_one_radian() -> None:

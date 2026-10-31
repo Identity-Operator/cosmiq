@@ -1,0 +1,22 @@
+---
+fixes:
+  - |
+    ``split``'s error estimate in single precision on ``backend="torch-ref"`` now uses that
+    backend's own measured rounding constant: κ = 0.3 for Strang and 0.2 for the
+    fourth-order scheme, in the rounding term κ·√N·eps per rotation layer, where it took
+    ``torch-kron``'s 0.1 and 0.05. ``torch-ref`` applies each atom's complex64 factor in
+    turn, where ``torch-kron`` applies one Kronecker factor per group of at most five atoms,
+    and its rounding measured up to 2.3x (Strang) and 3.0x (fourth order) that term. From a
+    random initial state on sub-ns cells, under a ``tol`` complex64 can't reach (N = 6,
+    1,883 cells at 4 µm), the estimate came out up to 1.19x under the actual error; it now
+    covers it.
+upgrade:
+  - |
+    Triton (``backend="triton"``, or ``"auto"`` on CUDA when its gate passes) takes the same
+    κ as ``torch-ref``, since its fused forward pass applies each atom's complex64 factor in
+    turn too; it isn't yet measured on a GPU in these corners. Long complex64 runs with
+    ``torch-ref`` or Triton therefore report a missed ``tol`` sooner, and may settle on fewer
+    substeps when ``tol`` is out of reach. Under ``precision="auto"`` on CUDA they move
+    sooner to complex128, or to ``krylov`` in complex64 from 20 atoms, and ``method="auto"``
+    may move to ``krylov`` sooner. ``torch-kron`` is unchanged. In complex128 the rounding
+    term is negligible whatever κ is.

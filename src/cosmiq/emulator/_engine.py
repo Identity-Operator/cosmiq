@@ -245,7 +245,7 @@ def _split_or_krylov(
         run=run,
         order=scheme.order,
         tol=tol,
-        rounding=_split.rounding_rate(atoms, problem.n_cells, dtype, scheme),
+        rounding=_split.rounding_rate(atoms, problem.n_cells, dtype, scheme, backend=backend.name),
         start=first,
         least=least,
         smallest=grad,

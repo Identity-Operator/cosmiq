@@ -16,12 +16,33 @@ CHUNK = 1 << 18
 """Amplitudes per chunk, all rows together, when a complex64 array is widened to complex128
 for a reduction: its scratch is 4 MiB, whatever B and N are (`column_step`)."""
 ROUNDING = 0.1
-"""κ in `split`'s rounding term κ·√N·eps·layers, for Strang. A state's rounding grows about
-linearly with the rotation layers; with ψ(T) rescaled to ψ₀'s norm in complex64 (most of the
-drift on smooth drives is the norm), complex64 against complex128 at equal n_sub gave
-κ ≤ 0.042 per layer (N = 4-16, smooth and random drives, 300-3,000 cells): a 2.4x margin."""
+"""κ in `split`'s rounding term κ·√N·eps·layers, for Strang on `torch-kron`, whose rotation
+layer rounds one Kronecker factor per group of at most five atoms to complex64 and applies it
+as one GEMM. A state's rounding grows about linearly with the rotation layers; with ψ(T)
+rescaled to ψ₀'s norm in complex64 (most of the drift on smooth drives is the norm), complex64
+against complex128 at equal n_sub gave κ ≤ 0.042 per layer (N = 4-16, smooth and random
+drives, 300-3,000 cells): a 2.4x margin. The κ check's Part A (244 `torch-kron` runs end to
+end: N = 2-14, steps of 17 ps to 7 ns, random, product and ground initial states) measured up
+to 1.39x this term (a random initial state, 50 ps steps); the Richardson part, whose probe gap
+carries complex64's rounding too, still kept every estimate above the actual error (worst
+0.83)."""
 ROUNDING_FOURTH = 0.05
-"""The same for the fourth-order scheme, per layer: ≤ 0.021 measured, a 2.4x margin."""
+"""The same for the fourth-order scheme, per layer: ≤ 0.021 measured, a 2.4x margin. Part A
+measured up to 1.48x this term on `torch-kron` (|g…g⟩, 0.3 ns steps; estimates worst 0.65)."""
+PER_ATOM_ROUNDING = 0.3
+"""κ for Strang where the rotation layer applies each atom's 2 x 2 factor, rounded to
+complex64, atom by atom (`_split.PER_ATOM_BACKENDS`): N factor roundings a layer, repeated in
+every substep of the cell, against `torch-kron`'s one per group of at most five atoms.
+- `torch-ref`: Part A (172 runs, steps of 17 ps to 15 ns) measured up to 2.27x `ROUNDING`'s
+  term (κ 0.227: a random initial state, 0.1 ns steps). With that κ, a random initial state
+  under a tol complex64 can't reach gave estimates up to 1.19x under the actual error (N = 6,
+  1,883 cells at 4 µm, n_sub 16; 8 of 8 seeds). 0.3 is a 1.3x margin over the largest.
+- Triton: the same arithmetic in its forward pass (a CPU emulation of the kernel reproduced
+  `torch-ref`'s rounding; with FMA 1.06-1.59x `torch-kron`'s term); not yet measured on a GPU
+  in these corners."""
+PER_ATOM_ROUNDING_FOURTH = 0.2
+"""The same for the fourth-order scheme: on `torch-ref`, up to 3.0x `ROUNDING_FOURTH`'s term in
+Part A (κ 0.150: N = 8, phase jumps, a product initial state, 0.6 ns steps), a 1.3x margin."""
 KRYLOV_ROUNDING = 0.0625
 """The same for `krylov`, per exponential: ≤ 0.031·√N measured (N = 4, 6; 300-3,000 cells)."""
 

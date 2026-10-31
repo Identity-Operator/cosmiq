@@ -1,5 +1,8 @@
 """`evolve` and `memory_estimate`: option checks, the automatic choices and what they report."""
 
+import math
+from typing import Any
+
 import pytest
 import torch
 
@@ -202,6 +205,42 @@ def test_a_gated_triton_backend_runs_the_main_pass(
         assert torch.allclose(g, e, atol=1e-6)
 
 
+@pytest.mark.parametrize(
+    ("backend", "runs", "order"),
+    [
+        ("torch-ref", "torch-ref", 2),
+        ("torch-ref", "torch-ref", 4),
+        ("torch-kron", "torch-kron", 2),
+        ("torch-kron", "torch-kron", 4),
+        ("auto", "triton", 2),
+        ("auto", "triton", 4),
+    ],
+)
+def test_the_error_control_takes_the_rounding_of_the_backend_that_runs(
+    monkeypatch: pytest.MonkeyPatch, backend: str, runs: str, order: int
+) -> None:
+    monkeypatch.setattr(_engine, "ORDERS", (order,))
+    if runs == "triton":
+        monkeypatch.setattr(_triton, "gate", lambda *a, **k: (True, ""))
+        monkeypatch.setattr(_triton, "TritonBackend", _Fused)
+    rates: list[float] = []
+    control = _split.control
+
+    def spy(**kw: Any) -> _split.Choice:
+        rates.append(kw["rounding"])
+        return control(**kw)
+
+    monkeypatch.setattr(_split, "control", spy)
+    options = EngineOptions(method="split", backend=backend, precision="single")  # type: ignore[arg-type]
+    info = evolve(chain(3, cells=20), options).info
+    assert (info.backend, info.order) == (runs, order)
+    per_atom = runs in ("torch-ref", "triton")  # each atom's complex64 factor in turn
+    kappa = {2: 0.3, 4: 0.2} if per_atom else {2: 0.1, 4: 0.05}
+    layers = 20 * (1 if order == 2 else 6)  # a substep of every cell
+    eps = torch.finfo(torch.float32).eps
+    assert rates == [pytest.approx(kappa[order] * math.sqrt(3) * eps * layers)]
+
+
 def test_memory_errors_name_the_estimate() -> None:
     tiny = 1 << 20
     for options in (
@@ -396,6 +435,61 @@ def test_a_short_single_run_meets_tol_without_notes() -> None:
     assert info.error_estimate is not None
     assert info.error_estimate <= 1e-4
     assert not any("rounding" in n for n in info.notes)
+
+
+def corner(atoms: int, cells: int, dt: float, seed: int) -> Problem:
+    """The κ check's corner (bench/kappa-check): Ω at the device's limit on a chain at 4 µm,
+    sub-ns substeps and a random initial state, where complex64's rounding is most of the
+    error and `torch-ref`'s ran furthest above `torch-kron`'s κ."""
+    g = torch.Generator().manual_seed(seed)
+    t = torch.linspace(0, 1, cells, dtype=F64)
+    detuning = (4 * math.pi * torch.cos(2 * math.pi * t))[None, :, None].expand(1, cells, atoms)
+    start = torch.randn(1, 2**atoms, generator=g, dtype=C128)
+    grid = torch.stack([4.0 * torch.arange(atoms, dtype=F64), torch.zeros(atoms, dtype=F64)], 1)
+    return Problem(
+        dt=dt,
+        omega=torch.full((1, cells, atoms), 5 * math.pi, dtype=F64),
+        phase=torch.zeros(1, cells, dtype=F64),
+        detuning=detuning.contiguous(),
+        positions=grid[None],
+        c6=C6,
+        initial=start / start.norm(),
+    )
+
+
+# (order, N, cells, dt, seed, tol), each tol out of complex64's reach. Under torch-kron's κ, the
+# Strang cases' estimates were 1.21x and 1.19x under the actual error (n_sub 14 and 16); the
+# fourth-order one was 1.56x under (n_sub 3), and claimed tol met with the actual error above it.
+CORNERS = [
+    (2, 4, 300, 5e-4, 8, 1.5e-6),
+    (2, 6, 300, 4.896e-4, 4, 1.5e-6),
+    (4, 8, 30, 1e-3, 1, 2e-5),
+]
+
+
+@pytest.mark.parametrize(("order", "atoms", "cells", "dt", "seed", "tol"), CORNERS)
+def test_torch_ref_single_estimates_cover_its_rounding(
+    monkeypatch: pytest.MonkeyPatch,
+    order: int,
+    atoms: int,
+    cells: int,
+    dt: float,
+    seed: int,
+    tol: float,
+) -> None:
+    # Where rounding is most of the error, the estimate is mostly the rounding term.
+    monkeypatch.setattr(_engine, "ORDERS", (order,))
+    p = corner(atoms, cells, dt, seed)
+    options = EngineOptions(method="split", backend="torch-ref", precision="single", tol=tol)
+    single = evolve(p, options)
+    info = single.info
+    assert (info.backend, info.dtype, info.order) == ("torch-ref", "complex64", order)
+    assert info.error_estimate is not None
+    exact = evolve(p, EngineOptions(method="dense")).state
+    actual = float((single.state.to(C128) - exact).norm())
+    assert actual <= info.error_estimate
+    assert info.error_estimate > tol  # out of reach, and said so
+    assert any(n.startswith("complex64's rounding over") for n in info.notes)
 
 
 def test_the_order_follows_the_cost() -> None:

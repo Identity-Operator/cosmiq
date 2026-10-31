@@ -37,6 +37,8 @@ from cosmiq._errors import FormatError
 from cosmiq.emulator import _kron
 from cosmiq.emulator._hamiltonian import phase_factor, single_atom_u
 from cosmiq.emulator._precision import (
+    PER_ATOM_ROUNDING,
+    PER_ATOM_ROUNDING_FOURTH,
     ROUNDING,
     ROUNDING_FOURTH,
     renormalize,
@@ -95,6 +97,10 @@ at 6 µm, 2-row grids at 5 µm). 90% of the n it predicts were within 0.57-1.55x
 (order 4: 0.5-1.5x)."""
 REF_CHUNK = 1 << 14
 """Amplitudes per piece of `torch-ref`'s backward reductions."""
+PER_ATOM_BACKENDS = ("torch-ref", "triton")
+"""The backends whose rotation layer applies each atom's complex64 2 x 2 factor in turn
+(`RefBackend`, and `_triton.TritonBackend`'s forward pass), so `rounding_rate` gives them
+`PER_ATOM_ROUNDING`. Names, since `_triton` imports this module."""
 
 
 @dataclass(frozen=True)
@@ -753,11 +759,19 @@ class Choice:
     n, which didn't run, and nothing is kept."""
 
 
-def rounding_rate(atoms: int, n_cells: int, dtype: torch.dtype, scheme: Scheme = STRANG) -> float:
+def rounding_rate(
+    atoms: int, n_cells: int, dtype: torch.dtype, scheme: Scheme = STRANG, *, backend: str
+) -> float:
     """The rounding term per substep of every cell: a run of n_sub substeps carries
-    rounding_rate·n_sub (`_precision.rounding_error`, per rotation layer, with the scheme's
-    measured κ)."""
-    kappa = ROUNDING_FOURTH if scheme.order == 4 else ROUNDING
+    rounding_rate·n_sub (`_precision.rounding_error`, per rotation layer). Its κ is the
+    scheme's for the arithmetic of `backend`, the name of the backend that runs:
+    `PER_ATOM_ROUNDING` on `PER_ATOM_BACKENDS`, `ROUNDING` on `torch-kron`. Negligible in
+    complex128 either way."""
+    fourth = scheme.order == 4
+    if backend in PER_ATOM_BACKENDS:
+        kappa = PER_ATOM_ROUNDING_FOURTH if fourth else PER_ATOM_ROUNDING
+    else:
+        kappa = ROUNDING_FOURTH if fourth else ROUNDING
     return rounding_error(atoms, n_cells * scheme.stages, dtype, kappa)
 
 
