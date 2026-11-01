@@ -22,7 +22,8 @@ with cq.remote.session("emu:gpu", max_minutes=30) as box:  # starts or reuses yo
   function a box answers with (`cq.remote.execute`). It needs no account: tests and offline
   work use it, and [tutorial 4](tutorials/04_remote_offline.py) runs on it.
 
-Remote jobs are behind a switch on the site and open to staff only until v0.1.
+Remote jobs are behind a switch on the site and open to staff only until v0.1. The virtual QPU,
+a shared, hardware-like target, is [below](#the-virtual-qpu).
 
 ## The API key
 
@@ -192,6 +193,82 @@ request waits first, 0.25 s doubling up to 2 s, and anything new resets the wait
 Every request is logged at DEBUG on `cosmiq.remote.http`, as `METHOD path -> status (seconds)`,
 without the key or any body: the request log.
 
+## The virtual QPU
+
+`vqpu:cosmiq-ref-1` (and `vqpu:cosmiq-ref-1-ideal`, `vqpu:cosmiq-ref-1-future`) is the
+virtual QPU: a shared queue that behaves like hardware. It returns shots only, runs the
+device's full calibrated noise (`noise="hardware"`: T0, T1, T2, T3, the ramp filter and loss
+during the sequence; [emulator.md](emulator.md#noisehardware-t2-the-ramp-filter-and-loss-during-the-sequence)),
+rounds your waveform onto the device's grid, draws a seed you never see, and reports the
+device versions it ran.
+
+```python
+with cq.remote.session("vqpu:cosmiq-ref-1") as qpu:  # no max_minutes: it starts nothing
+    shots = qpu.run(program(), shots=500).shots     # one Shots per row, seed None
+    grad = cq.gradients.estimate(program, loss, method="spsa", emulator=qpu, shots=500)
+```
+
+- **The session** takes no `max_minutes`, `idle_minutes` or `tier` (a TypeError: it's a queue,
+  not a box of yours) and starts and stops nothing; it's still a context manager.
+- **A run** takes `shots` (1 to 1,000 per row, each shot its own trajectory) and `clock`:
+  `"fast"` (the default) returns when the shots are computed and reports the hardware time
+  they would have taken; `"realistic"` holds the result until that time has passed on the
+  device's timeline. **The box owns the physics** (the honesty rule, gaps/C §5.10): passing
+  observables, a gradient, `initial`, `keep_state`, `noise`, `trajectories`, `dt`, `spec`,
+  `emulator` or `seed` raises FormatError before anything is sent. The program must target the
+  device (`program.to_target("cosmiq-ref-1")`). The result has shots, no expectations, and a
+  report holding only the device, `dt`, `n_cells`, `shots`, `calibration_id` and `wall_seconds`.
+- **`cq.gradients.estimate(..., emulator=qpu, shots=n)`** runs SPSA (or finite differences) as
+  on any session: every evaluation point in one job, one row group each, with null seeds (the
+  site's seed is the only one).
+- **`qpu.status()`** returns the target's `TargetStatus` from `GET /v1/targets`: `status`
+  (`online`, `calibrating`, `maintenance` or `offline`), `queue_depth`, `next_window` (a
+  maintenance window's start and end, or None), `calibration_id`, `shot_rate_hz` and
+  `job_overhead_s` (the shot clock: a job's projected time is the overhead plus its shots over
+  the rate), `max_atoms` (the most atoms it emulates) and `keys` (the receipt keys).
+
+### Receipts
+
+A vQPU job's view carries the site's **receipt** beside its result, and a signature:
+
+```python
+job = qpu.submit(program(), shots=500)
+receipt = job.receipt()  # waits for the job, then checks its receipt with the site's keys
+keys = qpu.status().keys  # the keys, with their validity dates
+cq.remote.verify(view, keys, job=sent)  # the same check on a job view (GET /v1/jobs/{id})
+```
+
+The receipt is `{"domain": "cosmiq.vqpu-receipt/1", "key_id", "job_id", "target", "device_id",
+"capabilities_version", "calibration_id", "emulator", "job_digest", "result_digest",
+"queued_at", "started_at", "released_at", "projected_seconds", "clock"}`; the signature is
+ed25519 over the UTF-8 bytes of its RFC 8785 canonical JSON. `verify` checks, in order, the
+domain, that the key is the site's and was valid when the result was released, the signature,
+that `result_digest` is the sha256 of the view's result (canonical JSON), and, given the job
+sent, its `job_digest`; it returns the receipt or raises `RemoteError("bad_receipt")`.
+`job.receipt()` fetches the keys from `/v1/targets` once per session; `verify=False` returns
+the receipt unchecked. The signature check needs the optional extra: `pip install
+"cosmiq[verify]"` (cryptography); without it, `verify` raises ImportError naming it.
+
+**What a receipt proves:** that the site accepted this result for this job from one of its pool
+boxes. It doesn't prove the computation: the pool's boxes run on third-party hosts.
+
+### A vQPU job
+
+A `cosmiq.job/1` for a `vqpu:*` target carries exactly: `session_id: null`; a schedule built
+for the target's device (no circuits); `spec: null`; no observables; `gradient: null`; `shots`
+from 1 to 1,000; every group's `seed: null`; `emulator` exactly `{"precision": "double",
+"method": "split", "backend": "torch-kron", "gradient": "none", "tol": null, "n_sub": null,
+"order": null, "samples_only": true, "max_memory": null}`; `run` exactly `{"noise": "hardware",
+"trajectories": null, "dt": null}`; and optionally `"vqpu": {"clock": "fast" | "realistic"}`
+(refused on `emu:*` targets). Anything else is refused with `invalid_job`, naming the field and
+the rule. Its result's `outputs.shots` carry no `seed`, its reports keep only the fields above,
+its `warnings` are empty, and a `vqpu` block says what ran: `{"device_id",
+"capabilities_version", "calibration_id", "emulator": "cosmiq <version>", "shots_total",
+"run_seconds"}`.
+
+`run.noise: "hardware"` works on `emu:*` jobs too (forward only: a gradient with it is refused),
+so the same program runs on `emu:cpu` and on the virtual QPU with the same physics.
+
 ## Limits
 
 | Limit | Value |
@@ -257,11 +334,18 @@ Remote `estimate` reads each group as its own run, with its own report.
 
 ## On the box
 
-- **`cosmiq.remote.execute(job)`** is the pure function behind a box's answer. It takes the
+- **`cosmiq.remote.execute(job, *, lease=None)`** is the pure function behind a box's answer. It takes the
   job (a dict, or its JSON text) and returns the result, or `{"error": {"code", "message",
   "details"}}`; it never raises for a bad job or a failed run. `local()` calls it directly.
   `unsupported_field` details name the `field` and the box's `cosmiq` version; `constraint`
   details hold the rule ids (`rules`) and the violations.
+- **A vQPU job** runs only with the site's `lease = {"seed": "<decimal 63-bit>", "max_atoms":
+  n}` (`invalid_job` without one, or with more atoms than it allows). Group k is seeded
+  `child_seed(int(lease["seed"]), "group", k)`. The box `discretize`s the schedule (rounds it
+  onto the device's grid, then checks it: a refusal is `constraint`), so a change inside one
+  grid cell gives bitwise the same shots, then runs each group with `noise="hardware"`,
+  samples-only, one trajectory per shot, in complex128 on `torch-kron` (on `cuda:0` when the box
+  has CUDA). Other jobs ignore a lease.
 - **A circuits job** needs PennyLane on the box (`cosmiq[pennylane]`); a box without it
   refuses one with `unsupported_field`. Each block is device-checked as it came, as a schedule
   is, and runs as the local device runs it; the values come from a run without gradients, and
@@ -282,7 +366,11 @@ Remote `estimate` reads each group as its own run, with its own report.
   arrives meanwhile waits until it's written. A line that isn't a job (not JSON, nested too
   deeply, too long) is answered `invalid_job`. Between jobs, the process gives CUDA's cached
   memory back to the box. The parent starts a new process after a signal, and enforces the
-  lease's time limit.
+  lease's time limit. A job line may carry the site's `"lease": {"seed", "max_atoms"}`, which
+  goes to `execute`. **`--once`** answers one line and exits with 0 (EOF before a job: 0 too),
+  so each vQPU job gets a fresh process; **`--prespawn`** is `--once` with a tiny warm-up run
+  (the emulator's imports and first calls) before the ready line, so the parent can start it
+  while it waits for a lease.
 
 ## Against a local stack
 

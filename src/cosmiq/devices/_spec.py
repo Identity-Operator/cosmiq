@@ -194,7 +194,8 @@ CALIBRATION_KEYS: dict[str, CalibrationKey] = {
     ),
 }
 """Every calibration value a device spec may carry, by key. The emulator's noise model
-(cosmiq.emulator.NoiseModel) reads them; Stage 2 leaves `coherence.*` and `ramp.*` unused."""
+(cosmiq.emulator.NoiseModel) reads them; `coherence.*` and `ramp.*` only under
+`noise="hardware"` (T2 and the ramp filter, Stage 5)."""
 
 
 class CalibrationValue(_Model):

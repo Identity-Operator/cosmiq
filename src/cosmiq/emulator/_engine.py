@@ -268,6 +268,8 @@ def _split_or_krylov(
     # open problem keeps none (its run is a separate one with damping and callback).
     kept = next(r for r in reversed(ours) if r.n == choice.n_sub)
     reused = 0.0 if problem.open else kept.seconds
+    if problem.open:  # its probe isn't the result: let go of it before the run of its own
+        choice = replace(choice, state=None)
     seconds = spent + choice.seconds - reused
     coarse, fine = choice.pair
     notes.append(f"n_sub {choice.n_sub}: of the probe pair at {coarse} and {fine}")
@@ -316,7 +318,7 @@ def _split_or_krylov(
         scheme,
         choice.n_sub,
         v,
-        None if problem.open else choice.state,
+        choice.state,
     )
     info = evolution.info
     info.error_estimate, info.re_estimated, info.estimate_seconds = choice.error, True, seconds

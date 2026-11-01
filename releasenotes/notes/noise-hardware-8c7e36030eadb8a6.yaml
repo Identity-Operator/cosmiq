@@ -29,8 +29,8 @@ upgrade:
     ``noise="hardware"`` refuses inputs that require grad (and ``Emulator.vjp``) until Stage 6,
     runs on ``method="split"`` only (``"auto"`` resolves to it; ``"krylov"`` and ``"dense"``
     raise), and never on Triton. Its error control runs on the problem without the jumps; the
-    run itself is a separate one at that n_sub, about 1.7x the cost of a ``"device"`` run's
-    evolution, and its report says the jumps' part is statistical.
+    run itself is a separate one at that n_sub (a run took 1.5-1.6x a ``"device"`` run's time,
+    measured at N = 8-16 on a CPU), and its report says the jumps' part is statistical.
 other:
   - |
     The engine contract (``cosmiq.emulator._contracts``) gains per-atom damping rates and a

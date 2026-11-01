@@ -13,8 +13,8 @@ The trajectories run Strang at one substep a cell (`n_sub=1`, `order=2`): the ce
 split error is then about 1e-5 here (`test_the_splitting_is_far_below_the_gate`), and the run
 costs one u-build instead of the error control's three. The jump scheme itself is first order
 in the cell (a jump lands at the end of the cell in which its clock passes, ~dt late on
-average): at these rates that was measured at up to ~0.002 in a density (strong dephasing,
-a dephasing rate of 0.5/µs), and it halves with dt. The independent check against QuTiP is in
+average): with a dephasing rate of 1/µs it was measured at about +0.003 in a density, half of
+that at 0.5/µs, and it shrinks with dt. The independent check against QuTiP is in
 `tests_upstream/test_hardware_qutip.py`.
 """
 

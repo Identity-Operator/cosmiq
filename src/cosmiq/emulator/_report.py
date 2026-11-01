@@ -41,8 +41,8 @@ class EmulationReport:
     noise_used: tuple[str, ...]
     """The calibration keys that acted on this run."""
     noise_unused: Mapping[str, str]
-    """Calibration keys left out, and why (`coherence.*` and `ramp.*`: Stage 2 doesn't model
-    them)."""
+    """Calibration keys left out, and why (`coherence.*` and `ramp.*` unless the noise is
+    `"hardware"`: "opt-in: noise='hardware'")."""
     standard_error: Mapping[str, torch.Tensor]
     """Per observable, the standard error of its average over the K trajectories (empty when
     K = 1). Detached."""

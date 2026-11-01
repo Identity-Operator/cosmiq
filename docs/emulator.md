@@ -140,7 +140,8 @@ This is how a remote job will return gradients (Stage 4).
 ## Noise
 
 `noise=None` is ideal. `noise="device"` uses every Stage 2 mechanism the target's calibration
-has a value for; `NoiseModel` lets you choose:
+has a value for; `noise="hardware"` adds T2, the ramp filter and loss during the sequence,
+forward only (below); `NoiseModel` lets you choose:
 
 ```python
 from cosmiq.emulator import NoiseModel
@@ -149,6 +150,7 @@ model = NoiseModel.from_spec(spec)  # every mechanism
 model = NoiseModel.from_spec(spec, include={"spam", "laser"})
 model = model.without("thermal").scaled(0.5)  # half the errors, no thermal
 model = NoiseModel({"laser.amplitude_sigma": 0.02})  # by hand, in NoiseModel.KEYS's units
+model = NoiseModel.from_spec(spec, hardware=True)  # what noise="hardware" runs
 ```
 
 A calibration's keys are a fixed vocabulary, each with a unit and a range, checked when a spec
@@ -172,7 +174,7 @@ exactly the noiseless answer. A hand-built model with a `laser.detuning_offset_s
 | `local.weight_sigma`                         | T1   | each local weight cᵢ·(1 + σξ) per trajectory                               |
 | `local.crosstalk`                            | T1   | an atom within 1.5× the nearest-neighbour distance of an addressed atom gets that fraction of its δ |
 | `spam.false_positive`, `spam.false_negative` | T3   | g read as r with ε, r read as g with ε′, on shots and exactly on expectations |
-| `coherence.*`, `ramp.*`                      | –    | not modelled yet (Stage 6 and Stage 5); the report lists them as unused. cosmiq-ref-1's ramp corrections, at 52, 100 and 200 ns, are cosmiq's model, not a measurement: Ω reached = 1 − exp(−t/τ) at the ramp time t, with τ = 25 ns |
+| `coherence.*`, `ramp.*`                      | T2   | `noise="hardware"` only (below); under `"device"` the report lists them as unused, "opt-in: noise='hardware'". cosmiq-ref-1's ramp corrections, at 52, 100 and 200 ns, are cosmiq's model, not a measurement: Ω reached = 1 − exp(−t/τ) at the ramp time t, with τ = 25 ns |
 
 **Two modes:**
 
@@ -208,6 +210,71 @@ on the rest of the batch. Pass `seed=`; without one, a root is drawn from torch'
 (so `torch.manual_seed` makes runs repeat), and the report and every `Shots.seed` record it.
 Results reproduce per torch device and dtype, and agree only statistically across them.
 
+### `noise="hardware"`: T2, the ramp filter and loss during the sequence
+
+`noise="hardware"` is `NoiseModel.from_spec(spec, hardware=True)`: everything `"device"` has,
+plus three mechanisms that act during the sequence. The virtual QPU always runs it
+([remote.md](remote.md#the-virtual-qpu)); `"device"` is unchanged, bitwise.
+
+- **T2, by quantum jumps.** Per atom, two channels:
+  - **relaxation**, L₁ = √(1/T1)·|g⟩⟨r| (`coherence.t1_rydberg`, µs): the atom falls back to g
+    and stays driven, as in Pulser's standard model;
+  - **dephasing**, L₂ = √(2·rate)·n (`coherence.dephasing_rate`, 1/µs, "1/T2"): the g–r
+    coherence decays at the rate itself, Pulser's convention (`sqrt(2*rate)·σ_rr`).
+
+  Each trajectory evolves under H_eff = H − (i/2)·Σᵢ (1/T1 + 2·rate)·nᵢ, the damping a
+  magnitude on `split`'s diagonal step, and is renormalised at the end of every cell. Its jump
+  clock, in float64, adds Σᵢ (1/T1 + 2·rate)·⟨nᵢ⟩·dt every cell, with ⟨nᵢ⟩ taken at the cell's
+  start; when it passes a threshold E = −ln(u), a jump is applied **at the end of that cell**
+  (the channel and atom drawn ∝ their rate times ⟨nᵢ⟩ then), the state is renormalised, and a
+  new threshold is drawn. **That's first order in the cell:** a jump lands on average about one
+  cell late (half a cell from the start-of-cell rate, half from waiting for the cell's end). At
+  deliberately large rates (a dephasing rate of 1/µs on a resonant 2π·1 MHz drive) that
+  measured about 0.003 in a density on the 4 ns clock, and it shrinks with the cell; at
+  cosmiq-ref-1's own rates (T1 = 80 µs, 0.05/µs) it's about 20 times smaller. **At most one
+  jump per cell and trajectory:** a second one in the same cell is missed with probability
+  below (N·(1/T1 + 2·rate)·dt)²/2 per cell, about 4·10⁻⁵ for 20 atoms of cosmiq-ref-1 on its
+  4 ns clock.
+- **The ramp filter.** The global amplitude passes through a first-order low-pass,
+  dΩ̃/dt = (Ω − Ω̃)/τ with Ω̃(0) = 0, each cell taking the filtered value's exact average over
+  the cell; the phase, the detuning and the local detuning aren't filtered. τ comes from the
+  `ramp.rabi_correction_*` values cₖ at tₖ = 52, 100 and 200 ns: τₖ = −tₖ/ln(1 − cₖ), which
+  must agree within 2% (cosmiq-ref-1: τ ≈ 24.9 ns). cosmiq-ref-1-future's corrections
+  ("half the shortfall") fit no single τ that way: there a fraction A of the amplitude goes
+  through the filter and the rest passes straight, c(t) = 1 − A·exp(−t/τ), A fitted on the
+  two shortest ramps (A ≈ 0.5, τ ≈ 24.9 ns). Corrections that fit neither are refused.
+- **Loss during the sequence.** The atoms the T0 draw loses (the same atoms as under
+  `"device"` for the same seed, with one shot per trajectory) are lost at a time drawn
+  uniformly over the sequence: at the end of that cell the atom is measured (Born
+  probabilities from the state), put in g, and its drive is switched off from the next cell, so
+  its interaction and damping vanish. It reads as lost (2, or 1 in samples-only mode, D35), and
+  the readout map applies to the atoms still there. Shots of one trajectory share its losses;
+  expectations leave lost atoms out, as they do empty sites.
+
+**Forward only, on `split`.** An input that requires grad raises FormatError ("noise='hardware'
+(T2, ramps, mid-sequence loss) is forward-only until Stage 6; for gradients use
+noise='device'"), and so does `Emulator.vjp`; samples-only and `gradient="none"` runs, and runs
+under `torch.no_grad()`, are fine. `method="auto"` resolves to `split`, and `"krylov"` and
+`"dense"` raise: the evolution isn't Hermitian. It never runs on Triton. Its error control runs
+on the problem without damping or jumps and fixes n_sub; the run itself is a separate one at
+that n_sub (no reuse of the kept probe: 1.5-1.6x a `"device"` run's time, measured at
+N = 8-16), so `error_estimate` is the noiseless discretisation's, and the report notes that the
+jumps' part is statistical and gives the jump counts.
+
+**Seeds.** A trajectory's jumps come from its own stream, `child_seed(root, row, trajectory,
+"jumps")`, laid out as N loss times, N loss measurements, then the first threshold, then per
+jump its channel uniform and the next threshold. Switching T2 off, or chunking the run, moves
+no other draw.
+
+**`NoiseModel` and `hardware`.** `from_spec(spec, hardware=True)` reads the groups
+`"coherence"` and `"ramp"` too; asking for them without it raises FormatError, and so does a
+model by hand with those keys unless `hardware=True`. `scaled(f)` scales the rates 1/T1 and the
+dephasing rate (T1 becomes T1/f) and the ramp filter's τ; `scaled(0)` switches each off without
+raising. T2 and loss during the sequence count as drawn per trajectory (`stochastic`).
+
+**Not modelled:** transfer to nearby Rydberg states by black-body radiation (push-out reads
+those atoms as 1) and decay to dark states; leakage, and T2 gradients (Stage 6).
+
 ## Shots
 
 `shots=` returns one `Shots` per batch row: labels 0 (ground), 1 (Rydberg), 2 (lost), and the
@@ -217,7 +284,7 @@ cumulative sum, so it's exact for any N.
 **Samples-only mode** (`cq.Emulator(samples_only=True)`) reads like the analog hardware, which
 can't tell a lost atom from a Rydberg atom (both are dark): a lost atom reads 1, and `pre` and
 `post` are what the machine would record. It returns shots only: no state, no expectation, no
-gradient. The virtual QPU (Stage 5) builds on it.
+gradient. The virtual QPU builds on it, with `noise="hardware"`.
 
 ## Precision, devices and memory
 
@@ -238,6 +305,6 @@ gradient. The virtual QPU (Stage 5) builds on it.
 
 ## What it doesn't do yet
 
-- the blockade subspace, Krylov gradients, and Markovian (T2) noise: Stage 6;
-- finite-ramp Rabi corrections and loss during the sequence: Stage 5;
+- the blockade subspace, Krylov gradients, and gradients through T2 (`noise="hardware"` is
+  forward only): Stage 6;
 - non-diagonal observables, trainable positions, several GPUs, MPS.
