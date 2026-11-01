@@ -1,0 +1,26 @@
+---
+features:
+  - |
+    The PennyLane device ``cosmiq.remote`` (``cosmiq.pennylane.RemoteDevice``) runs
+    ``cosmiq.emulator``'s circuits on your own box through a ``cq.remote`` session:
+    ``qml.device("cosmiq.remote", wires=4, session=box)``, or ``session=cq.remote.local()`` in
+    this process. Analytic mode only; shots are refused (shot mode is a planned follow-up). A
+    tape travels as data: its gates, each block as a one-row ``cosmiq.schedule/1`` built and
+    checked on the laptop from its ``drive_fn``, and its measurements. The values and gradients
+    are the local device's (gradients to about 1e-15). A training step is one request: the
+    forward job brings the Jacobian back, the device keeps it, and the backward pass contracts
+    it on the laptop, through each block's ``drive_fn`` by autograd. Every tape of a call goes
+    in one job. See docs/pennylane.md.
+  - |
+    ``cosmiq.job/1`` carries circuits as well as schedules (``"payload": {"circuits": [...]}``):
+    gates, blocks, observable trees and the trainable parameters, analytic and noise-free,
+    with a Jacobian as the only gradient; ``cosmiq.result/1`` returns them in
+    ``outputs.circuits`` and ``derivatives.circuits``. ``cq.remote.execute`` runs them with
+    PennyLane on the box, and a box without it refuses them with ``unsupported_field``. The
+    schemas in ``schemas/`` follow.
+upgrade:
+  - |
+    A ``cosmiq.result/1`` may have no reports (a circuits job of gates alone runs no block).
+fixes:
+  - |
+    An ``ndarray`` object of a 0-d array keeps its shape, ``[]``, instead of becoming ``[1]``.

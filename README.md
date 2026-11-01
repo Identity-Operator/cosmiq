@@ -24,7 +24,8 @@ emulator that runs on a laptop CPU or a CUDA GPU.
 - **Limits you can train against:** `cq.bounded(..., mode="clamp")` reaches an optimum that
   sits on a device limit, where a sigmoid would only approach it.
 - **Exports** to Pulser and Amazon Braket, and a versioned JSON format.
-- **A PennyLane device,** `cosmiq.emulator`, with the extra below.
+- **PennyLane devices,** `cosmiq.emulator`, and `cosmiq.remote` on your own box, with the
+  extra below.
 
 ## A first program
 
@@ -90,7 +91,7 @@ device = qml.device("cosmiq.emulator", wires=2)
 - [The emulator](docs/emulator.md): observables, shots, noise, gradients and memory.
 - [Conventions](docs/conventions.md): the Hamiltonian, the signs, the units and the state
   order.
-- [PennyLane](docs/pennylane.md): the device and `RydbergEvolution`.
+- [PennyLane](docs/pennylane.md): the devices and `RydbergEvolution`.
 - [Remote jobs](docs/remote.md): sessions on your own box, `local()`, and gradients through
   them.
 - [Tutorials](docs/tutorials/): plain scripts, from a detuning sweep onwards.

@@ -126,6 +126,13 @@ Each is refused with `NotImplementedError`, naming the argument and what to do l
 `probabilities(allow_large=True)` travels as `probabilities()`: a result that large wouldn't
 fit the 8 MiB inline cap anyway.
 
+## PennyLane circuits
+
+`qml.device("cosmiq.remote", wires=4, session=box)` runs `cosmiq.emulator`'s circuits
+(single-qubit gates around `RydbergEvolution` blocks) on the session's box, in analytic mode,
+with one request per training step: [docs/pennylane.md](pennylane.md#on-your-own-box-cosmiqremote).
+Its jobs carry circuits instead of a schedule (below), and the box needs PennyLane to run them.
+
 ## SPSA and finite differences: one job
 
 `cq.gradients.estimate(program, loss_fn, method="spsa" | "finite-diff", emulator=box, ...)`
@@ -209,6 +216,15 @@ as `schemas/job-1.json` and `schemas/result-1.json`.
   cosmiq to ≥ X", X being the writer's version.
 - **The size caps** (1 MiB for a job, 8 MiB for a result) are checked on the UTF-8 bytes before
   the JSON is parsed: `loads` reads the top-level `"format"` with a cheap scan first.
+- **A circuits job** (the remote PennyLane device) has `"payload": {"circuits": [...]}`
+  instead of a schedule: up to 64 circuits, each its wires (N ≤ 30), its operations in tape
+  order (gates as `{"gate", "wires", "params"}`; blocks as `{"block": <one-row
+  cosmiq.schedule/1>, "wires", "dt"}`), up to 64 measurements (`expval` and `var` of an
+  observable tree, `probs` of wires or of an observable), and `trainable`, the parameters a
+  Jacobian is taken for. It's analytic and noise-free: no groups, shots, observables or `run`
+  options, and its gradient is `{"kind": "jacobian"}` (no vjp). Its result has
+  `outputs.circuits` (each measurement's value) and `derivatives.circuits` (each
+  measurement's Jacobian, `[*value_shape, P]`), and one report per block run.
 - **`cosmiq.result/1`** ignores unknown fields, so an older client reads a newer box's result.
   Large outputs are `ndarray` objects, `{"dtype": "f8" | "u1", "shape": [...], "b64": ...}`, the
   base64 of the raw little-endian C-order buffer: NaN survives, which JSON numbers can't hold.
@@ -243,6 +259,13 @@ Remote `estimate` reads each group as its own run, with its own report.
   "details"}}`; it never raises for a bad job or a failed run. `local()` calls it directly.
   `unsupported_field` details name the `field` and the box's `cosmiq` version; `constraint`
   details hold the rule ids (`rules`) and the violations.
+- **A circuits job** needs PennyLane on the box (`cosmiq[pennylane]`); a box without it
+  refuses one with `unsupported_field`. Each block is device-checked as it came, as a schedule
+  is, and runs as the local device runs it; the values come from a run without gradients, and
+  a Jacobian from a second, gradient run, in which only the trainable parameters require grad
+  (an emulator run chooses its steps by whether a gradient is taken, so this is what the local
+  device's own runs do). A result's `reports` hold one per block of the value runs (none for
+  gates alone), in circuit then op order.
 - **The job process** is `python -m cosmiq.remote._worker [--target emu:cpu | emu:gpu]`, one
   long-lived child per box, needing only cosmiq's own install (torch, numpy, pydantic). It
   speaks newline-delimited JSON: stdin carries `{"type": "job", "job_id", "job"}`, stdout the

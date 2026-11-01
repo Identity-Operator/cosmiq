@@ -12,7 +12,8 @@
 # program runs on the emulator with its gradient, and `import cosmiq` loads no PennyLane. When
 # the checkout has the plugin (src/cosmiq/pennylane/), its TOML must be in the wheel and in
 # what each install put on disk, and, with the extra installed from the wheel,
-# `qml.device("cosmiq.emulator", wires=2)` must load through the entry point. Intel macOS gets
+# `qml.device("cosmiq.emulator", wires=2)` and `qml.device("cosmiq.remote", wires=2,
+# session=cosmiq.remote.local())` must load through their entry points. Intel macOS gets
 # an empty extra (PennyLane needs NumPy 2, torch 2.2 NumPy 1), so the device part is skipped
 # there, and says so.
 set -euo pipefail
@@ -131,8 +132,12 @@ fi
 (cd "$work" && extra/bin/python -I -W error - <<'EOF'
 import pennylane as qml
 
+import cosmiq
+
 device = qml.device("cosmiq.emulator", wires=2)
 print("PennyLane", qml.__version__, "loads", type(device).__name__, "for 'cosmiq.emulator'")
+remote = qml.device("cosmiq.remote", wires=2, session=cosmiq.remote.local())
+print("PennyLane", qml.__version__, "loads", type(remote).__name__, "for 'cosmiq.remote'")
 EOF
 )
 echo "wheel check passed"

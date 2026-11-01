@@ -2,7 +2,9 @@
 
 cosmiq's PennyLane plugin puts a neutral-atom drive inside a QNode, between single-qubit
 gates, and trains it: exact gradients from cosmiq's adjoint in analytic mode, SPSA from shots.
-It's the device `cosmiq.emulator` and the operation `cosmiq.pennylane.RydbergEvolution`.
+It's the device `cosmiq.emulator` and the operation `cosmiq.pennylane.RydbergEvolution`, and
+the device `cosmiq.remote`, which runs the same circuits on your own box
+([below](#on-your-own-box-cosmiqremote)).
 
 ## Install
 
@@ -208,6 +210,78 @@ Each of these raises `DeviceError` with "not supported":
 PennyLane's own device suite runs against the device in CI, analytically and at 10,000 shots
 (`ci/pl-device-test.sh`); the few tests it deselects are listed, each with its reason, in
 `ci/pl-device-test-deselect.txt`.
+
+## On your own box: cosmiq.remote
+
+`cosmiq.remote` runs the same circuits on your own rented box, through a `cq.remote` session
+([remote jobs](remote.md)), with the same numbers as `cosmiq.emulator` on this machine:
+
+```python
+import cosmiq as cq
+
+with cq.remote.session("emu:gpu", max_minutes=30) as box:
+    dev = qml.device("cosmiq.remote", wires=4, session=box)
+
+    @qml.qnode(dev, interface="torch", diff_method="device", device_vjp=True)
+    def circuit(theta):  # as for cosmiq.emulator
+        qml.Hadamard(wires=0)
+        RydbergEvolution(theta, register=register, drive_fn=drive, names=names, wires=range(4))
+        return qml.expval(qml.Projector([1], wires=0))
+
+    for step in range(100):
+        optimizer.zero_grad()
+        circuit(theta).backward()  # one request to the site per step
+        optimizer.step()
+```
+
+```python
+qml.device("cosmiq.remote", wires=4, session=box, target="cosmiq-ref-1", emulator=None)
+```
+
+- `session`: a `cq.remote.session(...)` (your box), or `cq.remote.local()` (this process, for
+  tests and offline work, with no account).
+- `target`, `wires`: as on `cosmiq.emulator`. A `DeviceSpec` target travels with each job.
+- `emulator`: the options the box runs blocks with (precision, method, tolerance, ...); by
+  default the session's `emulator`. Its torch device means nothing remotely: the session's
+  target decides (`emu:gpu` runs on the box's GPU).
+- **Analytic mode only.** Shots are refused (`DeviceError`): the device's shot mode is a
+  planned follow-up, since sampling remotely needs a seed protocol of its own. For shots, use
+  `cosmiq.emulator` on this machine. `gradient_kwargs` (shot mode's SPSA) are refused too.
+
+**What travels.** Each tape goes as data, never as code: its gates with their angles; each
+block as a one-row `cosmiq.schedule/1` that your laptop builds from its `drive_fn` at the
+tape's values, targeted and checked here as `cosmiq.emulator` does (so a `ConstraintError`
+names the parameter behind a broken rule before anything is sent); and its measurements and
+observables. The box checks each block against its device again, rounding nothing, rebuilds
+the circuit and runs it with `cosmiq.emulator`'s own executor. In the same image, the values
+are the local device's bit for bit (an `expval` of a sum to about 1e-16, see below), and the
+gradients agree to about 1e-15.
+
+**One request per training step.** PennyLane calls the device twice per step, for the forward
+pass and for the backward pass. So the forward job asks the box for the Jacobian too, whenever
+a tape has trainable parameters: every measurement with respect to every trainable gate angle
+and every slot of every trainable block. The device keeps it, and the backward pass contracts
+it on your laptop: a gate angle's column directly, a block's slots through its `drive_fn` by
+autograd, so any torch code in `drive_fn` (and the device's rounding) is differentiated exactly
+as locally. Every tape of one call (a broadcast, several QNodes in one `qml.execute`) goes in
+one job.
+
+- A forward pass that takes no gradient (under `torch.no_grad()`, a plain autograd call, the
+  numpy interface) asks for none.
+- The box takes one reverse pass per scalar output, so measure an `expval` of a sum rather than
+  each term: `cosmiq.remote` measures a sum whole (one output), where `cosmiq.emulator` splits
+  it into its terms.
+- A Jacobian stays until the device's next forward pass after it was used (autograd's
+  `qml.jacobian` asks for one product per output of the same tapes); at most 64 unused ones
+  are kept. A backward pass whose Jacobian isn't held (it was dropped, or the forward pass
+  wasn't this device's) costs one more job, logged at INFO on `cosmiq.remote`.
+
+**Limits** (a job's; each is refused before anything is sent, saying what to cut): 64 tapes
+per call, 10,000 operations and 64 measurements per tape, 30 wires, an observable of at most
+1,024 terms and factors and 16 levels deep, a job of 1 MiB and a result of 8 MiB (the
+Jacobian's size grows with outputs × trainable values). A `Projector` onto a state vector
+isn't carried (basis states are), nor are complex scalar factors. Everything `cosmiq.emulator`
+refuses, `cosmiq.remote` refuses alike.
 
 ## Tutorials
 

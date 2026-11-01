@@ -258,6 +258,11 @@ cosmiq.pennylane.EmulatorDevice: class
 cosmiq.pennylane.EmulatorDevice.__init__: method(wires=..., shots=..., *, target=..., seed=..., emulator=...)
 cosmiq.pennylane.EmulatorDevice.emulator: property
 cosmiq.pennylane.EmulatorDevice.target: property
+cosmiq.pennylane.RemoteDevice: class
+cosmiq.pennylane.RemoteDevice.__init__: method(wires=..., shots=..., *, session, target=..., emulator=...)
+cosmiq.pennylane.RemoteDevice.emulator: property
+cosmiq.pennylane.RemoteDevice.session: property
+cosmiq.pennylane.RemoteDevice.target: property
 cosmiq.pennylane.RydbergEvolution: class
 cosmiq.pennylane.RydbergEvolution.__init__: method(params, *, register, drive_fn, names, wires, dt=..., id=...)
 cosmiq.pennylane.RydbergEvolution.from_program: classmethod(program, wires)
