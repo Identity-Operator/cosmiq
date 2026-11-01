@@ -241,12 +241,18 @@ cq.remote.verify(view, keys, job=sent)  # the same check on a job view (GET /v1/
 The receipt is `{"domain": "cosmiq.vqpu-receipt/1", "key_id", "job_id", "target", "device_id",
 "capabilities_version", "calibration_id", "emulator", "job_digest", "result_digest",
 "queued_at", "started_at", "released_at", "projected_seconds", "clock"}`; the signature is
-ed25519 over the UTF-8 bytes of its RFC 8785 canonical JSON. `verify` checks, in order, the
-domain, that the key is the site's and was valid when the result was released, the signature,
-that `result_digest` is the sha256 of the view's result (canonical JSON), and, given the job
-sent, its `job_digest`; it returns the receipt or raises `RemoteError("bad_receipt")`.
-`job.receipt()` fetches the keys from `/v1/targets` once per session; `verify=False` returns
-the receipt unchecked. The signature check needs the optional extra: `pip install
+ed25519 over the UTF-8 bytes of its RFC 8785 canonical JSON (keys sorted by UTF-16 code units;
+an integer beyond ±2^53 or a string that isn't valid Unicode is refused). `verify(view, keys, *,
+job=None, job_id=None)` checks, in order: the domain; that the receipt names this job (its
+`job_id` is the view's `id`, and `job_id` when given) and, given the job sent, its `target`; that
+the key is the site's and was valid when the result was released (from `valid_from`, before
+`valid_until`); the signature; that `result_digest` is the sha256 of the view's result
+(canonical JSON); and, given the job, its `job_digest`. Two submissions of one document share
+their `job_digest`, so it's the site-assigned, signed `job_id` that ties a receipt to its job. It
+returns the receipt; any failure, whatever the view or the keys hold, raises
+`RemoteError("bad_receipt")`. `job.receipt()` passes its own id and the job it sent, and fetches
+the keys from `/v1/targets` once per session, and once more when a receipt names a key it
+hasn't seen (after a rotation); `verify=False` returns the receipt unchecked. The signature check needs the optional extra: `pip install
 "cosmiq[verify]"` (cryptography); without it, `verify` raises ImportError naming it.
 
 **What a receipt proves:** that the site accepted this result for this job from one of its pool
@@ -260,11 +266,15 @@ from 1 to 1,000; every group's `seed: null`; `emulator` exactly `{"precision": "
 "method": "split", "backend": "torch-kron", "gradient": "none", "tol": null, "n_sub": null,
 "order": null, "samples_only": true, "max_memory": null}`; `run` exactly `{"noise": "hardware",
 "trajectories": null, "dt": null}`; and optionally `"vqpu": {"clock": "fast" | "realistic"}`
-(refused on `emu:*` targets). Anything else is refused with `invalid_job`, naming the field and
-the rule. Its result's `outputs.shots` carry no `seed`, its reports keep only the fields above,
-its `warnings` are empty, and a `vqpu` block says what ran: `{"device_id",
-"capabilities_version", "calibration_id", "emulator": "cosmiq <version>", "shots_total",
-"run_seconds"}`.
+(refused on `emu:*` targets). Its schedule document holds only the format's own keys
+(`format`, `skeleton`, `rows`, `digest`, `metadata`, and `jacobian`, which must be null), and
+`limits.max_seconds` is at most 3,600. `format`, `client` (the writer's cosmiq and front end) and
+`metadata` (up to 4 KiB, returned in the job view) are allowed too: none of them reaches the
+physics. Anything else is refused with `invalid_job`, naming the field and the rule. Its
+result's `box` holds only `cosmiq` and `capabilities_version`, its `outputs.shots` carry no
+`seed`, its reports keep only the fields above, its `warnings` are empty, and a `vqpu` block
+says what ran: `{"device_id", "capabilities_version", "calibration_id", "emulator": "cosmiq
+<version>", "shots_total", "run_seconds"}`. Every other result keeps its full box and reports.
 
 `run.noise: "hardware"` works on `emu:*` jobs too (forward only: a gradient with it is refused),
 so the same program runs on `emu:cpu` and on the virtual QPU with the same physics.
@@ -370,7 +380,8 @@ Remote `estimate` reads each group as its own run, with its own report.
   goes to `execute`. **`--once`** answers one line and exits with 0 (EOF before a job: 0 too),
   so each vQPU job gets a fresh process; **`--prespawn`** is `--once` with a tiny warm-up run
   (the emulator's imports and first calls) before the ready line, so the parent can start it
-  while it waits for a lease.
+  while it waits for a lease. A SIGINT before the ready line (while torch is still being
+  imported) also ends the process with 130, in every mode.
 
 ## Against a local stack
 

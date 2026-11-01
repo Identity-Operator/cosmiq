@@ -326,7 +326,7 @@ cosmiq.remote.TargetStatus.status: field
 cosmiq.remote.execute: function(job, *, lease=...)
 cosmiq.remote.local: function(*, emulator=...)
 cosmiq.remote.session: function(target, *, max_minutes=..., idle_minutes=..., tier=..., keep=..., api_key=..., url=...)
-cosmiq.remote.verify: function(view, keys, *, job=...)
+cosmiq.remote.verify: function(view, keys, *, job=..., job_id=...)
 cosmiq.results.GROUND: value
 cosmiq.results.LOST: value
 cosmiq.results.RYDBERG: value

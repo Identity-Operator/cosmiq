@@ -1,7 +1,7 @@
 {
   "$defs": {
     "BoxModel": {
-      "description": "The box that ran the job: its versions, torch device, and the capabilities version of\nthe device it ran on.",
+      "description": "The box that ran the job: its versions, torch device, and the capabilities version of\nthe device it ran on. A vQPU result's carries `cosmiq` and `capabilities_version` only\n(contracts §A9); every other result's has `torch` and `torch_device` too.",
       "properties": {
         "capabilities_version": {
           "anyOf": [
@@ -23,21 +23,35 @@
           "type": "string"
         },
         "torch": {
-          "maxLength": 64,
-          "minLength": 1,
-          "title": "Torch",
-          "type": "string"
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Torch"
         },
         "torch_device": {
-          "maxLength": 64,
-          "title": "Torch Device",
-          "type": "string"
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Torch Device"
         }
       },
       "required": [
-        "cosmiq",
-        "torch",
-        "torch_device"
+        "cosmiq"
       ],
       "title": "BoxModel",
       "type": "object"

@@ -33,6 +33,19 @@ KEY_ID = "test-key-1"
 PUBLIC = base64.b64encode(
     SIGNING.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
 ).decode()
+ROTATED = Ed25519PrivateKey.from_private_bytes(bytes(range(32, 64)))
+"""A second test key, for rotation: listed only once a test adds it."""
+
+
+def listed(key_id: str, private: Ed25519PrivateKey, valid_from: str) -> dict[str, Any]:
+    """A `/v1/targets` key entry for a private key."""
+    public = private.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    return {
+        "key_id": key_id,
+        "public_key": base64.b64encode(public).decode(),
+        "valid_from": valid_from,
+        "valid_until": None,
+    }
 
 
 def target(device: str = "cosmiq-ref-1") -> dict[str, Any]:
@@ -103,6 +116,8 @@ class FakeSite:
         self.lease_seed = 1234567890123456789
         """The seed the next vQPU job's lease carries (each job takes the next)."""
         self.max_atoms = 20
+        self.signer: tuple[str, Ed25519PrivateKey] = (KEY_ID, SIGNING)
+        """The key the site signs receipts with now."""
         self.targets: list[dict[str, Any]] = [
             target(d) for d in ("cosmiq-ref-1", "cosmiq-ref-1-ideal")
         ]
@@ -210,7 +225,7 @@ class FakeSite:
                     job["status"] = "completed"
                     job["result"] = answer
                     if vqpu:
-                        job["receipt"], job["signature"] = receipt(job, answer)
+                        job["receipt"], job["signature"] = receipt(job, answer, self.signer)
                 job["completed_at"] = "2026-11-01T00:00:10Z"
             self.condition.notify_all()
 
@@ -489,13 +504,17 @@ def _public(session: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in session.items() if not k.startswith("_")}
 
 
-def receipt(job: dict[str, Any], result: dict[str, Any]) -> tuple[dict[str, Any], str]:
+def receipt(
+    job: dict[str, Any],
+    result: dict[str, Any],
+    signer: tuple[str, Ed25519PrivateKey] = (KEY_ID, SIGNING),
+) -> tuple[dict[str, Any], str]:
     """A vQPU job's receipt and its signature (contracts §A7), as the site writes them."""
     block = result["vqpu"]
     body = job["_body"]
     written = {
         "domain": "cosmiq.vqpu-receipt/1",
-        "key_id": KEY_ID,
+        "key_id": signer[0],
         "job_id": job["id"],
         "target": job["target"],
         "device_id": block["device_id"],
@@ -510,5 +529,5 @@ def receipt(job: dict[str, Any], result: dict[str, Any]) -> tuple[dict[str, Any]
         "projected_seconds": 2.0 + block["shots_total"] / 2.0,
         "clock": (body.get("vqpu") or {}).get("clock", "fast"),
     }
-    signed = SIGNING.sign(_canonical.encode(written).encode("utf-8"))
+    signed = signer[1].sign(_canonical.encode(written).encode("utf-8"))
     return written, base64.b64encode(signed).decode()

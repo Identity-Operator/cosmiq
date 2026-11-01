@@ -727,3 +727,66 @@ def test_the_canonical_encoder() -> None:
         _canonical.encode({1: 2})
     with pytest.raises(TypeError, match="can't encode set"):
         _canonical.encode({1, 2})
+
+
+# RFC 8785 Appendix B: IEEE 754 doubles by their bits, and their canonical text.
+RFC8785_NUMBERS = [
+    ("0000000000000000", "0"),
+    ("8000000000000000", "0"),
+    ("0000000000000001", "5e-324"),
+    ("8000000000000001", "-5e-324"),
+    ("7fefffffffffffff", "1.7976931348623157e+308"),
+    ("ffefffffffffffff", "-1.7976931348623157e+308"),
+    ("4340000000000000", "9007199254740992"),
+    ("c340000000000000", "-9007199254740992"),
+    ("4430000000000000", "295147905179352830000"),
+    ("44b52d02c7e14af5", "9.999999999999997e+22"),
+    ("44b52d02c7e14af6", "1e+23"),
+    ("44b52d02c7e14af7", "1.0000000000000001e+23"),
+    ("444b1ae4d6e2ef4e", "999999999999999700000"),
+    ("444b1ae4d6e2ef4f", "999999999999999900000"),
+    ("444b1ae4d6e2ef50", "1e+21"),
+    ("3eb0c6f7a0b5ed8c", "9.999999999999997e-7"),
+    ("3eb0c6f7a0b5ed8d", "0.000001"),
+    ("41b3de4355555553", "333333333.3333332"),
+    ("41b3de4355555554", "333333333.33333325"),
+    ("41b3de4355555555", "333333333.3333333"),
+    ("41b3de4355555556", "333333333.3333334"),
+    ("41b3de4355555557", "333333333.33333343"),
+    ("becbf647612f3696", "-0.0000033333333333333333"),
+    ("43143ff3c1cb0959", "1424953923781206.2"),
+]
+
+
+@pytest.mark.parametrize(("bits", "text"), RFC8785_NUMBERS)
+def test_numbers_are_rfc_8785s(bits: str, text: str) -> None:
+    import struct
+
+    (value,) = struct.unpack(">d", bytes.fromhex(bits))
+    assert _canonical.number(value) == text
+
+
+def test_keys_sort_by_utf16_code_units_as_rfc_8785_says() -> None:
+    """RFC 8785 §3.2.3's example: U+1F600 (a surrogate pair, 0xD83D...) sorts before U+FB33,
+    though its code point is higher."""
+    document = {
+        "€": "Euro Sign",
+        "\r": "Carriage Return",
+        "דּ": "Hebrew Letter Dalet With Dagesh",
+        "1": "One",
+        "\U0001f600": "Emoji: Grinning Face",
+        "\u0080": "Control",
+        "ö": "Latin Small Letter O With Diaeresis",
+    }
+    expected = ["\r", "1", "\u0080", "ö", "€", "\U0001f600", "דּ"]
+    assert list(json.loads(_canonical.encode(document))) == expected
+    assert _canonical.encode({"￿": 1, "\U0001f600": 2}) == '{"\U0001f600":2,"￿":1}'
+
+
+def test_signed_documents_refuse_what_javascript_cant_hold() -> None:
+    assert _canonical.encode({"n": 2**60}) == '{"n":1152921504606846976}'
+    for bad in ({"n": 2**53 + 1}, [-(2**53) - 1], {"s": "\udc00"}, {"\udc00": 1}):
+        with pytest.raises(ValueError):  # noqa: PT011 (an integer's, or UnicodeEncodeError)
+            _canonical.encode(bad, signed=True)
+    assert _canonical.encode({"n": 2**53}, signed=True) == '{"n":9007199254740992}'
+    assert _canonical.sha256({"a": 1}, signed=True) == _canonical.sha256({"a": 1})

@@ -60,6 +60,9 @@ def main(
     protocol = _protocol() if stdout is None else stdout
     source = sys.stdin.buffer if stdin is None else stdin
     try:
+        # SIGINT is Python's KeyboardInterrupt again from here (`cosmiq._entry` exited 130
+        # before), so every path below answers it with 130.
+        signal.signal(signal.SIGINT, signal.default_int_handler)
         return _serve(
             args.target, source, protocol, once=args.once or args.prespawn, warm=args.prespawn
         )

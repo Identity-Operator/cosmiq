@@ -93,6 +93,10 @@ VQPU_RUN: dict[str, Any] = {"noise": "hardware", "trajectories": None, "dt": Non
 """A vQPU job's `run`, exactly: the device's full noise, its clock, one trajectory per shot."""
 REPORT_WHITELIST = ("device", "dt", "n_cells", "shots", "calibration_id", "wall_seconds")
 """What a vQPU result's reports keep."""
+VQPU_MAX_SECONDS = 3600
+"""A vQPU job's `limits.max_seconds`, at most (contracts §A9)."""
+REPORT_FIELDS = ("torch_device", "batch_size", "trajectories", "chunks", "checkpointed")
+"""The report fields beyond the whitelist that every other result's reports must carry."""
 GATES: dict[str, int] = {
     "RX": 1,
     "RY": 1,
@@ -809,6 +813,37 @@ def _check_vqpu(job: JobDocument) -> None:
     wrong = [key for key, value in VQPU_RUN.items() if run[key] != value]
     if wrong:
         raise ValueError(f"run.{wrong[0]}: a vqpu job's run is exactly {VQPU_RUN}; {rule}")
+    if job.limits.max_seconds > VQPU_MAX_SECONDS:
+        raise ValueError(
+            f"limits.max_seconds: a vqpu job takes at most {VQPU_MAX_SECONDS} s, not "
+            f"{job.limits.max_seconds}"
+        )
+    if schedule.jacobian is not None:
+        raise ValueError(
+            "payload.schedule.jacobian: a vqpu job's schedule carries no Jacobian (null): the "
+            "virtual QPU returns shots only"
+        )
+
+
+SCHEDULE_KEYS = frozenset(ScheduleDocument.model_fields)
+"""The keys a schedule document defines (its model ignores others: a vQPU job refuses them)."""
+
+
+def _exact_schedule(doc: Mapping[str, Any]) -> None:
+    """A vQPU job's schedule document holds only the keys the format defines (contracts §A9):
+    its model would ignore another one, which a vQPU job doesn't allow."""
+    if doc.get("target") not in VQPU_TARGETS:
+        return
+    payload = doc.get("payload")
+    schedule = payload.get("schedule") if isinstance(payload, Mapping) else None
+    if not isinstance(schedule, Mapping):
+        return  # the model says what's wrong
+    extra = sorted(str(key) for key in schedule if key not in SCHEDULE_KEYS)
+    if extra:
+        raise FormatError(
+            f"not a valid {JOB_FORMAT} document: payload.schedule.{extra[0]}: a vqpu job's "
+            f"schedule document holds only {', '.join(sorted(SCHEDULE_KEYS))}"
+        )
 
 
 def _check_gradient(job: JobDocument, names: list[str]) -> None:
@@ -852,12 +887,13 @@ class NDArray(BaseModel):
 
 class BoxModel(BaseModel):
     """The box that ran the job: its versions, torch device, and the capabilities version of
-    the device it ran on."""
+    the device it ran on. A vQPU result's carries `cosmiq` and `capabilities_version` only
+    (contracts §A9); every other result's has `torch` and `torch_device` too."""
 
     model_config = _RESULT
     cosmiq: Version
-    torch: Version
-    torch_device: str = Field(max_length=64)
+    torch: Version | None = None
+    torch_device: str | None = Field(default=None, max_length=64)
     capabilities_version: str | None = Field(default=None, max_length=64)
 
 
@@ -996,6 +1032,13 @@ class ResultDocument(BaseModel):
     def _reported(self) -> "ResultDocument":
         if self.outputs.circuits is None and not self.reports:
             raise ValueError("a schedule's result has a report per row group: at least one")
+        if self.vqpu is None:  # only a vQPU result's box and reports are whitelisted
+            if self.box.torch is None or self.box.torch_device is None:
+                raise ValueError("box: a result's box names its torch and torch_device")
+            for k, report in enumerate(self.reports):
+                absent = [f for f in REPORT_FIELDS if f not in report.model_fields_set]
+                if absent:
+                    raise ValueError(f"reports[{k}] has no {absent[0]}")
         return self
 
 
@@ -1047,6 +1090,7 @@ def job(doc: Mapping[str, Any]) -> JobDocument:
     newer version, FormatError for anything else wrong."""
     _version(doc, JOB_FORMAT, _stamp(doc, "client"))
     observable_shape(doc)
+    _exact_schedule(doc)
     try:
         return JobDocument.model_validate(dict(doc))
     except ValidationError as error:

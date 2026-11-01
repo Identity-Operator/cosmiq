@@ -17,6 +17,8 @@ import base64
 import binascii
 import hashlib
 import importlib
+import json
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -49,8 +51,8 @@ RECEIPT_FIELDS = (
     "clock",
 )
 CLOCKS = ("fast", "realistic")
-MAX_SECONDS = 3600
-"""A vQPU job's `limits.max_seconds`: the site's cap on one (Stage 5 plan §3.2)."""
+MAX_SECONDS = _jobs.VQPU_MAX_SECONDS
+"""A vQPU job's `limits.max_seconds`: the site's cap on one (contracts §A9)."""
 HONESTY = (
     "the virtual QPU behaves like hardware and owns its physics (gaps/C §5.10): a run takes "
     "shots= and clock= only"
@@ -76,32 +78,84 @@ class TargetStatus:
 
     @classmethod
     def _from_view(cls, view: Mapping[str, Any]) -> "TargetStatus":
-        try:
-            window = view.get("next_window")
-            keys = view.get("keys") or []
-            return cls(
-                id=str(view["id"]),
-                status=str(view["status"]),
-                queue_depth=int(view["queue_depth"]),
-                next_window=None if window is None else (str(window["start"]), str(window["end"])),
-                calibration_id=None
-                if view.get("calibration_id") is None
-                else str(view["calibration_id"]),
-                shot_rate_hz=float(view["shot_rate_hz"]),
-                job_overhead_s=float(view["job_overhead_s"]),
-                max_atoms=int(view["max_atoms"]),
-                keys=tuple(MappingProxyType(dict(key)) for key in keys),
-            )
-        except (KeyError, TypeError, ValueError):
-            raise RemoteError(
-                "the site's target entry isn't what /v1/targets lists", code="bad_response"
-            ) from None
+        """The entry, checked strictly (types, the status's values, finite numbers, bounded
+        integers): RemoteError("bad_response") otherwise."""
+        window = view.get("next_window")
+        if window is not None and not (
+            isinstance(window, Mapping) and _text(window.get("start")) and _text(window.get("end"))
+        ):
+            raise _malformed("next_window")
+        keys = view.get("keys", [])
+        if keys is None:
+            keys = []
+        if not isinstance(keys, list) or not all(_key_entry(key) for key in keys):
+            raise _malformed("keys")
+        if view.get("status") not in STATUSES:
+            raise _malformed("status")
+        calibration = view.get("calibration_id")
+        if calibration is not None and not _text(calibration):
+            raise _malformed("calibration_id")
+        if not _text(view.get("id")):
+            raise _malformed("id")
+        return cls(
+            id=str(view["id"]),
+            status=str(view["status"]),
+            queue_depth=_count(view, "queue_depth", 0),
+            next_window=None if window is None else (str(window["start"]), str(window["end"])),
+            calibration_id=None if calibration is None else str(calibration),
+            shot_rate_hz=_rate(view, "shot_rate_hz"),
+            job_overhead_s=_rate(view, "job_overhead_s"),
+            max_atoms=_count(view, "max_atoms", 1),
+            keys=tuple(MappingProxyType(dict(key)) for key in keys),
+        )
 
 
-def target_entry(answer: Mapping[str, Any], target: str) -> TargetStatus:
-    """The entry of `target` in a `GET /v1/targets` answer."""
-    targets = answer.get("targets")
-    for entry in targets if isinstance(targets, list) else []:
+STATUSES = ("online", "calibrating", "maintenance", "offline")
+"""A target's statuses (contracts §A7)."""
+MAX_COUNT = 2**53
+
+
+def _malformed(field: str) -> RemoteError:
+    return RemoteError(f"the site's /v1/targets entry has a malformed {field}", code="bad_response")
+
+
+def _text(value: object) -> bool:
+    return isinstance(value, str) and 0 < len(value) <= 1024
+
+
+def _key_entry(key: object) -> bool:
+    if not isinstance(key, Mapping):
+        return False
+    until = key.get("valid_until")
+    return all(_text(key.get(name)) for name in ("key_id", "public_key", "valid_from")) and (
+        until is None or _text(until)
+    )
+
+
+def _count(view: Mapping[str, Any], field: str, least: int) -> int:
+    value = view.get(field)
+    if isinstance(value, bool) or not isinstance(value, int) or not least <= value <= MAX_COUNT:
+        raise _malformed(field)
+    return value
+
+
+def _rate(view: Mapping[str, Any], field: str) -> float:
+    value = view.get(field)
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise _malformed(field)
+    number = float(value)
+    if not (math.isfinite(number) and number >= 0):
+        raise _malformed(field)
+    return number
+
+
+def target_entry(answer: object, target: str) -> TargetStatus:
+    """The entry of `target` in a `GET /v1/targets` answer (RemoteError("bad_response") when
+    the answer isn't one, or doesn't list it)."""
+    targets = answer.get("targets") if isinstance(answer, Mapping) else None
+    if not isinstance(targets, list):
+        raise RemoteError("the site's /v1/targets answer has no target list", code="bad_response")
+    for entry in targets:
         if isinstance(entry, Mapping) and entry.get("id") == target:
             return TargetStatus._from_view(entry)
     raise RemoteError(f"the site doesn't list {target} in /v1/targets", code="bad_response")
@@ -183,13 +237,37 @@ def verify(
     keys: Sequence[Mapping[str, Any]] | TargetStatus,
     *,
     job: Mapping[str, Any] | str | None = None,
+    job_id: str | None = None,
 ) -> dict[str, Any]:
     """The receipt of a vQPU job's view (`GET /v1/jobs/{id}`), checked, in order: its domain;
-    that its `key_id` is one of `keys` (a target's `TargetStatus.keys`, or the list itself)
-    and valid at its `released_at`; the ed25519 signature over its canonical JSON (needs
-    `cosmiq[verify]`: an ImportError naming it otherwise); that its `result_digest` is the
-    view's result's; and, given the `job` sent (its document or canonical text), that its
-    `job_digest` is that job's. Returns the receipt, or raises RemoteError("bad_receipt")."""
+    that it names this job (its `job_id` is the view's `id`, and `job_id` when given) and, given
+    the `job` sent, that job's target; that its `key_id` is one of `keys` (a target's
+    `TargetStatus.keys`, or the list itself) and valid at its `released_at`; the ed25519
+    signature over its canonical JSON (needs `cosmiq[verify]`: an ImportError naming it
+    otherwise); that its `result_digest` is the view's result's; and, given the `job` (its
+    document or canonical text), that its `job_digest` is that job's. Returns the receipt; any
+    failure, on any input, raises RemoteError("bad_receipt")."""
+    try:
+        return _verify(view, keys, job, job_id)
+    except (
+        AttributeError,
+        KeyError,
+        LookupError,
+        OverflowError,
+        RecursionError,
+        TypeError,
+        ValueError,
+    ) as error:
+        # UnicodeError and binascii.Error are ValueErrors: whatever a hostile view holds.
+        raise _bad(f"the receipt or its view is malformed ({type(error).__name__})") from None
+
+
+def _verify(
+    view: Mapping[str, Any],
+    keys: Sequence[Mapping[str, Any]] | TargetStatus,
+    job: Mapping[str, Any] | str | None,
+    job_id: str | None,
+) -> dict[str, Any]:
     receipt = view.get("receipt")
     if not isinstance(receipt, Mapping):
         raise _bad("the job view has no receipt (only a vQPU job's has one)")
@@ -199,25 +277,35 @@ def verify(
     missing = [name for name in RECEIPT_FIELDS if name not in receipt]
     if missing:
         raise _bad(f"the receipt has no {missing[0]}")
+    if receipt["job_id"] != view.get("id") or (job_id is not None and receipt["job_id"] != job_id):
+        raise _bad("the receipt names another job: it isn't this job's")
+    sent = None if job is None else (json.loads(job) if isinstance(job, str) else dict(job))
+    if sent is not None and receipt["target"] != sent.get("target"):
+        raise _bad("the receipt names another target than the job sent")
     listed = keys.keys if isinstance(keys, TargetStatus) else keys
-    key = next((k for k in listed if k.get("key_id") == receipt["key_id"]), None)
+    key = next(
+        (k for k in listed if isinstance(k, Mapping) and k.get("key_id") == receipt["key_id"]),
+        None,
+    )
     if key is None:
-        raise _bad(f"the receipt's key {receipt['key_id']!r} isn't among the site's keys")
+        raise _bad(f"the receipt's key {str(receipt['key_id'])[:64]!r} isn't among the site's keys")
     released = _instant(receipt["released_at"], "released_at")
     since = _instant(key.get("valid_from"), "the key's valid_from")
     until = key.get("valid_until")
     if released < since or (until is not None and released >= _instant(until, "valid_until")):
-        raise _bad(f"the key {receipt['key_id']!r} wasn't valid when the result was released")
+        raise _bad(
+            f"the key {str(receipt['key_id'])[:64]!r} wasn't valid when the result was released"
+        )
     _signature(receipt, view.get("signature"), key.get("public_key"))
     result = view.get("result")
-    if not isinstance(result, Mapping) or _canonical.sha256(dict(result)) != receipt.get(
-        "result_digest"
-    ):
+    if not isinstance(result, Mapping) or _canonical.sha256(
+        dict(result), signed=True
+    ) != receipt.get("result_digest"):
         raise _bad("the receipt's result_digest isn't the digest of the view's result")
     if job is not None:
-        text = job if isinstance(job, str) else _canonical.encode(dict(job))
-        sent = "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
-        if receipt.get("job_digest") != sent:
+        text = job if isinstance(job, str) else _canonical.encode(dict(job), signed=True)
+        digest = "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+        if receipt.get("job_digest") != digest:
             raise _bad("the receipt's job_digest isn't the digest of the job sent")
     return receipt
 
@@ -237,7 +325,7 @@ def _signature(receipt: Mapping[str, Any], signature: object, public_key: object
         key = ed25519.Ed25519PublicKey.from_public_bytes(raw)
     except (binascii.Error, ValueError):
         raise _bad("the receipt's signature or the site's key isn't base64 ed25519") from None
-    data = _canonical.encode(dict(receipt)).encode("utf-8")
+    data = _canonical.encode(dict(receipt), signed=True).encode("utf-8")
     try:
         key.verify(signed, data)
     except exceptions.InvalidSignature:

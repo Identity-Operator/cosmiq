@@ -601,14 +601,11 @@ def _vqpu(
                     seed=child_seed(seed, "group", k),
                 )
             )
-    first = done[0].report
     return {
         "format": _jobs.RESULT_FORMAT,
         "job_digest": digest,
-        "box": {
+        "box": {  # nothing of the pool box's own (contracts §A9)
             "cosmiq": __version__,
-            "torch": str(torch.__version__),
-            "torch_device": first.torch_device,
             "capabilities_version": spec.device.capabilities_version,
         },
         "outputs": {

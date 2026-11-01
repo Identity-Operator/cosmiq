@@ -2,6 +2,8 @@
 
 from typing import TYPE_CHECKING
 
+# First, before torch: in `python -m cosmiq.remote._worker` only, an early SIGINT exits 130.
+from cosmiq import _entry  # noqa: F401
 from cosmiq._deprecation import CosmiqDeprecationWarning
 from cosmiq._drives import Drive, GlobalDrive, LocalDetuning
 from cosmiq._errors import CapabilityError, ConstraintError, CosmiqError, FormatError, Violation

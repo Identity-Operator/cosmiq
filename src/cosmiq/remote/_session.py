@@ -277,7 +277,7 @@ class RemoteJob:
         self,
         ticket: _Ticket,
         request: Request,
-        keys: Callable[[], Sequence[Mapping[str, Any]]] | None = None,
+        keys: Callable[[bool], Sequence[Mapping[str, Any]]] | None = None,
     ) -> None:
         self._ticket = ticket
         self._request = request
@@ -306,9 +306,10 @@ class RemoteJob:
     def receipt(self, *, verify: bool = True) -> dict[str, Any]:
         """A vQPU job's receipt, once it's done (waiting as `result()` does): the site's
         signed statement that it accepted this result for this job (`cq.remote.verify`, which
-        `verify=True` runs with the target's keys, fetched once per session, and this job's
-        digest). Raises RemoteError("bad_receipt") when it doesn't verify, FormatError for a job
-        that isn't a vQPU job's."""
+        `verify=True` runs with this job's id, the job sent and the target's keys: fetched once
+        per session, and once more when a receipt names a key not yet seen, after a rotation).
+        Raises RemoteError("bad_receipt") when it doesn't verify, FormatError for a job that
+        isn't a vQPU job's."""
         if self._keys is None or self._request.job.get("target") not in VQPU_TARGETS:
             raise FormatError("only a vQPU job (a vqpu:* session's) has a receipt")
         self._ticket.outcome(None)
@@ -318,7 +319,14 @@ class RemoteJob:
             if not isinstance(receipt, Mapping):
                 raise RemoteError("the job view has no receipt", code="bad_receipt")
             return dict(receipt)
-        return _vqpu.verify(view, self._keys(), job=self._request.job)
+        keys = self._keys(False)
+        receipt = view.get("receipt")
+        named = receipt.get("key_id") if isinstance(receipt, Mapping) else None
+        if named is not None and not any(
+            isinstance(k, Mapping) and k.get("key_id") == named for k in keys
+        ):
+            keys = self._keys(True)  # a key added since the last fetch
+        return _vqpu.verify(view, keys, job=self._request.job, job_id=self.id)
 
     def __repr__(self) -> str:
         return f"RemoteJob(id={self.id!r})"
@@ -563,8 +571,9 @@ class _Session(ABC):
         )
         return RemoteJob(self._start(request.job, wait=False), request, self._receipt_keys())
 
-    def _receipt_keys(self) -> Callable[[], Sequence[Mapping[str, Any]]] | None:
-        """How a vQPU job's receipt gets its keys; None for other sessions."""
+    def _receipt_keys(self) -> Callable[[bool], Sequence[Mapping[str, Any]]] | None:
+        """How a vQPU job's receipt gets its keys (True: fetch them again); None for other
+        sessions."""
         return None
 
     def _vjp(self, request: Request, forward: Decoded) -> _bridge.Pullback:
@@ -723,12 +732,12 @@ class RemoteSession(_Session):
     def _identity(self) -> tuple[str | None, int]:
         return (None if self._vqpu_target() else self.id), self._max_seconds
 
-    def _receipt_keys(self) -> Callable[[], Sequence[Mapping[str, Any]]] | None:
+    def _receipt_keys(self) -> Callable[[bool], Sequence[Mapping[str, Any]]] | None:
         if self._vqpu_target() is None:
             return None
 
-        def keys() -> Sequence[Mapping[str, Any]]:
-            if self._keys is None:  # once per session
+        def keys(again: bool) -> Sequence[Mapping[str, Any]]:
+            if self._keys is None or again:  # once per session, or after a rotation
                 self.status()
             return self._keys or ()
 

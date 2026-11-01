@@ -471,14 +471,50 @@ def test_status_is_the_targets_entry(site: FakeSite) -> None:
     calm = handle.status()
     assert isinstance(calm, TargetStatus)
     assert (calm.next_window, calm.calibration_id, calm.keys) == (None, None, ())
-    site.targets[0] = {"id": "vqpu:cosmiq-ref-1", "status": "online"}
-    with pytest.raises(RemoteError, match="isn't what /v1/targets lists"):
+    good = target()
+    cases: list[tuple[str, Any]] = [
+        ("queue_depth", "7"),
+        ("queue_depth", 3.9),
+        ("queue_depth", True),
+        ("queue_depth", -1),
+        ("queue_depth", 2**60),
+        ("shot_rate_hz", "nan"),
+        ("shot_rate_hz", float("nan")),
+        ("shot_rate_hz", float("inf")),
+        ("shot_rate_hz", -1.0),
+        ("shot_rate_hz", True),
+        ("job_overhead_s", None),
+        ("max_atoms", 0),
+        ("max_atoms", 1e300),
+        ("status", 123),
+        ("status", "busy"),
+        ("id", 5),
+        ("calibration_id", 7),
+        ("next_window", "x"),
+        ("next_window", {"start": 1, "end": "2026"}),
+        ("keys", "abc"),
+        ("keys", [1]),
+        ("keys", [[["key_id", "x"]]]),
+        ("keys", [{"key_id": "k", "public_key": "p", "valid_from": "t", "valid_until": 5}]),
+    ]
+    for field, value in cases:
+        with pytest.raises(RemoteError, match=f"malformed {field}") as caught:
+            TargetStatus._from_view({**good, field: value})
+        assert caught.value.code == "bad_response"
+    site.targets[0] = {**good, "status": "busy"}  # and through the site
+    with pytest.raises(RemoteError, match="malformed status"):
         handle.status()
+    site.targets[0] = good
+    assert handle.status() is not None
     with pytest.raises(RemoteError, match="doesn't list vqpu:cosmiq-ref-1-future"):
         qpu(site, "cosmiq-ref-1-future").status()
     site.targets = None  # type: ignore[assignment]
-    with pytest.raises(RemoteError, match="doesn't list"):
+    with pytest.raises(RemoteError, match="has no target list"):
         handle.status()
+    answers: list[object] = [[], "x", {"targets": "x"}]
+    for answer in answers:
+        with pytest.raises(RemoteError, match="has no target list"):
+            _vqpu.target_entry(answer, "vqpu:cosmiq-ref-1")
 
 
 @pytest.mark.enable_socket
@@ -571,8 +607,9 @@ def test_verify_without_cryptography_names_the_extra(monkeypatch: pytest.MonkeyP
 
     monkeypatch.setattr(importlib, "import_module", missing)
     view = {
+        "id": "j",
         "receipt": {name: "2026-11-01T00:00:10Z" for name in _vqpu.RECEIPT_FIELDS}
-        | {"domain": _vqpu.DOMAIN, "key_id": "k"},
+        | {"domain": _vqpu.DOMAIN, "key_id": "k", "job_id": "j"},
         "signature": "",
     }
     keys = [{"key_id": "k", "public_key": "", "valid_from": "2026-01-01T00:00:00Z"}]
@@ -612,3 +649,181 @@ def test_several_whitelisted_reports_read_back_as_one() -> None:
     assert result.report.torch_device == ""
     assert result.shots is not None
     assert len(result.shots) == 3
+
+
+# --- receipts bound to their job (vQPU audit F1, contracts §A9) -------------------------------
+
+
+@pytest.mark.enable_socket
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_receipt_doesnt_replay_onto_another_job(site: FakeSite) -> None:
+    """Two submissions of one document have one job_digest: job A's receipt, signature and
+    result, served in job B's view, must fail, through verify and through B.receipt()."""
+    handle = qpu(site)
+    first = handle.submit(schedule(), shots=8)
+    first.result()
+    a = dict(first._ticket.view())
+    status = handle.status()
+    assert isinstance(status, TargetStatus)
+
+    def swap(view: dict[str, Any]) -> dict[str, Any]:  # job A's receipt in every other view
+        if view.get("id") != first.id and "receipt" in view:
+            return {
+                **view,
+                "receipt": a["receipt"],
+                "signature": a["signature"],
+                "result": a["result"],
+            }
+        return view
+
+    site.tamper = swap
+    second = handle.submit(schedule(), shots=8)  # the same document: the same job_digest
+    assert a["receipt"]["job_digest"] == _canonical.sha256(second._request.job)
+    with pytest.raises(RemoteError, match="names another job") as caught:
+        second.receipt()
+    assert caught.value.code == "bad_receipt"
+    b = dict(second._ticket.view())
+    assert b["receipt"] == a["receipt"]
+    with pytest.raises(RemoteError, match="names another job"):
+        verify(b, status, job=second._request.job)
+    with pytest.raises(RemoteError, match="names another job"):
+        verify(a, status, job_id=second.id)  # a view of A, presented as B's
+    assert verify(a, status, job_id=first.id)["job_id"] == first.id
+    other = {**first._request.job, "target": "vqpu:cosmiq-ref-1-ideal"}
+    with pytest.raises(RemoteError, match="another target"):
+        verify(a, status, job=other)
+    with pytest.raises(RemoteError, match="another target"):
+        verify(a, status, job=_canonical.encode(other))
+
+
+@pytest.mark.enable_socket
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_receipt_signed_with_a_new_key_fetches_the_keys_again(site: FakeSite) -> None:
+    from ._fake import ROTATED, listed
+
+    handle = qpu(site)
+    handle.submit(schedule(), shots=4).receipt()
+    assert site.count("GET", "/v1/targets") == 1
+    site.targets[0]["keys"].append(listed("rotated-2", ROTATED, "2026-10-15T00:00:00Z"))
+    site.signer = ("rotated-2", ROTATED)
+    assert handle.submit(schedule(), shots=4).receipt()["key_id"] == "rotated-2"
+    assert site.count("GET", "/v1/targets") == 2  # once more, for the key not yet seen
+    handle.submit(schedule(), shots=4).receipt()
+    assert site.count("GET", "/v1/targets") == 2
+
+
+@pytest.mark.enable_socket
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_verify_turns_every_hostile_input_into_bad_receipt(site: FakeSite) -> None:
+    handle = qpu(site)
+    job = handle.submit(schedule(), shots=4)
+    job.result()
+    view = json.loads(json.dumps(job._ticket.view()))
+    status = handle.status()
+    assert isinstance(status, TargetStatus)
+    keys = list(status.keys)
+    hostile: list[tuple[Any, Any]] = [
+        ([1, 2], keys),  # not a view
+        (view, None),  # no keys
+        (view, [None, 3, "k"]),  # no key a mapping
+        ({**view, "result": {**view["result"], "run_seconds": float("inf")}}, keys),
+        ({**view, "receipt": {**view["receipt"], "clock": "\udc00"}}, keys),  # lone surrogate
+        ({**view, "receipt": {**view["receipt"], "projected_seconds": 2**60}}, keys),
+        ({**view, "receipt": {**view["receipt"], "released_at": 5}}, keys),
+        ({**view, "receipt": {**view["receipt"], "key_id": ["x"]}}, keys),
+        ({**view, "signature": 5}, keys),
+        (view, [{"key_id": KEY_ID, "public_key": 7, "valid_from": "2026-01-01T00:00:00Z"}]),
+        (view, [{"key_id": KEY_ID, "valid_from": None}]),
+    ]
+    for bad_view, bad_keys in hostile:
+        with pytest.raises(RemoteError) as caught:
+            verify(bad_view, bad_keys)
+        assert caught.value.code == "bad_receipt", (bad_view, bad_keys)
+    loose: list[Any] = [None, *keys]
+    assert verify(view, loose)["job_id"] == job.id  # entries that aren't keys are skipped
+    until = [{**k, "valid_until": "2026-11-01T00:00:10Z"} for k in keys]
+    with pytest.raises(RemoteError, match="wasn't valid when"):
+        verify(view, until)  # valid_until is exclusive
+
+
+# --- an exact vQPU job (vQPU audit F2, contracts §A9) -----------------------------------------
+
+
+def test_a_vqpu_job_is_exact() -> None:
+    extra = vjob()
+    extra["payload"]["schedule"]["extra"] = 1
+    message = failed(execute(extra, lease=LEASE), "invalid_job")
+    assert "payload.schedule.extra" in message
+    jacobian = vjob()
+    jacobian["payload"]["schedule"]["jacobian"] = {"parameters": [], "affine": True}
+    assert "payload.schedule.jacobian" in failed(execute(jacobian, lease=LEASE), "invalid_job")
+    long = vjob()
+    long["limits"] = {"max_seconds": 3601}
+    assert "limits.max_seconds" in failed(execute(long, lease=LEASE), "invalid_job")
+    order = vjob()
+    order["emulator"]["order"] = 2
+    failed(execute(order, lease=LEASE), "invalid_job")
+    allowed = vjob()  # metadata and client never reach the physics
+    allowed["metadata"] = {"note": "a training step"}
+    allowed["client"] = {"cosmiq": "0.1.0.dev5", "frontend": "my-tool"}
+    allowed["payload"]["schedule"]["metadata"] = {"name": "x"}
+    allowed["limits"] = {"max_seconds": 3600}
+    answer = execute(allowed, lease=LEASE)
+    assert "error" not in answer, answer
+    assert answer["box"] == {"cosmiq": cq.__version__, "capabilities_version": "2.0.0"}
+
+
+def test_stage_4_results_still_need_their_report_fields() -> None:
+    from ._helpers import result
+
+    full = result()
+    _jobs.result(full)
+    for field in _jobs.REPORT_FIELDS:
+        partial = copy.deepcopy(full)
+        del partial["reports"][0][field]
+        with pytest.raises(FormatError, match=f"has no {field}"):
+            _jobs.result(partial)
+    for field in ("torch", "torch_device"):
+        boxless = copy.deepcopy(full)
+        del boxless["box"][field]
+        with pytest.raises(FormatError, match="names its torch"):
+            _jobs.result(boxless)
+
+
+# --- the job process's first seconds (vQPU audit F6) -------------------------------------------
+
+
+@pytest.mark.parametrize("flag", [[], ["--once"], ["--prespawn"]])
+def test_a_sigint_before_the_ready_line_exits_130(flag: list[str]) -> None:
+    import signal
+    import subprocess
+    import sys
+    import time
+
+    process = subprocess.Popen(  # noqa: S603 (this Python, this module)
+        [sys.executable, "-m", "cosmiq.remote._worker", *flag],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    time.sleep(0.5)  # importing torch: well before the ready line
+    process.send_signal(signal.SIGINT)
+    out, err = process.communicate(timeout=120)
+    assert process.returncode == 130
+    assert out == b""
+    assert b"Traceback" not in err
+
+
+def test_the_guard_is_for_the_job_process_only() -> None:
+    import signal
+
+    from cosmiq import _entry
+
+    assert not _entry.guard(["python", "-c", "x"])
+    assert not _entry.guard(["python", "-m", "cosmiq.remote._session"])
+    before = signal.getsignal(signal.SIGINT)
+    try:
+        assert _entry.guard(["python", "-u", "-m", "cosmiq.remote._worker", "--once"])
+        assert signal.getsignal(signal.SIGINT) is _entry._exit
+    finally:
+        signal.signal(signal.SIGINT, before)
