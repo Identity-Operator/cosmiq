@@ -20,9 +20,10 @@ Complex = npt.NDArray[np.complex128]
 
 def _single(op: Complex, atom: int, atoms: int) -> Complex:
     """op on `atom` (2 x 2), identity elsewhere: [D, D]."""
-    out = np.ones((1, 1), dtype=np.complex128)
+    out: Complex = np.ones((1, 1), dtype=np.complex128)
     for i in range(atoms):
-        out = np.kron(out, op if i == atom else np.eye(2, dtype=np.complex128))
+        factor = op if i == atom else np.eye(2, dtype=np.complex128)
+        out = np.asarray(np.kron(out, factor), dtype=np.complex128)
     return out
 
 

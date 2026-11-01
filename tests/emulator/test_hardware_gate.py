@@ -157,4 +157,4 @@ def test_the_reference_is_the_master_equation() -> None:
         [([OMEGA, OMEGA], [1.0, -2.0], 0.4)] * 20, DT, [(0, 0), (7, 0)], C6, 1.0, 0.3
     )
     assert np.trace(rho4).real == pytest.approx(1.0, abs=1e-12)
-    assert np.linalg.eigvalsh(rho4).min() > -1e-12
+    assert float(np.min(np.linalg.eigvalsh(rho4))) > -1e-12
