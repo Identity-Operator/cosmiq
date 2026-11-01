@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    ``Emulator.vjp`` returned zeros when called under ``torch.no_grad()`` or from inside a
+    backward pass: its leaf slots entered the schedule with gradients off. They now enter it
+    with gradients on, so the result is the same wherever it's called.

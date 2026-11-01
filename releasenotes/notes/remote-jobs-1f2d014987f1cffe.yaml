@@ -1,0 +1,46 @@
+---
+features:
+  - |
+    ``cosmiq.remote``: run cosmiq work on your own rented box (Stage 4, docs/remote.md).
+    ``cq.remote.session(target, *, max_minutes, idle_minutes=None, tier=None, keep=False,
+    api_key=None, url=None)`` opens or reuses a session on a CPU or GPU box through the site,
+    waits until it's ready (logging its boot marks), and stops it when the ``with`` block
+    ends unless ``keep=True``. ``session.run(schedule, ...)`` takes ``Emulator.run``'s
+    arguments and returns its ``EmulationResult``; ``submit(...)`` returns a ``RemoteJob``
+    (``id``, ``status()``, ``result(timeout=None)``, ``cancel()``). A job is data, never code,
+    and a warm training step is one request.
+  - |
+    Exact gradients through a remote run: the expectations come back attached to the
+    caller's graph through the schedule's slots, so ``loss.backward()`` is local autograd's
+    chain rule, ``drive()`` and the device's rounding included. ``gradient="auto"`` takes the
+    Jacobian of the slots in the same job while a row has at most 64 scalar outputs and
+    B·O·S stays under 524,288; beyond that it warns once and takes the vjp path, a second job
+    in the backward pass.
+  - |
+    ``cq.remote.local(*, emulator=None)``: the same API in this process, each job checked and
+    run by ``cq.remote.execute(job)``, the pure function a box answers a job with. Its
+    results equal ``Emulator.run``'s bitwise.
+  - |
+    ``cq.gradients.estimate(..., emulator=session)`` takes a ``cq.remote`` session: SPSA and
+    finite differences send every evaluation point in one job, one row group per point seeded
+    as the local estimator seeds that run, and equal the local estimate bitwise in the same
+    image and precision. The exact methods go through the gradient bridge.
+  - |
+    Two formats in ``cosmiq.formats``: ``cosmiq.job/1`` (forbids unknown fields) and
+    ``cosmiq.result/1`` (ignores them), as plain dicts through ``dumps`` and ``loads``, with
+    size caps of 1 MiB and 8 MiB, decimal-string seeds and base64 ``ndarray`` outputs;
+    ``formats.schema("job" | "result")``, and ``schemas/job-1.json``, ``result-1.json``.
+  - |
+    The box's job process, ``python -m cosmiq.remote._worker``: newline-delimited JSON on
+    stdin and stdout, a ready line first, one job at a time, logs on stderr.
+upgrade:
+  - |
+    ``cosmiq.formats.loads`` may now return a ``dict`` (a ``cosmiq.job/1`` or
+    ``cosmiq.result/1`` document) besides a ``ScheduleData`` or a ``DeviceSpec``: narrow its
+    result with ``isinstance``.
+security:
+  - |
+    The remote client verifies TLS certificates always, follows no redirect, refuses plain
+    HTTP outside a test-only switch (``COSMIQ_INSECURE_HTTP_FOR_TESTS=1``, local addresses
+    only), refuses a credentials file others can read, and never logs the API key or puts it
+    in an error.

@@ -1,0 +1,244 @@
+# Remote jobs
+
+`cosmiq.remote` runs your cosmiq work on **your own** rented box, a CPU or GPU session you open
+from code, and returns what `Emulator.run` would have returned on your laptop, gradients
+included:
+
+```python
+import cosmiq as cq
+from cosmiq.emulator import density
+
+with cq.remote.session("emu:gpu", max_minutes=30) as box:  # starts or reuses your box
+    result = box.run(program(), observables=[density()])
+    loss = -result.expectations["density"][0].mean()
+    loss.backward()  # exact: ∂y/∂slots from the box, θ → slots here
+```
+
+- **A job is data**: the schedule (`cosmiq.schedule/1`), the observables and the emulator's
+  options. Your code never leaves your laptop; it runs on your box only through Code Studio.
+- **One request per warm training step**: the values and their derivatives come back in one
+  answer to one `POST /v1/jobs`.
+- **`cq.remote.local()`** has the same API and runs each job in this process, through the very
+  function a box answers with (`cq.remote.execute`). It needs no account: tests and offline
+  work use it, and [tutorial 4](tutorials/04_remote_offline.py) runs on it.
+
+Remote jobs are behind a switch on the site and open to staff only until v0.1.
+
+## The API key
+
+Make a key on your account page ("API keys"). It's shown once. cosmiq reads it from, in order:
+
+1. `session(..., api_key="cq_...")`;
+2. the `COSMIQ_API_KEY` environment variable;
+3. `~/.config/cosmiq/credentials`: the key on a line of its own (or `api_key = cq_...`). The
+   file must be readable by you alone (`chmod 600`); cosmiq refuses it otherwise.
+
+The key is masked wherever cosmiq shows it (`ApiKey('cq_abcd1234_…')`), never logged, and
+never put in an error. cosmiq talks to the site over HTTPS only, with certificate checks always
+on, and follows no redirect. `COSMIQ_URL` points it at another site
+(default `https://identityoperator.com`).
+
+**A python.org Python on macOS** ships without CA certificates until you run "Install
+Certificates.command" in its folder under `/Applications`: cosmiq's error says so, and
+`SSL_CERT_FILE` pointing at a CA bundle works too. cosmiq never turns verification off.
+
+## Sessions
+
+```python
+box = cq.remote.session(
+    "emu:cpu",          # or "emu:gpu"
+    max_minutes=60,     # the longest the box may run; your plan's limit caps it
+    idle_minutes=10,    # stop it after this long without a job; your plan's idle stop caps it
+    tier=None,          # a GPU tier; default: your plan's lowest
+    keep=False,         # True: leave the box running when the with block ends
+)
+```
+
+`session()` starts a box, or reuses your live one of that kind, and waits until it's ready.
+The boot marks ("rented", "worker up", ...) go to the `cosmiq.remote` logger, at INFO:
+`logging.basicConfig(level=logging.INFO)` shows them. Leaving the `with` block stops the box
+unless `keep=True`; `box.close()` does it by hand, and `box.status()` returns a
+`SessionStatus` (the site's view: state, marks, times).
+
+A session is a box billed in minutes, like Code Studio's. Jobs have no charges of their own.
+**A job that runs again** after its box's worker was lost (a crash, a kill) costs the minutes it
+takes again; the site makes sure it's accepted once.
+
+## Running jobs
+
+`box.run(schedule, *, observables=None, shots=None, seed=None, emulator=None, noise=None,
+trajectories=None, dt=None, spec=None, gradient="auto")` takes `Emulator.run`'s arguments:
+
+- `schedule`: a program's output (its gradient comes back), or a `ScheduleData`;
+- `emulator`: the options to run with (precision, method, backend, gradient, tol, max_memory,
+  samples-only mode). Default: `box.emulator`, which you may set. Its torch device means nothing
+  remotely: the target decides. `precision="auto"` resolves on the laptop, as the box would:
+  double on `emu:cpu`, single on `emu:gpu`;
+- `noise`: `None` or `"device"`, the device's calibrated model;
+- `spec`: a `DeviceSpec` for a device the box doesn't bundle (it travels with the job).
+
+`box.submit(...)` takes the same arguments and returns a `RemoteJob` at once: `job.id`,
+`job.status()`, `job.result(timeout=None)` (an `EmulationResult` detached from any graph) and
+`job.cancel()`. Waiting is done with long-polls only.
+
+### Gradients
+
+The box differentiates with respect to the schedule's **slots** (its free values, the
+numbers your parameters produced), and your laptop holds θ → slots: `drive()` may be any torch
+code, and the device's straight-through rounding stays on your graph. `run()` returns
+expectations attached to that graph, so `loss.backward()` gives local autograd's gradient.
+
+How ∂y/∂slots comes back (`gradient=`):
+
+- **`"auto"`** takes **the Jacobian** in the same job while a row has O ≤ 64 scalar outputs
+  and B·O·S ≤ 524,288 (B rows, S slots). The box takes one reverse pass per output, over every
+  row at once (rows are independent), and your backward pass contracts it here.
+- Beyond that, it warns once per session and takes **the vjp path**: the backward pass sends
+  your cotangents in a second job and gets ∂L/∂slots back, two requests per step. The forward
+  job asks for a vjp of zero cotangents, which the box answers without a reverse pass, so its
+  forward is a gradient run: the values are the ones local autograd would differentiate.
+  `probabilities()` (O = 2^N) and `correlation()` (O = N²) usually take this path. The
+  cotangents travel as JSON numbers, so they must be finite, and they count towards the job's
+  1 MiB.
+- `"jacobian"` and `"vjp"` choose; `"none"` asks for no gradient.
+
+No gradient comes back in shot mode, in samples-only mode, from an emulator with
+`gradient="none"`, for a `ScheduleData`, or under `torch.no_grad()`: the expectations are then
+plain tensors. A run's report carries the box's certificate and gradient mode once the
+backward pass ran, as locally.
+
+### What 4a doesn't carry
+
+Each is refused with `NotImplementedError`, naming the argument and what to do locally:
+
+| Not carried | Instead |
+| --- | --- |
+| `initial=` | run locally, `cq.Emulator().run(schedule, initial=...)` |
+| `keep_state=True` | `observables=[cq.emulator.probabilities()]`, or run locally |
+| a `NoiseModel` object | `noise="device"` (an empty model is no noise, and is sent as such) |
+| `diagonal(fn)` (code) | `diagonal(fn(bits))`, its weights, with `bits` the [2^N, N] basis |
+| `diagonal` weights that require grad | `weights.detach()`, or run locally |
+| an `Observable` of your own | `density()`, `correlation()`, `probabilities()`, `projector(...)`, `diagonal(weights)` |
+
+`probabilities(allow_large=True)` travels as `probabilities()`: a result that large wouldn't
+fit the 8 MiB inline cap anyway.
+
+## SPSA and finite differences: one job
+
+`cq.gradients.estimate(program, loss_fn, method="spsa" | "finite-diff", emulator=box, ...)`
+works as with an `Emulator`, using `box.emulator`'s options:
+
+1. The evaluation points depend only on θ, the step and the seed, never on a value, so a
+   first pass of the estimator records them.
+2. Your laptop evaluates `drive()` at every point, and sends all the schedules in **one job**,
+   one row group per point, group k seeded `child_seed(root, "run", k)` as the local estimator
+   seeds run k (rows indexed from 0 in each group).
+3. The box returns each group's result, and a second pass of the estimator runs on them.
+
+So the estimate equals the local one **bitwise**, in the same image at the same precision.
+Across machines (another CPU, a GPU in single precision) they agree statistically. Since remote
+runs keep no state, `loss_fn` reads the emulator's observable
+(`box.emulator = cq.Emulator(observable=density())`) or the shots (`shots=`).
+
+When `drive()` moves the skeleton (a time or a fixed value that depends on θ), the points go
+in one job per skeleton, all sent before any is waited for. A job also holds at most 4,096 rows
+and stays inside 1 MiB, so a very large evaluation takes several jobs, sent together too.
+`method="adjoint"`, `"checkpoint"` and `"auto"` take one job, through the gradient bridge.
+
+## Errors
+
+- **`ConstraintError`**: the box checked your program against its device and refused it
+  (D25), with the violations, as a local check would report them. The box checks the values as
+  they came, rounding nothing again: a schedule a cosmiq program discretised passes unchanged.
+  A schedule with no device (run with `spec=`) isn't checked, as locally.
+- **`RemoteError`** for everything else, with `.code`, `.job_id` and `.status`:
+  - a job's codes: `invalid_job` (well formed, but it can't run), `unsupported_field` (a field
+    the box's cosmiq doesn't know: upgrade it), `unsupported_capabilities` (the schedule's device
+    version isn't the box's), `too_large` (the result would exceed 8 MiB: fewer outputs, or the
+    vjp path), `timeout`, `run_error` (anything raised while running: its first line),
+    `interrupted` (cancelled), `worker_lost`, `session_ended`, `expired`; `.status` is then the
+    job's (`"failed"`, `"cancelled"`, `"expired"`);
+  - the site's codes for a refused request (`NO_SESSION`, `RATE_LIMITED`, `PLAN_LIMIT`,
+    `NO_CREDITS`, `CPU_OFF`, `UNAUTHORIZED`, ...), with `.status` the HTTP status;
+  - the client's own: `network` (no answer after the retries), `tls`, `credentials`, `bad_url`,
+    `bad_response`, `session_failed` (the box failed to boot), `session_closed`,
+    `result_gone` (results are kept 24 hours after they are first fetched).
+
+The client retries connection errors, 502, 503, 429 (waiting `Retry-After`) and an
+idempotency key still in flight, with a jittered backoff; never 504. Every submit carries one
+`Idempotency-Key`, reused on its retries, so a dropped answer never creates a second job: the
+replayed creation sends the client on to `GET /v1/jobs/{id}?wait=25`.
+
+Every request is logged at DEBUG on `cosmiq.remote.http`, as `METHOD path -> status (seconds)`,
+without the key or any body: the request log.
+
+## Limits
+
+| Limit | Value |
+| --- | --- |
+| A job | 1 MiB of canonical JSON |
+| Rows per job | 4,096 |
+| A result | 8 MiB inline (`too_large` above) |
+| Shots | 10⁶ per row, 10⁷ per job |
+| A job's run time (`limits.max_seconds`) | the session's `max_minutes`, at most 24 hours |
+
+## The formats
+
+`cosmiq.formats.dumps` and `loads` read and write both documents as plain dicts, checked
+against their models; `formats.schema("job" | "result")` gives the JSON Schemas, committed
+as `schemas/job-1.json` and `schemas/result-1.json`.
+
+- **`cosmiq.job/1`** forbids unknown fields: a box that doesn't know one refuses the job,
+  since a dropped option could silently change the physics. Seeds are decimal strings
+  (JavaScript can't hold integers above 2^53). A newer version is refused with "upgrade cosmiq
+  to ≥ X", X being the writer's version.
+- **`cosmiq.result/1`** ignores unknown fields, so an older client reads a newer box's result.
+  Large outputs are `ndarray` objects, `{"dtype": "f8" | "u1", "shape": [...], "b64": ...}`, the
+  base64 of the raw little-endian C-order buffer: NaN survives, which JSON numbers can't hold.
+  Each row's `Shots` carries its labels, `pre` and `post` images, seed and device.
+
+### Reports
+
+A result has one report per row group: the group's `EmulationReport` in JSON types, with
+these fields: `device` (the device ref), `torch_device`, `dt`, `n_cells`, `batch_size`,
+`trajectories`, `shots`, `shots_per_trajectory`, `effective_sample_size`, `noise_used`,
+`noise_unused`, `calibration_id`, `seed` (a decimal string, or null), `chunks`,
+`checkpointed`, `wall_seconds`, `notes`, and `engines`, one per chunk: its `EngineInfo` as
+`method`, `backend`, `precision` (the dtype, "complex128" or "complex64"), `order`, `n_sub`,
+`error_estimate`, `re_estimated`, `estimate_seconds`, `wall_seconds`, `peak_memory`,
+`certificate`, `gradient_mode` and `notes`. The standard errors are in the outputs.
+
+The client builds one `EmulationReport` from them:
+
+- **one group**: that group's report, the standard errors from the outputs;
+- **several groups**: the first group's report, except that `batch_size`, `chunks` and
+  `wall_seconds` are summed over the groups, `checkpointed` is true if any group's was, the
+  engines are every group's in order, the standard errors are the whole result's, and the notes
+  are the first group's, then for each later group one note, "rows a-b ran as their own group:
+  seed S, C chunk(s), T s", followed by its own notes that the first group didn't have.
+
+Remote `estimate` reads each group as its own run, with its own report.
+
+## On the box
+
+- **`cosmiq.remote.execute(job)`** is the pure function behind a box's answer. It takes the
+  job (a dict, or its JSON text) and returns the result, or `{"error": {"code", "message",
+  "details"}}`; it never raises for a bad job or a failed run. `local()` calls it directly.
+  `unsupported_field` details name the `field` and the box's `cosmiq` version; `constraint`
+  details hold the rule ids (`rules`) and the violations.
+- **The job process** is `python -m cosmiq.remote._worker [--target emu:cpu | emu:gpu]`, one
+  long-lived child per box, needing only cosmiq's own install (torch, numpy, pydantic). It
+  speaks newline-delimited JSON: stdin carries `{"type": "job", "job_id", "job"}`, stdout the
+  protocol only (anything else written there lands on stderr, with the logs). It writes
+  `{"type": "ready", "cosmiq", "torch", "device"}` first, then one `{"type": "result",
+  "job_id", "result"}` or `{"type": "error", "job_id", "code", "message", "details"}` per job.
+  A job runs on `cuda:0` when CUDA is available and its target is `emu:gpu`, else on the CPU;
+  the ready line's device says the same for the box's `--target` (without one, whenever CUDA is
+  available). SIGINT answers `interrupted` for the job in hand and ends the process; the parent
+  starts a new one. The parent enforces `limits.max_seconds`.
+
+## Against a local stack
+
+Tests against the site's local Docker stack may use plain HTTP:
+`COSMIQ_INSECURE_HTTP_FOR_TESTS=1` with `COSMIQ_URL=http://localhost:3000` (or a private
+address, such as a compose service name). Anywhere else, plain HTTP is refused.

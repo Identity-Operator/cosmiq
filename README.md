@@ -91,6 +91,8 @@ device = qml.device("cosmiq.emulator", wires=2)
 - [Conventions](docs/conventions.md): the Hamiltonian, the signs, the units and the state
   order.
 - [PennyLane](docs/pennylane.md): the device and `RydbergEvolution`.
+- [Remote jobs](docs/remote.md): sessions on your own box, `local()`, and gradients through
+  them.
 - [Tutorials](docs/tutorials/): plain scripts, from a detuning sweep onwards.
 
 ## Contributing
