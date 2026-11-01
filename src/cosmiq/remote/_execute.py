@@ -14,6 +14,10 @@ tensors), and then:
   all zero (the client's vjp path asks so for its forward: a gradient run's values, whose
   engine choices are those local autograd makes, without paying for a reverse pass).
 
+A circuits job (contracts §10, the remote PennyLane device) goes to
+`cosmiq.pennylane._circuits`, which needs PennyLane on the box: without it, the job is
+refused with `unsupported_field`.
+
 It never raises for a bad job: errors come back as `{"error": {"code", "message",
 "details"}}` with the codes of contracts §4.4, the message a first line, without tracebacks or
 file paths. Only a signal (KeyboardInterrupt) gets through, for the job process to handle.
@@ -21,6 +25,7 @@ file paths. Only a signal (KeyboardInterrupt) gets through, for the job process 
 
 import dataclasses
 import hashlib
+import importlib
 import math
 import re
 import time
@@ -55,6 +60,7 @@ from cosmiq.formats._jobs import (
     VjpRequest,
     finite_or_none,
 )
+from cosmiq.formats._models import ScheduleDocument
 
 MAX_MESSAGE = 2000
 """Characters of an error message."""
@@ -63,9 +69,11 @@ MAX_CONSTRAINT_LINES = 40
 
 _PATH = re.compile(r"(?<![\w.~-])(?:[A-Za-z]:\\|/)(?:[^\s/\\'\"]+[/\\])+[^\s'\"]*")
 """An absolute file path, to be left out of messages."""
+CIRCUITS = "cosmiq.pennylane._circuits"
+"""The module that runs a circuits job (it needs PennyLane)."""
 
 
-class _RefusedError(Exception):
+class RefusedError(Exception):
     """A job this box won't run, with its contracts §4.4 code."""
 
     def __init__(self, code: str, message: str, details: Mapping[str, Any] | None = None) -> None:
@@ -102,16 +110,28 @@ def execute(job: Mapping[str, Any] | str) -> dict[str, Any]:
     the error object `{"error": {"code", "message", "details"}}`. Never raises for a bad job
     or a failed run (docs/remote.md)."""
     started = time.perf_counter()
+    fix = (
+        "fewer rows or outputs per job, or take the vjp path (gradient='vjp': cotangents in, "
+        "[B, S] back) instead of the Jacobian"
+    )
     try:
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             doc, digest = _received(job)
-            prepared = _prepare(doc)
-            result = _run(prepared, digest)
+            checked = validated(doc)
+            schedule = checked.payload.schedule
+            if schedule is None:
+                fix = (
+                    "fewer circuits, measurements or trainable parameters per execution (the "
+                    "Jacobian has a column per trainable gate angle and block slot)"
+                )
+                result = _circuits(checked, digest)
+            else:
+                result = _run(_prepare(checked, schedule), digest)
         result["warnings"] = [clean(first_line_of(str(w.message))) for w in caught]
         result["run_seconds"] = time.perf_counter() - started
         size = len(_canonical.encode(result).encode("utf-8"))
-    except _RefusedError as refused:
+    except RefusedError as refused:
         return error(refused.code, refused.message, refused.details)
     except Exception as failure:
         return error("run_error", first_line(failure))
@@ -119,8 +139,7 @@ def execute(job: Mapping[str, Any] | str) -> dict[str, Any]:
         return error(
             "too_large",
             f"the result is {size / 2**20:.1f} MiB, above the {_jobs.MAX_RESULT_BYTES // 2**20} "
-            "MiB inline cap; fix: fewer rows or outputs per job, or take the vjp path "
-            "(gradient='vjp': cotangents in, [B, S] back) instead of the Jacobian",
+            f"MiB inline cap; fix: {fix}",
             {"bytes": size, "cap": _jobs.MAX_RESULT_BYTES},
         )
     return result
@@ -139,24 +158,24 @@ def _received(job: object) -> tuple[dict[str, Any], str]:
     if isinstance(job, str):
         size = len(job.encode("utf-8"))
         if size > _jobs.MAX_JOB_BYTES:
-            raise _RefusedError("invalid_job", f"the job is {size} bytes, above the 1 MiB cap")
+            raise RefusedError("invalid_job", f"the job is {size} bytes, above the 1 MiB cap")
         try:
             doc = parse_json(job)
         except FormatError as failure:
-            raise _RefusedError("invalid_job", first_line(failure)) from None
+            raise RefusedError("invalid_job", first_line(failure)) from None
     elif isinstance(job, Mapping):
         doc = dict(job)
     else:
-        raise _RefusedError("invalid_job", f"a job is a JSON object, not {type(job).__name__}")
+        raise RefusedError("invalid_job", f"a job is a JSON object, not {type(job).__name__}")
     try:
         text = _canonical.encode(doc)
     except (TypeError, ValueError) as failure:
-        raise _RefusedError("invalid_job", f"the job isn't plain JSON: {failure}") from None
+        raise RefusedError("invalid_job", f"the job isn't plain JSON: {failure}") from None
     except RecursionError:
-        raise _RefusedError("invalid_job", "the job is nested too deeply") from None
+        raise RefusedError("invalid_job", "the job is nested too deeply") from None
     data = text.encode("utf-8")
     if len(data) > _jobs.MAX_JOB_BYTES:
-        raise _RefusedError("invalid_job", f"the job is {len(data)} bytes, above the 1 MiB cap")
+        raise RefusedError("invalid_job", f"the job is {len(data)} bytes, above the 1 MiB cap")
     return doc, "sha256:" + hashlib.sha256(data).hexdigest()
 
 
@@ -172,39 +191,48 @@ class _Prepared:
     """A vjp job's, by observable name; empty otherwise."""
 
 
-def _unsupported(field: str, message: str) -> _RefusedError:
-    return _RefusedError("unsupported_field", message, {"field": field, "cosmiq": __version__})
+def _unsupported(field: str, message: str) -> RefusedError:
+    return RefusedError("unsupported_field", message, {"field": field, "cosmiq": __version__})
 
 
-def _prepare(doc: dict[str, Any]) -> _Prepared:
-    payload = doc.get("payload")
-    if isinstance(payload, Mapping) and "circuits" in payload:
-        raise _unsupported(
-            "payload.circuits",
-            f"payload.circuits isn't carried by this box's cosmiq ({__version__}); it arrives "
-            "with the remote PennyLane device; fix: upgrade cosmiq where the job runs",
-        )
+def validated(doc: dict[str, Any]) -> JobDocument:
+    """The job, checked against `cosmiq.job/1`: `unsupported_field` for a field, kind or
+    version this cosmiq doesn't know, `invalid_job` for anything else wrong."""
     try:
-        job = _jobs.job(doc)
+        return _jobs.job(doc)
     except _jobs.UnsupportedFieldError as failure:
         raise _unsupported(failure.field, first_line(failure)) from None
     except FormatError as failure:
-        raise _RefusedError("invalid_job", first_line(failure)) from None
+        raise RefusedError("invalid_job", first_line(failure)) from None
+
+
+def _circuits(job: JobDocument, digest: str) -> dict[str, Any]:
+    """A circuits job's result, from `cosmiq.pennylane._circuits` (imported only now: it needs
+    PennyLane, which a box may not have)."""
     try:
-        data = _document.from_document(job.payload.schedule)
+        runner = importlib.import_module(CIRCUITS)
+    except ImportError:
+        raise _unsupported(
+            "payload.circuits",
+            f"payload.circuits needs PennyLane on the box, and this box's cosmiq ({__version__}) "
+            "runs without it; fix: install cosmiq[pennylane] where the job runs",
+        ) from None
+    result: dict[str, Any] = runner.run(job, digest)
+    return result
+
+
+def schedule_data(document: ScheduleDocument) -> ScheduleData:
+    """A schedule document's data (`invalid_job` when it doesn't load: a digest that doesn't
+    match, a structural rule broken)."""
+    try:
+        return _document.from_document(document)
     except FormatError as failure:
-        raise _RefusedError("invalid_job", first_line(failure)) from None
-    spec = _device(job, data)
-    if data.device is not None:
-        _check_limits(data, spec)
-    count = len(data.labels)
-    observables = [_observable(o, count) for o in job.observables]
+        raise RefusedError("invalid_job", first_line(failure)) from None
+
+
+def emulator_for(job: JobDocument) -> Emulator:
+    """The emulator a job's options describe, on `cuda:0` for `emu:gpu` when CUDA is here."""
     options = job.emulator
-    if options.samples_only and (job.shots is None or observables):
-        raise _RefusedError(
-            "invalid_job",
-            "samples-only mode returns shots only: it needs shots and takes no observables",
-        )
     on_gpu = job.target == "emu:gpu" and torch.cuda.is_available()
     emulator = Emulator(  # every option was checked with the job
         device="cuda:0" if on_gpu else None,
@@ -220,6 +248,22 @@ def _prepare(doc: dict[str, Any]) -> _Prepared:
         emulator.options = dataclasses.replace(
             emulator.options, n_sub=options.n_sub, order=options.order
         )
+    return emulator
+
+
+def _prepare(job: JobDocument, schedule: ScheduleDocument) -> _Prepared:
+    data = schedule_data(schedule)
+    spec = device_for(job, data)
+    if data.device is not None:
+        check_limits(data, spec)
+    count = len(data.labels)
+    observables = [_observable(o, count) for o in job.observables]
+    if job.emulator.samples_only and (job.shots is None or observables):
+        raise RefusedError(
+            "invalid_job",
+            "samples-only mode returns shots only: it needs shots and takes no observables",
+        )
+    emulator = emulator_for(job)
     groups = list(job.groups) or [GroupModel(start=0, stop=data.batch_size, seed=None)]
     cotangents = {}
     if isinstance(job.gradient, VjpRequest):
@@ -227,24 +271,24 @@ def _prepare(doc: dict[str, Any]) -> _Prepared:
     return _Prepared(job, data, spec, emulator, observables, groups, cotangents)
 
 
-def _device(job: JobDocument, data: ScheduleData) -> DeviceSpec:
+def device_for(job: JobDocument, data: ScheduleData) -> DeviceSpec:
     """The spec the schedule runs on, refusing a capabilities version this box doesn't have."""
     device, version = data.device, data.capabilities_version
     if job.spec is not None:
         spec = job.spec
         if device is not None and device != spec.device.id:
-            raise _RefusedError(
+            raise RefusedError(
                 "invalid_job",
                 f"the schedule targets {device!r}, but the job's spec is {spec.device.id!r}",
             )
     elif device is None:
-        raise _RefusedError(
+        raise RefusedError(
             "invalid_job",
             "the schedule has no device, so no C6, clock or noise to run with; fix: target the "
             "program, or send the device's spec with the job (spec=)",
         )
     elif device not in available():
-        raise _RefusedError(
+        raise RefusedError(
             "invalid_job",
             f"the schedule targets {device!r}, which isn't a bundled device of this box's "
             f"cosmiq ({__version__}); fix: send its spec with the job (spec=)",
@@ -253,7 +297,7 @@ def _device(job: JobDocument, data: ScheduleData) -> DeviceSpec:
         spec = cached(device)
     have = spec.device.capabilities_version
     if device is not None and version is not None and version != have:
-        raise _RefusedError(
+        raise RefusedError(
             "unsupported_capabilities",
             f"the schedule was written for {device}@{version}, but this box's cosmiq "
             f"({__version__}) has {device}@{have}; fix: run the job with a cosmiq that has "
@@ -263,18 +307,18 @@ def _device(job: JobDocument, data: ScheduleData) -> DeviceSpec:
     return spec
 
 
-def _check_limits(data: ScheduleData, spec: DeviceSpec) -> None:
+def check_limits(data: ScheduleData, spec: DeviceSpec) -> None:
     """The device check (D25), on the values as they came: nothing is rounded again."""
     try:
         violations = check(data, spec)
     except CosmiqError as failure:
-        raise _RefusedError("invalid_job", first_line(failure)) from None
+        raise RefusedError("invalid_job", first_line(failure)) from None
     if violations:
         lines = str(ConstraintError(violations)).splitlines()
         if len(lines) > MAX_CONSTRAINT_LINES:
             more = len(lines) - MAX_CONSTRAINT_LINES
             lines = [*lines[:MAX_CONSTRAINT_LINES], f"… and {more} more lines"]
-        raise _RefusedError(
+        raise RefusedError(
             "constraint",
             "\n".join(lines),
             {"rules": [v.rule for v in violations], "violations": _violations(violations)},
@@ -299,7 +343,7 @@ def _observable(model: Any, count: int) -> Observable:
     if isinstance(model, ProjectorModel):
         wrong = [b for b in model.bitstrings if len(b) != count]
         if wrong:
-            raise _RefusedError(
+            raise RefusedError(
                 "invalid_job",
                 f"projector {model.name!r}: the bitstring {wrong[0]!r} has {len(wrong[0])} bits "
                 f"for {count} atoms",
@@ -307,7 +351,7 @@ def _observable(model: Any, count: int) -> Observable:
         return projector(list(model.bitstrings), name=model.name)
     if isinstance(model, DiagonalModel):
         if len(model.weights) != 2**count:
-            raise _RefusedError(
+            raise RefusedError(
                 "invalid_job",
                 f"diagonal {model.name!r} needs {2**count} weights (2^N), got {len(model.weights)}",
             )
@@ -328,7 +372,7 @@ def _cotangents(
             values = np.asarray(given, dtype=np.float64)
         shape = (batch, *observable.shape(count))
         if values.shape != shape:
-            raise _RefusedError(
+            raise RefusedError(
                 "invalid_job",
                 f"the cotangent of {observable.name!r} has shape {list(values.shape)}, but its "
                 f"value has {list(shape)}",
@@ -377,7 +421,7 @@ def _run(prepared: _Prepared, digest: str) -> dict[str, Any]:
         },
         "outputs": _outputs(done, names, job.shots is not None),
         "derivatives": _derivatives(done, names, job),
-        "reports": [_report(group.result.report) for group in done],
+        "reports": [report_of(group.result.report) for group in done],
     }
 
 
@@ -441,10 +485,10 @@ def _outputs(done: list[_Group], names: list[str], shot_mode: bool) -> dict[str,
     expectations = {}
     errors = {}
     for name in names:  # none in samples-only mode
-        expectations[name] = _f8(torch.cat([g.result.expectations[name].detach() for g in done]))
+        expectations[name] = f8(torch.cat([g.result.expectations[name].detach() for g in done]))
         spread = [g.result.report.standard_error.get(name) for g in done]
         if all(s is not None for s in spread):
-            errors[name] = _f8(torch.cat([s.detach().cpu() for s in spread if s is not None]))
+            errors[name] = f8(torch.cat([s.detach().cpu() for s in spread if s is not None]))
     shots = None
     if shot_mode:
         shots = [_shots(s) for g in done for s in (g.result.shots or ())]
@@ -467,18 +511,18 @@ def _derivatives(done: list[_Group], names: list[str], job: JobDocument) -> dict
         values = {}
         for name in names:
             parts = [g.jacobian[name] for g in done if g.jacobian is not None]
-            values[name] = _f8(torch.cat(parts))
+            values[name] = f8(torch.cat(parts))
         return {"kind": "jacobian", "values": values}
     if isinstance(job.gradient, VjpRequest):
-        return {"kind": "vjp", "values": _f8(torch.cat([g.vjp for g in done if g.vjp is not None]))}
+        return {"kind": "vjp", "values": f8(torch.cat([g.vjp for g in done if g.vjp is not None]))}
     return None
 
 
-def _f8(tensor: torch.Tensor) -> dict[str, Any]:
+def f8(tensor: torch.Tensor) -> dict[str, Any]:
     return _ndarray.encode(tensor.detach().cpu().to(torch.float64).numpy(), "f8")
 
 
-def _report(report: EmulationReport) -> dict[str, Any]:
+def report_of(report: EmulationReport) -> dict[str, Any]:
     """One group's EmulationReport as JSON (docs/remote.md lists the fields)."""
     return {
         "device": report.device,

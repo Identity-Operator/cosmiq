@@ -320,9 +320,9 @@ def test_refusals_are_error_objects() -> None:
         ({**job(), "format": "cosmiq.job/3"}, "unsupported_field", "upgrade cosmiq"),
         ({**job(), "shots": 0}, "invalid_job", "shots"),
     ]
-    circuits = job()
-    circuits["payload"]["circuits"] = []
-    cases.append((circuits, "unsupported_field", "payload.circuits"))
+    both = job()
+    both["payload"]["circuits"] = []
+    cases.append((both, "invalid_job", "payload.circuits"))
     broken = job()
     broken["payload"]["schedule"]["digest"] = "sha256:" + "0" * 64
     cases.append((broken, "invalid_job", "the digest doesn't match"))

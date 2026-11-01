@@ -8,6 +8,9 @@
 - Seeds are decimal strings, since JavaScript can't hold integers above 2^53. Large numeric
   outputs are `ndarray` objects (`_ndarray`). NaN and infinities are refused, as in every
   cosmiq format.
+- A job's payload is a schedule (Stage 4a) or a list of circuits (Stage 4b, contracts §10):
+  the remote PennyLane device's tapes as data, single-qubit gates around analog blocks, each
+  block a one-row `cosmiq.schedule/1` built on the laptop.
 """
 
 import math
@@ -53,6 +56,31 @@ MAX_DIAGONAL = 2**20
 MAX_DIMS = 8
 """Axes of one ndarray (a Jacobian of correlations has four)."""
 DEFAULT_SECONDS = 600
+MAX_CIRCUITS = 64
+"""Circuits in one job (contracts §10)."""
+MAX_OPS = 10_000
+"""Operations in one circuit."""
+MAX_MEASUREMENTS = 64
+"""Measurements in one circuit."""
+MAX_WIRES = 30
+"""A circuit's wires (its state has 2^N amplitudes)."""
+MAX_BLOCKS = MAX_ROWS
+"""Analog blocks over every circuit of a job (each runs, and is reported, on its own)."""
+MAX_OBSERVABLE_DEPTH = 16
+"""Levels of one observable tree (a leaf alone is one)."""
+MAX_OBSERVABLE_NODES = 1024
+"""Nodes of one observable tree."""
+GATES: dict[str, int] = {
+    "RX": 1,
+    "RY": 1,
+    "RZ": 1,
+    "Hadamard": 0,
+    "PhaseShift": 1,
+    "Rot": 3,
+    "Identity": 0,
+    "GlobalPhase": 1,
+}
+"""The gates a circuit carries, with their number of parameters: the local device's set."""
 
 _JOB = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False, strict=True)
 _RESULT = ConfigDict(extra="ignore", frozen=True, allow_inf_nan=False, strict=True)
@@ -136,11 +164,314 @@ class ClientModel(BaseModel):
     frontend: Version
 
 
-class PayloadModel(BaseModel):
-    """What to run: a `cosmiq.schedule/1` document. (4b adds `circuits`.)"""
+# --- circuits (contracts §10) ---------------------------------------------------------------
+
+Wire = Annotated[int, Field(ge=0, lt=MAX_WIRES)]
+"""A wire's index in the circuit's order (wire i is atom i)."""
+
+
+def _distinct(wires: Sequence[int], what: str) -> None:
+    if len(set(wires)) != len(wires):
+        raise ValueError(f"{what} names a wire twice")
+
+
+class GateModel(BaseModel):
+    """An ideal single-qubit gate (`GlobalPhase` and `Identity` may name any wires): its
+    PennyLane name, its wires and its angles in radians."""
 
     model_config = _JOB
-    schedule: ScheduleDocument
+    gate: Literal["RX", "RY", "RZ", "Hadamard", "PhaseShift", "Rot", "Identity", "GlobalPhase"]
+    wires: list[Wire] = Field(max_length=MAX_WIRES)
+    params: list[float] = Field(max_length=3)
+
+    @model_validator(mode="after")
+    def _shape(self) -> "GateModel":
+        if len(self.params) != GATES[self.gate]:
+            raise ValueError(f"{self.gate} takes {GATES[self.gate]} parameter(s)")
+        if self.gate not in ("Identity", "GlobalPhase") and len(self.wires) != 1:
+            raise ValueError(f"{self.gate} acts on one wire")
+        _distinct(self.wires, self.gate)
+        return self
+
+
+class BlockModel(BaseModel):
+    """An analog block: its schedule as a `cosmiq.schedule/1` document of exactly one row,
+    built on the laptop, on every wire in order, with its cell length (`dt`, µs; null for the
+    device clock)."""
+
+    model_config = _JOB
+    block: ScheduleDocument
+    wires: list[Wire] = Field(min_length=1, max_length=MAX_WIRES)
+    dt: float | None = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def _one_row(self) -> "BlockModel":
+        if len(self.block.rows) != 1:
+            raise ValueError(f"a block's schedule has exactly 1 row, not {len(self.block.rows)}")
+        return self
+
+
+def _op_kind(value: Any) -> str:
+    """An op with a "block" is a block; anything else is read as a gate."""
+    block = isinstance(value, BlockModel) or (isinstance(value, dict) and "block" in value)
+    return "block" if block else "gate"
+
+
+OpModel = Annotated[
+    Annotated[GateModel, Tag("gate")] | Annotated[BlockModel, Tag("block")],
+    Discriminator(_op_kind),
+]
+
+
+class PauliModel(BaseModel):
+    """A Pauli observable on one wire, or the identity on any."""
+
+    model_config = _JOB
+    name: Literal["PauliX", "PauliY", "PauliZ", "Identity"]
+    wires: list[Wire] = Field(max_length=MAX_WIRES)
+
+    @model_validator(mode="after")
+    def _wires(self) -> "PauliModel":
+        if self.name != "Identity" and len(self.wires) != 1:
+            raise ValueError(f"{self.name} acts on one wire")
+        _distinct(self.wires, self.name)
+        return self
+
+
+class ProjectorLeaf(BaseModel):
+    """`qml.Projector(basis_state, wires)`: onto a computational basis state of its wires."""
+
+    model_config = _JOB
+    name: Literal["Projector"]
+    wires: list[Wire] = Field(min_length=1, max_length=MAX_WIRES)
+    basis_state: list[Annotated[int, Field(ge=0, le=1)]] = Field(min_length=1, max_length=MAX_WIRES)
+
+    @model_validator(mode="after")
+    def _state(self) -> "ProjectorLeaf":
+        if len(self.basis_state) != len(self.wires):
+            raise ValueError("a Projector's basis_state has one bit per wire")
+        _distinct(self.wires, "Projector")
+        return self
+
+
+class ProdModel(BaseModel):
+    """A product of observables, applied right to left (`qml.prod`)."""
+
+    model_config = _JOB
+    prod: list["CircuitObservable"] = Field(min_length=1, max_length=MAX_OBSERVABLE_NODES)
+
+
+class ScaledModel(BaseModel):
+    model_config = _JOB
+    scalar: float
+    base: "CircuitObservable"
+
+
+class SProdModel(BaseModel):
+    """A real multiple of an observable (`qml.s_prod`)."""
+
+    model_config = _JOB
+    sprod: ScaledModel
+
+
+class SumModel(BaseModel):
+    """A sum of observables (`qml.sum`)."""
+
+    model_config = _JOB
+    sum: list["CircuitObservable"] = Field(min_length=1, max_length=MAX_OBSERVABLE_NODES)
+
+
+_NODES = ("prod", "sprod", "sum")
+
+
+def _observable_kind(value: Any) -> str | None:
+    """The tag of an observable: "pauli" and "projector" for leaves (by name), else its node
+    key. Another name or key is its own tag, which no member has: a kind this cosmiq doesn't
+    know (`unsupported_field`). Anything that isn't an object has none."""
+    if isinstance(value, BaseModel):
+        return {
+            PauliModel: "pauli",
+            ProjectorLeaf: "projector",
+            ProdModel: "prod",
+            SProdModel: "sprod",
+            SumModel: "sum",
+        }.get(type(value))
+    if not isinstance(value, dict) or not value:
+        return None
+    name = value.get("name")
+    if name in ("PauliX", "PauliY", "PauliZ", "Identity"):
+        return "pauli"
+    if name == "Projector":
+        return "projector"
+    if "name" in value:
+        return f"name={name}"
+    for key in _NODES:
+        if key in value:
+            return key
+    return str(next(iter(value)))
+
+
+CircuitObservable = Annotated[
+    Annotated[PauliModel, Tag("pauli")]
+    | Annotated[ProjectorLeaf, Tag("projector")]
+    | Annotated[ProdModel, Tag("prod")]
+    | Annotated[SProdModel, Tag("sprod")]
+    | Annotated[SumModel, Tag("sum")],
+    Discriminator(_observable_kind),
+]
+
+ProdModel.model_rebuild()
+ScaledModel.model_rebuild()
+SumModel.model_rebuild()
+
+
+def leaves(observable: Any) -> list[PauliModel | ProjectorLeaf]:
+    """An observable tree's leaves, depth first."""
+    out: list[PauliModel | ProjectorLeaf] = []
+    stack = [observable]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, PauliModel | ProjectorLeaf):
+            out.append(node)
+        elif isinstance(node, SProdModel):
+            stack.append(node.sprod.base)
+        else:
+            stack.extend(reversed(node.prod if isinstance(node, ProdModel) else node.sum))
+    return out
+
+
+class ExpvalModel(BaseModel):
+    model_config = _JOB
+    kind: Literal["expval"]
+    observable: CircuitObservable
+
+
+class VarModel(BaseModel):
+    model_config = _JOB
+    kind: Literal["var"]
+    observable: CircuitObservable
+
+
+class ProbsModel(BaseModel):
+    """`qml.probs(wires=...)` (in that order), or `qml.probs(op=...)`: one of the two."""
+
+    model_config = _JOB
+    kind: Literal["probs"]
+    wires: list[Wire] | None = Field(default=None, min_length=1, max_length=MAX_WIRES)
+    observable: CircuitObservable | None = None
+
+    @model_validator(mode="after")
+    def _one(self) -> "ProbsModel":
+        if (self.wires is None) == (self.observable is None):
+            raise ValueError("probs takes wires or an observable, not both or neither")
+        if self.wires is not None:
+            _distinct(self.wires, "probs")
+        return self
+
+
+MeasurementModel = Annotated[ExpvalModel | VarModel | ProbsModel, Field(discriminator="kind")]
+
+
+class CircuitModel(BaseModel):
+    """One tape: its wires (N; wire i is atom i), its operations in tape order, its
+    measurements, and, for a Jacobian, which of its parameters are trainable.
+
+    The parameters are the operations' in tape order: each gate angle is one, and each block
+    is one (its slots). `trainable` lists the trainable ones by that index, increasing; null
+    means all of them. The Jacobian's columns are the trainable gate angles in op order, then
+    the trainable blocks' slots, in op order and slot order."""
+
+    model_config = _JOB
+    wires: int = Field(ge=1, le=MAX_WIRES)
+    ops: list[OpModel] = Field(max_length=MAX_OPS)
+    measurements: list[MeasurementModel] = Field(min_length=1, max_length=MAX_MEASUREMENTS)
+    trainable: list[Annotated[int, Field(ge=0)]] | None = Field(
+        default=None, max_length=3 * MAX_OPS
+    )
+
+    def parameter_count(self) -> int:
+        """Gate angles, and one per block."""
+        return sum(len(op.params) if isinstance(op, GateModel) else 1 for op in self.ops)
+
+    @model_validator(mode="after")
+    def _within(self) -> "CircuitModel":
+        n = self.wires
+        for k, op in enumerate(self.ops):
+            if isinstance(op, BlockModel):
+                if op.wires != list(range(n)):
+                    raise ValueError(f"ops[{k}]: a block acts on every wire, in order (0..{n - 1})")
+                atoms = len(op.block.skeleton.register_.labels)
+                if atoms != n:
+                    raise ValueError(
+                        f"ops[{k}]: the block's register has {atoms} atoms for {n} wires"
+                    )
+            elif any(w >= n for w in op.wires):
+                raise ValueError(f"ops[{k}]: a wire is outside the circuit's {n}")
+        for k, mp in enumerate(self.measurements):
+            named = list(mp.wires or []) if isinstance(mp, ProbsModel) else []
+            if mp.observable is not None:
+                named += [w for leaf in leaves(mp.observable) for w in leaf.wires]
+            if any(w >= n for w in named):
+                raise ValueError(f"measurements[{k}]: a wire is outside the circuit's {n}")
+        if self.trainable is not None:
+            count = self.parameter_count()
+            ordered = all(a < b for a, b in zip(self.trainable, self.trainable[1:], strict=False))
+            if not ordered or any(i >= count for i in self.trainable):
+                raise ValueError(
+                    f"trainable lists distinct parameter indices, increasing, below {count}"
+                )
+        return self
+
+
+def observable_shape(doc: Mapping[str, Any]) -> None:
+    """Refuse an observable tree deeper than MAX_OBSERVABLE_DEPTH or larger than
+    MAX_OBSERVABLE_NODES in a job's circuits, before the models parse it (recursively)."""
+    payload = doc.get("payload")
+    circuits = payload.get("circuits") if isinstance(payload, Mapping) else None
+    if not isinstance(circuits, list):
+        return
+    for i, circuit in enumerate(circuits):
+        found = circuit.get("measurements") if isinstance(circuit, Mapping) else None
+        for j, measurement in enumerate(found if isinstance(found, list) else []):
+            if isinstance(measurement, Mapping) and "observable" in measurement:
+                _tree(measurement["observable"], f"payload.circuits[{i}].measurements[{j}]")
+
+
+def _tree(root: Any, where: str) -> None:
+    nodes = 0
+    stack = [(root, 1)]
+    while stack:
+        node, depth = stack.pop()
+        nodes += 1
+        if depth > MAX_OBSERVABLE_DEPTH or nodes > MAX_OBSERVABLE_NODES:
+            raise FormatError(
+                f"not a valid {JOB_FORMAT} document: {where}: an observable is at most "
+                f"{MAX_OBSERVABLE_DEPTH} levels deep and {MAX_OBSERVABLE_NODES} nodes"
+            )
+        if not isinstance(node, Mapping):
+            continue
+        children: Any = []
+        if isinstance(node.get("sprod"), Mapping):
+            children = [node["sprod"].get("base")]
+        for key in ("prod", "sum"):
+            if isinstance(node.get(key), list):
+                children = node[key]
+        stack.extend((child, depth + 1) for child in children)
+
+
+class PayloadModel(BaseModel):
+    """What to run: a `cosmiq.schedule/1` document, or circuits (contracts §10): one of the
+    two."""
+
+    model_config = _JOB
+    schedule: ScheduleDocument | None = None
+    circuits: list[CircuitModel] | None = Field(default=None, min_length=1, max_length=MAX_CIRCUITS)
+
+    @model_validator(mode="after")
+    def _one(self) -> "PayloadModel":
+        if (self.schedule is None) == (self.circuits is None):
+            raise ValueError("the payload is a schedule or circuits: one of the two")
+        return self
 
 
 class GroupModel(BaseModel):
@@ -265,18 +596,22 @@ class JobDocument(BaseModel):
 
     @model_validator(mode="after")
     def _rules(self) -> "JobDocument":
-        rows = len(self.payload.schedule.rows)
-        _check_groups(self.groups, rows)
-        if self.shots is not None and self.shots * rows > MAX_TOTAL_SHOTS:
-            raise ValueError(
-                f"{self.shots} shots on each of {rows} rows is above the {MAX_TOTAL_SHOTS} "
-                "shots a job may take"
-            )
-        names = [observable_name(o) for o in self.observables]
-        if len(set(names)) != len(names):
-            raise ValueError("two observables have one name")
-        if self.gradient is not None:
-            _check_gradient(self, names)
+        schedule = self.payload.schedule
+        if schedule is None:
+            _check_circuits(self)
+        else:
+            rows = len(schedule.rows)
+            _check_groups(self.groups, rows)
+            if self.shots is not None and self.shots * rows > MAX_TOTAL_SHOTS:
+                raise ValueError(
+                    f"{self.shots} shots on each of {rows} rows is above the {MAX_TOTAL_SHOTS} "
+                    "shots a job may take"
+                )
+            names = [observable_name(o) for o in self.observables]
+            if len(set(names)) != len(names):
+                raise ValueError("two observables have one name")
+            if self.gradient is not None:
+                _check_gradient(self, names)
         try:
             size = len(_canonical.encode(self.metadata).encode("utf-8"))
         except (TypeError, ValueError, RecursionError):
@@ -324,6 +659,31 @@ def _check_groups(groups: Sequence[GroupModel], rows: int) -> None:
         edge = group.stop
     if edge != rows:
         raise ValueError(f"the groups cover rows 0-{edge - 1}, but the schedule has {rows} rows")
+
+
+def _check_circuits(job: JobDocument) -> None:
+    """A circuits job (contracts §10) runs in analytic mode, noise-free, one block at a time:
+    no groups, shots, observables of its own, noise, trajectories, run-wide dt or samples-only
+    mode, and its gradient is a Jacobian."""
+    circuits = job.payload.circuits or []
+    if job.groups:
+        raise ValueError("a circuits job has no groups (groups is absent or [])")
+    if job.shots is not None:
+        raise ValueError("a circuits job runs in analytic mode: shots is null")
+    if job.observables:
+        raise ValueError("a circuits job measures in its circuits: observables is absent or []")
+    if job.run != RunModel():
+        raise ValueError(
+            "a circuits job is noise-free, with each block's dt in the block: run's noise, "
+            "trajectories and dt are null"
+        )
+    if job.emulator.samples_only:
+        raise ValueError("a circuits job can't run in samples-only mode (a block needs a state)")
+    if isinstance(job.gradient, VjpRequest):
+        raise ValueError("a circuits job's gradient is {'kind': 'jacobian'}: vjp isn't offered")
+    blocks = sum(isinstance(op, BlockModel) for circuit in circuits for op in circuit.ops)
+    if blocks > MAX_BLOCKS:
+        raise ValueError(f"a job holds at most {MAX_BLOCKS} blocks over its circuits, not {blocks}")
 
 
 def _check_gradient(job: JobDocument, names: list[str]) -> None:
@@ -383,19 +743,38 @@ class ShotsModel(BaseModel):
     conventions_version: str = Field(default="1", max_length=16)
 
 
+class CircuitValues(BaseModel):
+    """One circuit's measured values, in order: each an f8 ndarray of the value's shape ([]
+    for expval and var, [2^k] for probs)."""
+
+    model_config = _RESULT
+    measurements: list[NDArray] = Field(max_length=MAX_MEASUREMENTS)
+
+
 class OutputsModel(BaseModel):
     model_config = _RESULT
     expectations: dict[Name, NDArray] = Field(default_factory=dict)
     standard_error: dict[Name, NDArray] = Field(default_factory=dict)
     shots: list[ShotsModel] | None = None
+    circuits: list[CircuitValues] | None = Field(default=None, max_length=MAX_CIRCUITS)
+
+
+class CircuitJacobian(BaseModel):
+    """One circuit's Jacobian: per measurement, [*value_shape, P] for its P columns."""
+
+    model_config = _RESULT
+    measurements: list[NDArray] = Field(max_length=MAX_MEASUREMENTS)
+    parameters: int = Field(ge=0)
 
 
 class JacobianValues(BaseModel):
-    """∂y/∂slots, [B, *value_shape, S] per observable."""
+    """∂y/∂slots, [B, *value_shape, S] per observable; or, for circuits, each circuit's
+    Jacobian."""
 
     model_config = _RESULT
     kind: Literal["jacobian"]
-    values: dict[Name, NDArray]
+    values: dict[Name, NDArray] = Field(default_factory=dict)
+    circuits: list[CircuitJacobian] | None = Field(default=None, max_length=MAX_CIRCUITS)
 
 
 class VjpValues(BaseModel):
@@ -455,7 +834,8 @@ class ReportModel(BaseModel):
 
 class ResultDocument(BaseModel):
     """`cosmiq.result/1`: a job's outputs, the derivatives it asked for, one report per row
-    group, the box's versions, the run time and any warnings."""
+    group (a circuits job: per block run, none for gates alone), the box's versions, the run
+    time and any warnings."""
 
     model_config = _RESULT
     format: Literal["cosmiq.result/1"]
@@ -463,7 +843,7 @@ class ResultDocument(BaseModel):
     box: BoxModel
     outputs: OutputsModel
     derivatives: Derivatives | None = None
-    reports: list[ReportModel] = Field(min_length=1, max_length=MAX_ROWS)
+    reports: list[ReportModel] = Field(max_length=MAX_BLOCKS)
     run_seconds: float = Field(ge=0)
     warnings: list[str] = Field(default_factory=list)
 
@@ -515,6 +895,7 @@ def job(doc: Mapping[str, Any]) -> JobDocument:
     """The validated job. Raises `UnsupportedFieldError` for an unknown field, observable kind or a
     newer version, FormatError for anything else wrong."""
     _version(doc, JOB_FORMAT, _stamp(doc, "client"))
+    observable_shape(doc)
     try:
         return JobDocument.model_validate(dict(doc))
     except ValidationError as error:

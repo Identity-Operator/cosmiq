@@ -22,8 +22,9 @@ DTYPES: dict[str, np.dtype[Any]] = {"f8": np.dtype("<f8"), "u1": np.dtype("u1")}
 
 
 def encode(array: npt.ArrayLike, dtype: DType) -> dict[str, Any]:
-    """`array` as an ndarray object of `dtype` ("f8": float64, "u1": uint8)."""
-    values = np.ascontiguousarray(np.asarray(array), dtype=DTYPES[dtype])
+    """`array` as an ndarray object of `dtype` ("f8": float64, "u1": uint8). A 0-d array keeps
+    its shape, [] (`np.ascontiguousarray` would make it [1])."""
+    values = np.asarray(array, dtype=DTYPES[dtype])
     return {
         "dtype": dtype,
         "shape": [int(size) for size in values.shape],

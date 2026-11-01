@@ -59,6 +59,45 @@
       "title": "AnalogCapabilities",
       "type": "object"
     },
+    "BlockModel": {
+      "additionalProperties": false,
+      "description": "An analog block: its schedule as a `cosmiq.schedule/1` document of exactly one row,\nbuilt on the laptop, on every wire in order, with its cell length (`dt`, µs; null for the\ndevice clock).",
+      "properties": {
+        "block": {
+          "$ref": "#/$defs/ScheduleDocument"
+        },
+        "dt": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dt"
+        },
+        "wires": {
+          "items": {
+            "exclusiveMaximum": 30,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 30,
+          "minItems": 1,
+          "title": "Wires",
+          "type": "array"
+        }
+      },
+      "required": [
+        "block",
+        "wires"
+      ],
+      "title": "BlockModel",
+      "type": "object"
+    },
     "Calibration": {
       "additionalProperties": false,
       "description": "A timestamped snapshot of a device's noise. Each key of `values` has a fixed unit and\nrange (cosmiq.emulator.NoiseModel.KEYS lists them); anything else is refused when the\nspec loads.",
@@ -234,6 +273,84 @@
         "values"
       ],
       "title": "ChannelModel",
+      "type": "object"
+    },
+    "CircuitModel": {
+      "additionalProperties": false,
+      "description": "One tape: its wires (N; wire i is atom i), its operations in tape order, its\nmeasurements, and, for a Jacobian, which of its parameters are trainable.\n\nThe parameters are the operations' in tape order: each gate angle is one, and each block\nis one (its slots). `trainable` lists the trainable ones by that index, increasing; null\nmeans all of them. The Jacobian's columns are the trainable gate angles in op order, then\nthe trainable blocks' slots, in op order and slot order.",
+      "properties": {
+        "measurements": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "expval": "#/$defs/ExpvalModel",
+                "probs": "#/$defs/ProbsModel",
+                "var": "#/$defs/VarModel"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/ExpvalModel"
+              },
+              {
+                "$ref": "#/$defs/VarModel"
+              },
+              {
+                "$ref": "#/$defs/ProbsModel"
+              }
+            ]
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "title": "Measurements",
+          "type": "array"
+        },
+        "ops": {
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/GateModel"
+              },
+              {
+                "$ref": "#/$defs/BlockModel"
+              }
+            ]
+          },
+          "maxItems": 10000,
+          "title": "Ops",
+          "type": "array"
+        },
+        "trainable": {
+          "anyOf": [
+            {
+              "items": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxItems": 30000,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Trainable"
+        },
+        "wires": {
+          "maximum": 30,
+          "minimum": 1,
+          "title": "Wires",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "wires",
+        "ops",
+        "measurements"
+      ],
+      "title": "CircuitModel",
       "type": "object"
     },
     "ClientModel": {
@@ -618,6 +735,87 @@
       "title": "EmulatorModel",
       "type": "object"
     },
+    "ExpvalModel": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "expval",
+          "title": "Kind",
+          "type": "string"
+        },
+        "observable": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/PauliModel"
+            },
+            {
+              "$ref": "#/$defs/ProjectorLeaf"
+            },
+            {
+              "$ref": "#/$defs/ProdModel"
+            },
+            {
+              "$ref": "#/$defs/SProdModel"
+            },
+            {
+              "$ref": "#/$defs/SumModel"
+            }
+          ],
+          "title": "Observable"
+        }
+      },
+      "required": [
+        "kind",
+        "observable"
+      ],
+      "title": "ExpvalModel",
+      "type": "object"
+    },
+    "GateModel": {
+      "additionalProperties": false,
+      "description": "An ideal single-qubit gate (`GlobalPhase` and `Identity` may name any wires): its\nPennyLane name, its wires and its angles in radians.",
+      "properties": {
+        "gate": {
+          "enum": [
+            "RX",
+            "RY",
+            "RZ",
+            "Hadamard",
+            "PhaseShift",
+            "Rot",
+            "Identity",
+            "GlobalPhase"
+          ],
+          "title": "Gate",
+          "type": "string"
+        },
+        "params": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "title": "Params",
+          "type": "array"
+        },
+        "wires": {
+          "items": {
+            "exclusiveMaximum": 30,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 30,
+          "title": "Wires",
+          "type": "array"
+        }
+      },
+      "required": [
+        "gate",
+        "wires",
+        "params"
+      ],
+      "title": "GateModel",
+      "type": "object"
+    },
     "Geometry": {
       "additionalProperties": false,
       "properties": {
@@ -904,17 +1102,71 @@
       "title": "LocalDetuningLimits",
       "type": "object"
     },
-    "PayloadModel": {
+    "PauliModel": {
       "additionalProperties": false,
-      "description": "What to run: a `cosmiq.schedule/1` document. (4b adds `circuits`.)",
+      "description": "A Pauli observable on one wire, or the identity on any.",
       "properties": {
-        "schedule": {
-          "$ref": "#/$defs/ScheduleDocument"
+        "name": {
+          "enum": [
+            "PauliX",
+            "PauliY",
+            "PauliZ",
+            "Identity"
+          ],
+          "title": "Name",
+          "type": "string"
+        },
+        "wires": {
+          "items": {
+            "exclusiveMaximum": 30,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 30,
+          "title": "Wires",
+          "type": "array"
         }
       },
       "required": [
-        "schedule"
+        "name",
+        "wires"
       ],
+      "title": "PauliModel",
+      "type": "object"
+    },
+    "PayloadModel": {
+      "additionalProperties": false,
+      "description": "What to run: a `cosmiq.schedule/1` document, or circuits (contracts §10): one of the\ntwo.",
+      "properties": {
+        "circuits": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/CircuitModel"
+              },
+              "maxItems": 64,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Circuits"
+        },
+        "schedule": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScheduleDocument"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
       "title": "PayloadModel",
       "type": "object"
     },
@@ -959,6 +1211,145 @@
         "kind"
       ],
       "title": "ProbabilitiesModel",
+      "type": "object"
+    },
+    "ProbsModel": {
+      "additionalProperties": false,
+      "description": "`qml.probs(wires=...)` (in that order), or `qml.probs(op=...)`: one of the two.",
+      "properties": {
+        "kind": {
+          "const": "probs",
+          "title": "Kind",
+          "type": "string"
+        },
+        "observable": {
+          "anyOf": [
+            {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/PauliModel"
+                },
+                {
+                  "$ref": "#/$defs/ProjectorLeaf"
+                },
+                {
+                  "$ref": "#/$defs/ProdModel"
+                },
+                {
+                  "$ref": "#/$defs/SProdModel"
+                },
+                {
+                  "$ref": "#/$defs/SumModel"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Observable"
+        },
+        "wires": {
+          "anyOf": [
+            {
+              "items": {
+                "exclusiveMaximum": 30,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxItems": 30,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wires"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "ProbsModel",
+      "type": "object"
+    },
+    "ProdModel": {
+      "additionalProperties": false,
+      "description": "A product of observables, applied right to left (`qml.prod`).",
+      "properties": {
+        "prod": {
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/PauliModel"
+              },
+              {
+                "$ref": "#/$defs/ProjectorLeaf"
+              },
+              {
+                "$ref": "#/$defs/ProdModel"
+              },
+              {
+                "$ref": "#/$defs/SProdModel"
+              },
+              {
+                "$ref": "#/$defs/SumModel"
+              }
+            ]
+          },
+          "maxItems": 1024,
+          "minItems": 1,
+          "title": "Prod",
+          "type": "array"
+        }
+      },
+      "required": [
+        "prod"
+      ],
+      "title": "ProdModel",
+      "type": "object"
+    },
+    "ProjectorLeaf": {
+      "additionalProperties": false,
+      "description": "`qml.Projector(basis_state, wires)`: onto a computational basis state of its wires.",
+      "properties": {
+        "basis_state": {
+          "items": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 30,
+          "minItems": 1,
+          "title": "Basis State",
+          "type": "array"
+        },
+        "name": {
+          "const": "Projector",
+          "title": "Name",
+          "type": "string"
+        },
+        "wires": {
+          "items": {
+            "exclusiveMaximum": 30,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 30,
+          "minItems": 1,
+          "title": "Wires",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "wires",
+        "basis_state"
+      ],
+      "title": "ProjectorLeaf",
       "type": "object"
     },
     "ProjectorModel": {
@@ -1078,6 +1469,55 @@
         }
       },
       "title": "RunModel",
+      "type": "object"
+    },
+    "SProdModel": {
+      "additionalProperties": false,
+      "description": "A real multiple of an observable (`qml.s_prod`).",
+      "properties": {
+        "sprod": {
+          "$ref": "#/$defs/ScaledModel"
+        }
+      },
+      "required": [
+        "sprod"
+      ],
+      "title": "SProdModel",
+      "type": "object"
+    },
+    "ScaledModel": {
+      "additionalProperties": false,
+      "properties": {
+        "base": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/PauliModel"
+            },
+            {
+              "$ref": "#/$defs/ProjectorLeaf"
+            },
+            {
+              "$ref": "#/$defs/ProdModel"
+            },
+            {
+              "$ref": "#/$defs/SProdModel"
+            },
+            {
+              "$ref": "#/$defs/SumModel"
+            }
+          ],
+          "title": "Base"
+        },
+        "scalar": {
+          "title": "Scalar",
+          "type": "number"
+        }
+      },
+      "required": [
+        "scalar",
+        "base"
+      ],
+      "title": "ScaledModel",
       "type": "object"
     },
     "ScheduleDocument": {
@@ -1275,6 +1715,42 @@
       "title": "Species",
       "type": "object"
     },
+    "SumModel": {
+      "additionalProperties": false,
+      "description": "A sum of observables (`qml.sum`).",
+      "properties": {
+        "sum": {
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/PauliModel"
+              },
+              {
+                "$ref": "#/$defs/ProjectorLeaf"
+              },
+              {
+                "$ref": "#/$defs/ProdModel"
+              },
+              {
+                "$ref": "#/$defs/SProdModel"
+              },
+              {
+                "$ref": "#/$defs/SumModel"
+              }
+            ]
+          },
+          "maxItems": 1024,
+          "minItems": 1,
+          "title": "Sum",
+          "type": "array"
+        }
+      },
+      "required": [
+        "sum"
+      ],
+      "title": "SumModel",
+      "type": "object"
+    },
     "Timing": {
       "additionalProperties": false,
       "properties": {
@@ -1303,6 +1779,42 @@
         "max_duration"
       ],
       "title": "Timing",
+      "type": "object"
+    },
+    "VarModel": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "var",
+          "title": "Kind",
+          "type": "string"
+        },
+        "observable": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/PauliModel"
+            },
+            {
+              "$ref": "#/$defs/ProjectorLeaf"
+            },
+            {
+              "$ref": "#/$defs/ProdModel"
+            },
+            {
+              "$ref": "#/$defs/SProdModel"
+            },
+            {
+              "$ref": "#/$defs/SumModel"
+            }
+          ],
+          "title": "Observable"
+        }
+      },
+      "required": [
+        "kind",
+        "observable"
+      ],
+      "title": "VarModel",
       "type": "object"
     },
     "VjpRequest": {

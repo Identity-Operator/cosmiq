@@ -42,6 +42,48 @@
       "title": "BoxModel",
       "type": "object"
     },
+    "CircuitJacobian": {
+      "description": "One circuit's Jacobian: per measurement, [*value_shape, P] for its P columns.",
+      "properties": {
+        "measurements": {
+          "items": {
+            "$ref": "#/$defs/NDArray"
+          },
+          "maxItems": 64,
+          "title": "Measurements",
+          "type": "array"
+        },
+        "parameters": {
+          "minimum": 0,
+          "title": "Parameters",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "measurements",
+        "parameters"
+      ],
+      "title": "CircuitJacobian",
+      "type": "object"
+    },
+    "CircuitValues": {
+      "description": "One circuit's measured values, in order: each an f8 ndarray of the value's shape ([]\nfor expval and var, [2^k] for probs).",
+      "properties": {
+        "measurements": {
+          "items": {
+            "$ref": "#/$defs/NDArray"
+          },
+          "maxItems": 64,
+          "title": "Measurements",
+          "type": "array"
+        }
+      },
+      "required": [
+        "measurements"
+      ],
+      "title": "CircuitValues",
+      "type": "object"
+    },
     "EngineModel": {
       "description": "One chunk's `EngineInfo`: `precision` is its dtype (\"complex128\", \"complex64\").",
       "properties": {
@@ -172,8 +214,24 @@
       "type": "object"
     },
     "JacobianValues": {
-      "description": "∂y/∂slots, [B, *value_shape, S] per observable.",
+      "description": "∂y/∂slots, [B, *value_shape, S] per observable; or, for circuits, each circuit's\nJacobian.",
       "properties": {
+        "circuits": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/CircuitJacobian"
+              },
+              "maxItems": 64,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Circuits"
+        },
         "kind": {
           "const": "jacobian",
           "title": "Kind",
@@ -192,8 +250,7 @@
         }
       },
       "required": [
-        "kind",
-        "values"
+        "kind"
       ],
       "title": "JacobianValues",
       "type": "object"
@@ -235,6 +292,22 @@
     },
     "OutputsModel": {
       "properties": {
+        "circuits": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/CircuitValues"
+              },
+              "maxItems": 64,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Circuits"
+        },
         "expectations": {
           "additionalProperties": {
             "$ref": "#/$defs/NDArray"
@@ -512,7 +585,7 @@
       "type": "object"
     }
   },
-  "description": "`cosmiq.result/1`: a job's outputs, the derivatives it asked for, one report per row\ngroup, the box's versions, the run time and any warnings.",
+  "description": "`cosmiq.result/1`: a job's outputs, the derivatives it asked for, one report per row\ngroup (a circuits job: per block run, none for gates alone), the box's versions, the run\ntime and any warnings.",
   "properties": {
     "box": {
       "$ref": "#/$defs/BoxModel"
@@ -561,7 +634,6 @@
         "$ref": "#/$defs/ReportModel"
       },
       "maxItems": 4096,
-      "minItems": 1,
       "title": "Reports",
       "type": "array"
     },

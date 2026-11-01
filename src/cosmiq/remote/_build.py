@@ -149,10 +149,6 @@ def build(
         )
     count = len(data.labels)
     shapes = {o.name: tuple(o.shape(count)) for o in chosen}
-    options = emulator.options
-    precision = options.precision
-    if precision == "auto":  # the box's own "auto": double on the CPU, single on CUDA
-        precision = "double" if target == "emu:cpu" else "single"
     job: dict[str, Any] = {
         "format": _jobs.JOB_FORMAT,
         "client": {"cosmiq": __version__, "frontend": "cosmiq"},
@@ -172,17 +168,7 @@ def build(
         ],
         "observables": encoded,
         "shots": shots,
-        "emulator": {
-            "precision": precision,
-            "method": options.method,
-            "backend": options.backend,
-            "gradient": options.gradient,
-            "tol": options.tol,
-            "n_sub": options.n_sub,
-            "order": options.order,
-            "samples_only": emulator.samples_only,
-            "max_memory": options.max_memory,
-        },
+        "emulator": emulator_options(emulator, target),
         "run": {"noise": _noise(noise), "trajectories": trajectories, "dt": dt},
         "gradient": None,
         "limits": {"max_seconds": max_seconds},
@@ -219,6 +205,58 @@ def build(
         slots if kind is not None else None,
         kind,
     )
+
+
+def emulator_options(emulator: Emulator, target: Target) -> dict[str, Any]:
+    """A job's `emulator` section: the options as the box will run them, `precision="auto"`
+    resolved as the box would (double on the CPU, single on CUDA)."""
+    options = emulator.options
+    precision = options.precision
+    if precision == "auto":
+        precision = "double" if target == "emu:cpu" else "single"
+    return {
+        "precision": precision,
+        "method": options.method,
+        "backend": options.backend,
+        "gradient": options.gradient,
+        "tol": options.tol,
+        "n_sub": options.n_sub,
+        "order": options.order,
+        "samples_only": emulator.samples_only,
+        "max_memory": options.max_memory,
+    }
+
+
+def circuits_job(
+    circuits: Sequence[Mapping[str, Any]],
+    *,
+    target: Target,
+    session_id: str | None,
+    max_seconds: int,
+    emulator: Emulator,
+    spec: DeviceSpec | None,
+    jacobian: bool,
+    frontend: str,
+) -> dict[str, Any]:
+    """A `cosmiq.job/1` of circuits (contracts §10; `cosmiq.pennylane.RemoteDevice` writes
+    them): analytic, noise-free, with a Jacobian when `jacobian`. `frontend` is the client's
+    front end, "pennylane/<version>"."""
+    return {
+        "format": _jobs.JOB_FORMAT,
+        "client": {"cosmiq": __version__, "frontend": frontend},
+        "target": target,
+        "session_id": session_id,
+        "payload": {"circuits": [dict(c) for c in circuits]},
+        "spec": None if spec is None else spec.model_dump(mode="json"),
+        "groups": [],
+        "observables": [],
+        "shots": None,
+        "emulator": emulator_options(emulator, target),
+        "run": {"noise": None, "trajectories": None, "dt": None},
+        "gradient": {"kind": "jacobian"} if jacobian else None,
+        "limits": {"max_seconds": max_seconds},
+        "metadata": {},
+    }
 
 
 SEED_BYTES = 42

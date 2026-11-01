@@ -33,7 +33,7 @@ from cosmiq.emulator._observables import Observable
 from cosmiq.formats import _canonical, _jobs
 from cosmiq.formats import dumps as dump_document
 from cosmiq.remote import _bridge, _http
-from cosmiq.remote._build import Request, Target, build
+from cosmiq.remote._build import Request, Target, build, circuits_job
 from cosmiq.remote._decode import Decoded, decode, per_group
 from cosmiq.remote._errors import RemoteError
 from cosmiq.remote._execute import execute
@@ -518,6 +518,33 @@ class _Session(ABC):
             return answer.vjp
 
         return pullback
+
+    def _circuits_job(
+        self,
+        circuits: Sequence[Mapping[str, Any]],
+        *,
+        emulator: Emulator,
+        spec: DeviceSpec | None,
+        jacobian: bool,
+        frontend: str,
+    ) -> dict[str, Any]:
+        """A job of circuits for this session (cosmiq.pennylane.RemoteDevice; contracts §10)."""
+        session_id, max_seconds = self._identity()
+        return circuits_job(
+            circuits,
+            target=self._target(emulator),
+            session_id=session_id,
+            max_seconds=max_seconds,
+            emulator=emulator,
+            spec=spec,
+            jacobian=jacobian,
+            frontend=frontend,
+        )
+
+    def _send(self, job: dict[str, Any]) -> dict[str, Any]:
+        """Send a job and wait for it: its result document, checked against the job (its
+        digest). Raises as `run` does when it fails."""
+        return self._start(job, wait=True).outcome(None)
 
     def _evaluate(self, jobs: list[tuple[Request, dict[str, Any]]]) -> list[list[EmulationResult]]:
         """Send several jobs at once, then wait for each: one EmulationResult per row group
