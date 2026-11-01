@@ -1,0 +1,1458 @@
+{
+  "$defs": {
+    "AmplitudeLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "max": {
+          "description": "rad/µs; the minimum is 0 (R7)",
+          "exclusiveMinimum": 0,
+          "title": "Max",
+          "type": "number"
+        },
+        "resolution": {
+          "description": "rad/µs",
+          "exclusiveMinimum": 0,
+          "title": "Resolution",
+          "type": "number"
+        },
+        "slew_max": {
+          "description": "rad/µs²",
+          "exclusiveMinimum": 0,
+          "title": "Slew Max",
+          "type": "number"
+        },
+        "start_end_zero": {
+          "default": true,
+          "title": "Start End Zero",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "max",
+        "resolution",
+        "slew_max"
+      ],
+      "title": "AmplitudeLimits",
+      "type": "object"
+    },
+    "AnalogCapabilities": {
+      "additionalProperties": false,
+      "properties": {
+        "rydberg_global": {
+          "$ref": "#/$defs/GlobalDriveLimits"
+        },
+        "rydberg_local": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalDetuningLimits"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "rydberg_global"
+      ],
+      "title": "AnalogCapabilities",
+      "type": "object"
+    },
+    "Calibration": {
+      "additionalProperties": false,
+      "description": "A timestamped snapshot of a device's noise. Each key of `values` has a fixed unit and\nrange (cosmiq.emulator.NoiseModel.KEYS lists them); anything else is refused when the\nspec loads.",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "valid_from": {
+          "description": "ISO 8601 with a time zone, required (2026-10-25T00:00:00Z); read and written in UTC",
+          "format": "date-time",
+          "title": "Valid From",
+          "type": "string"
+        },
+        "valid_until": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "ISO 8601 with a time zone, like valid_from",
+          "title": "Valid Until"
+        },
+        "values": {
+          "additionalProperties": {
+            "$ref": "#/$defs/CalibrationValue"
+          },
+          "propertyNames": {
+            "enum": [
+              "coherence.dephasing_rate",
+              "coherence.t1_rydberg",
+              "filling.vacancy_probability",
+              "laser.amplitude_sigma",
+              "laser.detuning_offset_sigma",
+              "laser.detuning_sigma",
+              "laser.waist",
+              "local.crosstalk",
+              "local.weight_sigma",
+              "loss.sequence_probability",
+              "ramp.rabi_correction_100ns",
+              "ramp.rabi_correction_200ns",
+              "ramp.rabi_correction_52ns",
+              "spam.false_negative",
+              "spam.false_positive",
+              "spam.preparation_error",
+              "thermal.doppler_sigma",
+              "thermal.position_sigma"
+            ]
+          },
+          "title": "Values",
+          "type": "object"
+        }
+      },
+      "required": [
+        "id",
+        "valid_from"
+      ],
+      "title": "Calibration",
+      "type": "object"
+    },
+    "CalibrationValue": {
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        },
+        "stderr": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stderr"
+        },
+        "unit": {
+          "title": "Unit",
+          "type": "string"
+        },
+        "value": {
+          "title": "Value",
+          "type": "number"
+        },
+        "worst": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Worst"
+        }
+      },
+      "required": [
+        "value",
+        "unit"
+      ],
+      "title": "CalibrationValue",
+      "type": "object"
+    },
+    "ChannelModel": {
+      "additionalProperties": false,
+      "description": "One channel: µs times; values in rad/µs (rad for the phase). A null value is a slot,\nwhose numbers are in `rows`.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "pwl",
+            "pwc"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "enum": [
+            "amplitude",
+            "detuning",
+            "phase",
+            "local_detuning"
+          ],
+          "title": "Name",
+          "type": "string"
+        },
+        "times": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 10001,
+          "minItems": 2,
+          "title": "Times",
+          "type": "array"
+        },
+        "values": {
+          "items": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "maxItems": 10000,
+          "minItems": 1,
+          "title": "Values",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "times",
+        "values"
+      ],
+      "title": "ChannelModel",
+      "type": "object"
+    },
+    "ClientModel": {
+      "additionalProperties": false,
+      "description": "Who wrote the job: the client's cosmiq version and front end (\"cosmiq\",\n\"pennylane/0.45.1\").",
+      "properties": {
+        "cosmiq": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Cosmiq",
+          "type": "string"
+        },
+        "frontend": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Frontend",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cosmiq",
+        "frontend"
+      ],
+      "title": "ClientModel",
+      "type": "object"
+    },
+    "CorrelationModel": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "correlation",
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "CorrelationModel",
+      "type": "object"
+    },
+    "DensityModel": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "density",
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "DensityModel",
+      "type": "object"
+    },
+    "DetuningLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "max": {
+          "description": "rad/µs",
+          "title": "Max",
+          "type": "number"
+        },
+        "min": {
+          "description": "rad/µs",
+          "title": "Min",
+          "type": "number"
+        },
+        "resolution": {
+          "description": "rad/µs",
+          "exclusiveMinimum": 0,
+          "title": "Resolution",
+          "type": "number"
+        },
+        "slew_max": {
+          "description": "rad/µs²",
+          "exclusiveMinimum": 0,
+          "title": "Slew Max",
+          "type": "number"
+        }
+      },
+      "required": [
+        "min",
+        "max",
+        "resolution",
+        "slew_max"
+      ],
+      "title": "DetuningLimits",
+      "type": "object"
+    },
+    "DeviceInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "capabilities_version": {
+          "pattern": "^\\d+\\.\\d+\\.\\d+$",
+          "title": "Capabilities Version",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "virtual",
+            "hardware"
+          ],
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "capabilities_version",
+        "description"
+      ],
+      "title": "DeviceInfo",
+      "type": "object"
+    },
+    "DeviceRef": {
+      "additionalProperties": false,
+      "description": "The device the schedule was discretised and checked for, with the capabilities\nversion it was checked against. cosmiq labels a schedule only after its check passed (a\nprogram's forward, devices.discretize); Schedule.from_drive(device=...) and a hand-built\nScheduleData name a device without a check, so check a document from elsewhere before\ntrusting it (devices.check refuses one labelled for another device).",
+      "properties": {
+        "capabilities_version": {
+          "anyOf": [
+            {
+              "pattern": "^\\d+\\.\\d+\\.\\d+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Capabilities Version"
+        },
+        "id": {
+          "maxLength": 128,
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "DeviceRef",
+      "type": "object"
+    },
+    "DeviceSpec": {
+      "additionalProperties": false,
+      "description": "A device's limits and calibration. Load the bundled ones with `cosmiq.devices.get`.",
+      "properties": {
+        "analog": {
+          "$ref": "#/$defs/AnalogCapabilities"
+        },
+        "calibration": {
+          "$ref": "#/$defs/Calibration"
+        },
+        "device": {
+          "$ref": "#/$defs/DeviceInfo"
+        },
+        "geometry": {
+          "$ref": "#/$defs/Geometry"
+        },
+        "provenance": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "field path -> where its value comes from (D5: no verbatim vendor numbers)",
+          "title": "Provenance",
+          "type": "object"
+        },
+        "spec_format": {
+          "const": "cosmiq.device/1",
+          "default": "cosmiq.device/1",
+          "title": "Spec Format",
+          "type": "string"
+        },
+        "species": {
+          "$ref": "#/$defs/Species"
+        },
+        "timing": {
+          "$ref": "#/$defs/Timing"
+        }
+      },
+      "required": [
+        "device",
+        "species",
+        "geometry",
+        "timing",
+        "analog",
+        "calibration"
+      ],
+      "title": "DeviceSpec",
+      "type": "object"
+    },
+    "DiagonalModel": {
+      "additionalProperties": false,
+      "description": "`diagonal(weights, name=)`: 2^N weights.",
+      "properties": {
+        "kind": {
+          "const": "diagonal",
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "weights": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 1048576,
+          "minItems": 1,
+          "title": "Weights",
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "weights"
+      ],
+      "title": "DiagonalModel",
+      "type": "object"
+    },
+    "EmulatorModel": {
+      "additionalProperties": false,
+      "description": "The emulator's options, resolved on the client: `precision` is never \"auto\".",
+      "properties": {
+        "backend": {
+          "default": "auto",
+          "enum": [
+            "auto",
+            "torch-ref",
+            "torch-kron",
+            "triton"
+          ],
+          "title": "Backend",
+          "type": "string"
+        },
+        "gradient": {
+          "default": "auto",
+          "enum": [
+            "auto",
+            "adjoint",
+            "checkpoint",
+            "none"
+          ],
+          "title": "Gradient",
+          "type": "string"
+        },
+        "max_memory": {
+          "anyOf": [
+            {
+              "maximum": 9007199254740992,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Memory"
+        },
+        "method": {
+          "default": "auto",
+          "enum": [
+            "auto",
+            "split",
+            "krylov",
+            "dense"
+          ],
+          "title": "Method",
+          "type": "string"
+        },
+        "n_sub": {
+          "anyOf": [
+            {
+              "maximum": 1048576,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "N Sub"
+        },
+        "order": {
+          "anyOf": [
+            {
+              "enum": [
+                2,
+                4
+              ],
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Order"
+        },
+        "precision": {
+          "enum": [
+            "single",
+            "double"
+          ],
+          "title": "Precision",
+          "type": "string"
+        },
+        "samples_only": {
+          "default": false,
+          "title": "Samples Only",
+          "type": "boolean"
+        },
+        "tol": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tol"
+        }
+      },
+      "required": [
+        "precision"
+      ],
+      "title": "EmulatorModel",
+      "type": "object"
+    },
+    "Geometry": {
+      "additionalProperties": false,
+      "properties": {
+        "dimensions": {
+          "const": 2,
+          "default": 2,
+          "title": "Dimensions",
+          "type": "integer"
+        },
+        "half_height": {
+          "description": "µm; the field of view is |y| <= half_height",
+          "exclusiveMinimum": 0,
+          "title": "Half Height",
+          "type": "number"
+        },
+        "half_width": {
+          "description": "µm; the field of view is |x| <= half_width",
+          "exclusiveMinimum": 0,
+          "title": "Half Width",
+          "type": "number"
+        },
+        "max_atoms": {
+          "minimum": 1,
+          "title": "Max Atoms",
+          "type": "integer"
+        },
+        "min_spacing": {
+          "description": "µm",
+          "exclusiveMinimum": 0,
+          "title": "Min Spacing",
+          "type": "number"
+        },
+        "position_resolution": {
+          "description": "µm",
+          "exclusiveMinimum": 0,
+          "title": "Position Resolution",
+          "type": "number"
+        },
+        "requires_layout": {
+          "default": false,
+          "title": "Requires Layout",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "max_atoms",
+        "half_width",
+        "half_height",
+        "min_spacing",
+        "position_resolution"
+      ],
+      "title": "Geometry",
+      "type": "object"
+    },
+    "GlobalDriveLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "amplitude": {
+          "$ref": "#/$defs/AmplitudeLimits"
+        },
+        "detuning": {
+          "$ref": "#/$defs/DetuningLimits"
+        },
+        "phase": {
+          "$ref": "#/$defs/PhaseLimits"
+        }
+      },
+      "required": [
+        "amplitude",
+        "detuning",
+        "phase"
+      ],
+      "title": "GlobalDriveLimits",
+      "type": "object"
+    },
+    "GroupModel": {
+      "additionalProperties": false,
+      "description": "Rows [start, stop) of the schedule, run as one `Emulator.run` with this seed.",
+      "properties": {
+        "seed": {
+          "anyOf": [
+            {
+              "pattern": "^(0|[1-9][0-9]{0,38})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Seed"
+        },
+        "start": {
+          "maximum": 4096,
+          "minimum": 0,
+          "title": "Start",
+          "type": "integer"
+        },
+        "stop": {
+          "maximum": 4096,
+          "minimum": 1,
+          "title": "Stop",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "stop"
+      ],
+      "title": "GroupModel",
+      "type": "object"
+    },
+    "Jacobian": {
+      "additionalProperties": false,
+      "description": "∂slots/∂parameters, at the parameters the rows were computed at. With `affine: false`,\none matrix per row in `per_row`, exact there only. With `affine: true`, one shared\n`matrix` J, an `intercept` s₀ and the parameters' `values` θ, with slots = s₀ + J·θ in\nevery row (before discretisation, see docs): the writer's claim that this holds at any\nθ, which cosmiq makes only when asked (`assume_affine=True`), after checks that can't\nsee control flow in drive().",
+      "properties": {
+        "affine": {
+          "title": "Affine",
+          "type": "boolean"
+        },
+        "intercept": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 40000,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Intercept"
+        },
+        "matrix": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SparseMatrix"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "parameters": {
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 65536,
+          "title": "Parameters",
+          "type": "array"
+        },
+        "per_row": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/SparseMatrix"
+              },
+              "maxItems": 4096,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Per Row"
+        },
+        "values": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 65536,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "θ, the parameters' values",
+          "title": "Values"
+        }
+      },
+      "required": [
+        "parameters",
+        "affine"
+      ],
+      "title": "Jacobian",
+      "type": "object"
+    },
+    "JacobianRequest": {
+      "additionalProperties": false,
+      "description": "∂y/∂slots for every observable.",
+      "properties": {
+        "kind": {
+          "const": "jacobian",
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "JacobianRequest",
+      "type": "object"
+    },
+    "LimitsModel": {
+      "additionalProperties": false,
+      "properties": {
+        "max_seconds": {
+          "maximum": 86400,
+          "minimum": 1,
+          "title": "Max Seconds",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_seconds"
+      ],
+      "title": "LimitsModel",
+      "type": "object"
+    },
+    "LocalDetuningLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "max": {
+          "default": 0.0,
+          "description": "rad/µs",
+          "maximum": 0,
+          "title": "Max",
+          "type": "number"
+        },
+        "max_sites": {
+          "minimum": 1,
+          "title": "Max Sites",
+          "type": "integer"
+        },
+        "min": {
+          "description": "rad/µs; local detuning is δ <= 0 (notes: plan §3)",
+          "maximum": 0,
+          "title": "Min",
+          "type": "number"
+        },
+        "min_spacing": {
+          "description": "µm, between addressed sites",
+          "exclusiveMinimum": 0,
+          "title": "Min Spacing",
+          "type": "number"
+        },
+        "resolution": {
+          "description": "rad/µs",
+          "exclusiveMinimum": 0,
+          "title": "Resolution",
+          "type": "number"
+        },
+        "slew_max": {
+          "description": "rad/µs²",
+          "exclusiveMinimum": 0,
+          "title": "Slew Max",
+          "type": "number"
+        },
+        "weight_resolution": {
+          "exclusiveMinimum": 0,
+          "title": "Weight Resolution",
+          "type": "number"
+        }
+      },
+      "required": [
+        "min",
+        "resolution",
+        "slew_max",
+        "weight_resolution",
+        "max_sites",
+        "min_spacing"
+      ],
+      "title": "LocalDetuningLimits",
+      "type": "object"
+    },
+    "PayloadModel": {
+      "additionalProperties": false,
+      "description": "What to run: a `cosmiq.schedule/1` document. (4b adds `circuits`.)",
+      "properties": {
+        "schedule": {
+          "$ref": "#/$defs/ScheduleDocument"
+        }
+      },
+      "required": [
+        "schedule"
+      ],
+      "title": "PayloadModel",
+      "type": "object"
+    },
+    "PhaseLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "max": {
+          "description": "rad",
+          "title": "Max",
+          "type": "number"
+        },
+        "min": {
+          "description": "rad",
+          "title": "Min",
+          "type": "number"
+        },
+        "resolution": {
+          "description": "rad",
+          "exclusiveMinimum": 0,
+          "title": "Resolution",
+          "type": "number"
+        }
+      },
+      "required": [
+        "min",
+        "max",
+        "resolution"
+      ],
+      "title": "PhaseLimits",
+      "type": "object"
+    },
+    "ProbabilitiesModel": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "probabilities",
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "ProbabilitiesModel",
+      "type": "object"
+    },
+    "ProjectorModel": {
+      "additionalProperties": false,
+      "description": "`projector(bitstrings, name=)`: bitstrings of 0 and 1, atom 0 first.",
+      "properties": {
+        "bitstrings": {
+          "items": {
+            "pattern": "^[01]{1,1024}$",
+            "type": "string"
+          },
+          "maxItems": 1048576,
+          "minItems": 1,
+          "title": "Bitstrings",
+          "type": "array"
+        },
+        "kind": {
+          "const": "projector",
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "bitstrings"
+      ],
+      "title": "ProjectorModel",
+      "type": "object"
+    },
+    "RegisterModel": {
+      "additionalProperties": false,
+      "description": "Atom positions in µm, absolute (the beam axis at the origin), in register order.",
+      "properties": {
+        "labels": {
+          "items": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 1024,
+          "minItems": 1,
+          "title": "Labels",
+          "type": "array"
+        },
+        "positions": {
+          "items": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "maxItems": 1024,
+          "minItems": 1,
+          "title": "Positions",
+          "type": "array"
+        }
+      },
+      "required": [
+        "positions",
+        "labels"
+      ],
+      "title": "RegisterModel",
+      "type": "object"
+    },
+    "RunModel": {
+      "additionalProperties": false,
+      "description": "`Emulator.run`'s options: `noise` is the device's calibrated model by name, or off.",
+      "properties": {
+        "dt": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dt"
+        },
+        "noise": {
+          "anyOf": [
+            {
+              "const": "device",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Noise"
+        },
+        "trajectories": {
+          "anyOf": [
+            {
+              "maximum": 1000000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Trajectories"
+        }
+      },
+      "title": "RunModel",
+      "type": "object"
+    },
+    "ScheduleDocument": {
+      "description": "`cosmiq.schedule/1`: a skeleton, one row of slot values per batch entry, an optional\nJacobian, and the skeleton's digest.",
+      "properties": {
+        "digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Digest",
+          "type": "string"
+        },
+        "format": {
+          "const": "cosmiq.schedule/1",
+          "title": "Format",
+          "type": "string"
+        },
+        "jacobian": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Jacobian"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "metadata": {
+          "additionalProperties": true,
+          "title": "Metadata",
+          "type": "object"
+        },
+        "rows": {
+          "items": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 40000,
+            "type": "array"
+          },
+          "maxItems": 4096,
+          "minItems": 1,
+          "title": "Rows",
+          "type": "array"
+        },
+        "skeleton": {
+          "$ref": "#/$defs/Skeleton"
+        }
+      },
+      "required": [
+        "format",
+        "skeleton",
+        "rows",
+        "digest"
+      ],
+      "title": "ScheduleDocument",
+      "type": "object"
+    },
+    "Skeleton": {
+      "additionalProperties": false,
+      "description": "Everything but the slot values. Its canonical encoding is what `digest` hashes.",
+      "properties": {
+        "channels": {
+          "items": {
+            "$ref": "#/$defs/ChannelModel"
+          },
+          "maxItems": 4,
+          "minItems": 3,
+          "title": "Channels",
+          "type": "array"
+        },
+        "conventions": {
+          "description": "cosmiq.conventions.CONVENTIONS.version",
+          "maxLength": 16,
+          "title": "Conventions",
+          "type": "string"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeviceRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "local_weights": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 1024,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Local Weights"
+        },
+        "register": {
+          "$ref": "#/$defs/RegisterModel"
+        },
+        "slots": {
+          "description": "the null values, in channel order then index order",
+          "items": {
+            "maxLength": 64,
+            "pattern": "^[a-z_]+\\.v\\[\\d+\\]$",
+            "type": "string"
+          },
+          "maxItems": 40000,
+          "title": "Slots",
+          "type": "array"
+        }
+      },
+      "required": [
+        "conventions",
+        "register",
+        "device",
+        "channels",
+        "slots"
+      ],
+      "title": "Skeleton",
+      "type": "object"
+    },
+    "SparseMatrix": {
+      "additionalProperties": false,
+      "description": "A [n_slots x n_parameters] matrix as (row, column, value) triplets.",
+      "properties": {
+        "columns": {
+          "items": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 16777216,
+          "title": "Columns",
+          "type": "array"
+        },
+        "rows": {
+          "items": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 16777216,
+          "title": "Rows",
+          "type": "array"
+        },
+        "values": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 16777216,
+          "title": "Values",
+          "type": "array"
+        }
+      },
+      "required": [
+        "rows",
+        "columns",
+        "values"
+      ],
+      "title": "SparseMatrix",
+      "type": "object"
+    },
+    "Species": {
+      "additionalProperties": false,
+      "properties": {
+        "atom": {
+          "title": "Atom",
+          "type": "string"
+        },
+        "c6": {
+          "description": "rad·µm⁶/µs",
+          "exclusiveMinimum": 0,
+          "title": "C6",
+          "type": "number"
+        },
+        "c6_source": {
+          "title": "C6 Source",
+          "type": "string"
+        },
+        "rydberg_state": {
+          "title": "Rydberg State",
+          "type": "string"
+        }
+      },
+      "required": [
+        "atom",
+        "rydberg_state",
+        "c6",
+        "c6_source"
+      ],
+      "title": "Species",
+      "type": "object"
+    },
+    "Timing": {
+      "additionalProperties": false,
+      "properties": {
+        "clock_period": {
+          "description": "µs",
+          "exclusiveMinimum": 0,
+          "title": "Clock Period",
+          "type": "number"
+        },
+        "max_duration": {
+          "description": "µs",
+          "exclusiveMinimum": 0,
+          "title": "Max Duration",
+          "type": "number"
+        },
+        "min_segment": {
+          "description": "µs; a multiple of clock_period",
+          "exclusiveMinimum": 0,
+          "title": "Min Segment",
+          "type": "number"
+        }
+      },
+      "required": [
+        "clock_period",
+        "min_segment",
+        "max_duration"
+      ],
+      "title": "Timing",
+      "type": "object"
+    },
+    "VjpRequest": {
+      "additionalProperties": false,
+      "description": "∂L/∂slots for L = Σ cotangent·value: one nested array per observable name, shaped\nlike its value [B, ...].",
+      "properties": {
+        "cotangents": {
+          "additionalProperties": {
+            "items": {},
+            "type": "array"
+          },
+          "propertyNames": {
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "title": "Cotangents",
+          "type": "object"
+        },
+        "kind": {
+          "const": "vjp",
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "cotangents"
+      ],
+      "title": "VjpRequest",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "`cosmiq.job/1`: one schedule to run on a session's box, with its observables, shots,\nper-row-group seeds, resolved emulator options and an optional gradient request.",
+  "properties": {
+    "client": {
+      "$ref": "#/$defs/ClientModel"
+    },
+    "emulator": {
+      "$ref": "#/$defs/EmulatorModel"
+    },
+    "format": {
+      "const": "cosmiq.job/1",
+      "title": "Format",
+      "type": "string"
+    },
+    "gradient": {
+      "anyOf": [
+        {
+          "discriminator": {
+            "mapping": {
+              "jacobian": "#/$defs/JacobianRequest",
+              "vjp": "#/$defs/VjpRequest"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/JacobianRequest"
+            },
+            {
+              "$ref": "#/$defs/VjpRequest"
+            }
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Gradient"
+    },
+    "groups": {
+      "items": {
+        "$ref": "#/$defs/GroupModel"
+      },
+      "maxItems": 4096,
+      "title": "Groups",
+      "type": "array"
+    },
+    "limits": {
+      "$ref": "#/$defs/LimitsModel"
+    },
+    "metadata": {
+      "additionalProperties": true,
+      "title": "Metadata",
+      "type": "object"
+    },
+    "observables": {
+      "items": {
+        "discriminator": {
+          "mapping": {
+            "correlation": "#/$defs/CorrelationModel",
+            "density": "#/$defs/DensityModel",
+            "diagonal": "#/$defs/DiagonalModel",
+            "probabilities": "#/$defs/ProbabilitiesModel",
+            "projector": "#/$defs/ProjectorModel"
+          },
+          "propertyName": "kind"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/DensityModel"
+          },
+          {
+            "$ref": "#/$defs/CorrelationModel"
+          },
+          {
+            "$ref": "#/$defs/ProbabilitiesModel"
+          },
+          {
+            "$ref": "#/$defs/ProjectorModel"
+          },
+          {
+            "$ref": "#/$defs/DiagonalModel"
+          }
+        ]
+      },
+      "maxItems": 256,
+      "title": "Observables",
+      "type": "array"
+    },
+    "payload": {
+      "$ref": "#/$defs/PayloadModel"
+    },
+    "run": {
+      "$ref": "#/$defs/RunModel"
+    },
+    "session_id": {
+      "anyOf": [
+        {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Session Id"
+    },
+    "shots": {
+      "anyOf": [
+        {
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Shots"
+    },
+    "spec": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DeviceSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "target": {
+      "enum": [
+        "emu:cpu",
+        "emu:gpu"
+      ],
+      "title": "Target",
+      "type": "string"
+    }
+  },
+  "required": [
+    "format",
+    "client",
+    "target",
+    "payload",
+    "emulator"
+  ],
+  "title": "JobDocument",
+  "type": "object"
+}

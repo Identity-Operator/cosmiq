@@ -1,0 +1,591 @@
+{
+  "$defs": {
+    "BoxModel": {
+      "description": "The box that ran the job: its versions, torch device, and the capabilities version of\nthe device it ran on.",
+      "properties": {
+        "capabilities_version": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Capabilities Version"
+        },
+        "cosmiq": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Cosmiq",
+          "type": "string"
+        },
+        "torch": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Torch",
+          "type": "string"
+        },
+        "torch_device": {
+          "maxLength": 64,
+          "title": "Torch Device",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cosmiq",
+        "torch",
+        "torch_device"
+      ],
+      "title": "BoxModel",
+      "type": "object"
+    },
+    "EngineModel": {
+      "description": "One chunk's `EngineInfo`: `precision` is its dtype (\"complex128\", \"complex64\").",
+      "properties": {
+        "backend": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Backend"
+        },
+        "certificate": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Certificate"
+        },
+        "error_estimate": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error Estimate"
+        },
+        "estimate_seconds": {
+          "default": 0.0,
+          "title": "Estimate Seconds",
+          "type": "number"
+        },
+        "gradient_mode": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gradient Mode"
+        },
+        "method": {
+          "maxLength": 64,
+          "title": "Method",
+          "type": "string"
+        },
+        "n_sub": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "N Sub"
+        },
+        "notes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Notes",
+          "type": "array"
+        },
+        "order": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Order"
+        },
+        "peak_memory": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Peak Memory"
+        },
+        "precision": {
+          "maxLength": 64,
+          "title": "Precision",
+          "type": "string"
+        },
+        "re_estimated": {
+          "default": false,
+          "title": "Re Estimated",
+          "type": "boolean"
+        },
+        "wall_seconds": {
+          "default": 0.0,
+          "title": "Wall Seconds",
+          "type": "number"
+        }
+      },
+      "required": [
+        "method",
+        "precision"
+      ],
+      "title": "EngineModel",
+      "type": "object"
+    },
+    "JacobianValues": {
+      "description": "∂y/∂slots, [B, *value_shape, S] per observable.",
+      "properties": {
+        "kind": {
+          "const": "jacobian",
+          "title": "Kind",
+          "type": "string"
+        },
+        "values": {
+          "additionalProperties": {
+            "$ref": "#/$defs/NDArray"
+          },
+          "propertyNames": {
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "title": "Values",
+          "type": "object"
+        }
+      },
+      "required": [
+        "kind",
+        "values"
+      ],
+      "title": "JacobianValues",
+      "type": "object"
+    },
+    "NDArray": {
+      "description": "{\"dtype\", \"shape\", \"b64\"}: the raw little-endian C-order buffer, checked against the\nshape on load.",
+      "properties": {
+        "b64": {
+          "maxLength": 16777216,
+          "title": "B64",
+          "type": "string"
+        },
+        "dtype": {
+          "enum": [
+            "f8",
+            "u1"
+          ],
+          "title": "Dtype",
+          "type": "string"
+        },
+        "shape": {
+          "items": {
+            "maximum": 2147483648,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 8,
+          "title": "Shape",
+          "type": "array"
+        }
+      },
+      "required": [
+        "dtype",
+        "shape",
+        "b64"
+      ],
+      "title": "NDArray",
+      "type": "object"
+    },
+    "OutputsModel": {
+      "properties": {
+        "expectations": {
+          "additionalProperties": {
+            "$ref": "#/$defs/NDArray"
+          },
+          "propertyNames": {
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "title": "Expectations",
+          "type": "object"
+        },
+        "shots": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/ShotsModel"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Shots"
+        },
+        "standard_error": {
+          "additionalProperties": {
+            "$ref": "#/$defs/NDArray"
+          },
+          "propertyNames": {
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "title": "Standard Error",
+          "type": "object"
+        }
+      },
+      "title": "OutputsModel",
+      "type": "object"
+    },
+    "ReportModel": {
+      "description": "One group's `EmulationReport`, its fields in JSON types (the seed a decimal string,\n`standard_error` in the outputs, the engines' `EngineInfo` in `engines`).",
+      "properties": {
+        "batch_size": {
+          "minimum": 1,
+          "title": "Batch Size",
+          "type": "integer"
+        },
+        "calibration_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Calibration Id"
+        },
+        "checkpointed": {
+          "title": "Checkpointed",
+          "type": "boolean"
+        },
+        "chunks": {
+          "minimum": 0,
+          "title": "Chunks",
+          "type": "integer"
+        },
+        "device": {
+          "maxLength": 256,
+          "title": "Device",
+          "type": "string"
+        },
+        "dt": {
+          "title": "Dt",
+          "type": "number"
+        },
+        "effective_sample_size": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Effective Sample Size"
+        },
+        "engines": {
+          "items": {
+            "$ref": "#/$defs/EngineModel"
+          },
+          "title": "Engines",
+          "type": "array"
+        },
+        "n_cells": {
+          "minimum": 0,
+          "title": "N Cells",
+          "type": "integer"
+        },
+        "noise_unused": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Noise Unused",
+          "type": "object"
+        },
+        "noise_used": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Noise Used",
+          "type": "array"
+        },
+        "notes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Notes",
+          "type": "array"
+        },
+        "seed": {
+          "anyOf": [
+            {
+              "pattern": "^(0|[1-9][0-9]{0,38})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Seed"
+        },
+        "shots": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Shots"
+        },
+        "shots_per_trajectory": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Shots Per Trajectory"
+        },
+        "torch_device": {
+          "maxLength": 64,
+          "title": "Torch Device",
+          "type": "string"
+        },
+        "trajectories": {
+          "minimum": 1,
+          "title": "Trajectories",
+          "type": "integer"
+        },
+        "wall_seconds": {
+          "title": "Wall Seconds",
+          "type": "number"
+        }
+      },
+      "required": [
+        "device",
+        "torch_device",
+        "dt",
+        "n_cells",
+        "batch_size",
+        "trajectories",
+        "chunks",
+        "checkpointed",
+        "wall_seconds"
+      ],
+      "title": "ReportModel",
+      "type": "object"
+    },
+    "ShotsModel": {
+      "description": "One row's `Shots`.",
+      "properties": {
+        "conventions_version": {
+          "default": "1",
+          "maxLength": 16,
+          "title": "Conventions Version",
+          "type": "string"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Device"
+        },
+        "labels": {
+          "$ref": "#/$defs/NDArray"
+        },
+        "post": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NDArray"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "pre": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NDArray"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "seed": {
+          "anyOf": [
+            {
+              "pattern": "^(0|[1-9][0-9]{0,38})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Seed"
+        }
+      },
+      "required": [
+        "labels"
+      ],
+      "title": "ShotsModel",
+      "type": "object"
+    },
+    "VjpValues": {
+      "description": "∂L/∂slots, [B, S].",
+      "properties": {
+        "kind": {
+          "const": "vjp",
+          "title": "Kind",
+          "type": "string"
+        },
+        "values": {
+          "$ref": "#/$defs/NDArray"
+        }
+      },
+      "required": [
+        "kind",
+        "values"
+      ],
+      "title": "VjpValues",
+      "type": "object"
+    }
+  },
+  "description": "`cosmiq.result/1`: a job's outputs, the derivatives it asked for, one report per row\ngroup, the box's versions, the run time and any warnings.",
+  "properties": {
+    "box": {
+      "$ref": "#/$defs/BoxModel"
+    },
+    "derivatives": {
+      "anyOf": [
+        {
+          "discriminator": {
+            "mapping": {
+              "jacobian": "#/$defs/JacobianValues",
+              "vjp": "#/$defs/VjpValues"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/JacobianValues"
+            },
+            {
+              "$ref": "#/$defs/VjpValues"
+            }
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Derivatives"
+    },
+    "format": {
+      "const": "cosmiq.result/1",
+      "title": "Format",
+      "type": "string"
+    },
+    "job_digest": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "title": "Job Digest",
+      "type": "string"
+    },
+    "outputs": {
+      "$ref": "#/$defs/OutputsModel"
+    },
+    "reports": {
+      "items": {
+        "$ref": "#/$defs/ReportModel"
+      },
+      "maxItems": 4096,
+      "minItems": 1,
+      "title": "Reports",
+      "type": "array"
+    },
+    "run_seconds": {
+      "minimum": 0,
+      "title": "Run Seconds",
+      "type": "number"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Warnings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "format",
+    "job_digest",
+    "box",
+    "outputs",
+    "reports",
+    "run_seconds"
+  ],
+  "title": "ResultDocument",
+  "type": "object"
+}

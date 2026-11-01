@@ -412,7 +412,7 @@ def test_a_row_is_capped_at_the_slot_limit() -> None:
 
 def test_dumps_refuses_what_it_cant_write() -> None:
     with pytest.raises(TypeError, match="expected a Schedule or a DeviceSpec"):
-        formats.dumps({"not": "a schedule"})  # type: ignore[arg-type]
+        formats.dumps({"not": "a schedule"})
     with pytest.raises(TypeError, match="needs the Schedule"):
         formats.dumps(schedule(), jacobian_wrt={})
     with pytest.raises(TypeError, match="expected a Schedule"):
@@ -695,7 +695,7 @@ def _locked(package: str) -> str | None:
     _locked("pydantic") != version("pydantic"),
     reason="the schema text depends on pydantic's version: checked in the locked job only",
 )
-@pytest.mark.parametrize("kind", ["schedule", "device"])
+@pytest.mark.parametrize("kind", ["schedule", "device", "job", "result"])
 def test_the_committed_schemas_match_the_models(kind: str) -> None:
     path = ROOT / "schemas" / f"{kind}-1.json"
     text = json.dumps(formats.schema(kind), indent=2, sort_keys=True, ensure_ascii=False) + "\n"  # type: ignore[arg-type]
