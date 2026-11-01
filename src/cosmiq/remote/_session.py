@@ -7,6 +7,7 @@ the expectations to the caller's graph (`_bridge`).
 """
 
 import dataclasses
+import hashlib
 import json
 import logging
 import math
@@ -31,18 +32,29 @@ from cosmiq.emulator._api import Noise
 from cosmiq.emulator._observables import Observable
 from cosmiq.formats import _canonical, _jobs
 from cosmiq.formats import dumps as dump_document
-from cosmiq.remote import _bridge
+from cosmiq.remote import _bridge, _http
 from cosmiq.remote._build import Request, Target, build
 from cosmiq.remote._decode import Decoded, decode, per_group
 from cosmiq.remote._errors import RemoteError
 from cosmiq.remote._execute import execute
-from cosmiq.remote._http import WAIT, Client, idempotency_key, resolve_key, resolve_url
+from cosmiq.remote._http import (
+    WAIT,
+    Client,
+    idempotency_key,
+    printable,
+    resolve_key,
+    resolve_url,
+)
 
 TERMINAL = ("completed", "failed", "cancelled", "expired")
 """A job's final statuses."""
 ENDED = ("stopping", "stopped", "failed")
 """A session's states after which it won't become ready."""
 TARGETS = ("emu:cpu", "emu:gpu")
+QUICK = 1.0
+"""Seconds: a long-poll answered faster than this with nothing new means the next one waits."""
+PACE_FIRST = 0.25
+PACE_MAX = 2.0
 
 log = logging.getLogger("cosmiq.remote")
 
@@ -50,11 +62,44 @@ log = logging.getLogger("cosmiq.remote")
 # --- tickets: a sent job, waited for -----------------------------------------------------------
 
 
+def digest_of(text: str) -> str:
+    """The `job_digest` a box writes for the canonical job `text`."""
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+class _Pace:
+    """No spinning (contracts §9): when a long-poll comes back in under a second with nothing
+    new, the next request waits first, 0.25 s doubling up to 2 s; anything new resets it."""
+
+    def __init__(self) -> None:
+        self.delay = 0.0
+
+    def after(self, began: float, changed: bool) -> None:
+        if changed or time.monotonic() - began >= QUICK:
+            self.delay = 0.0
+            return
+        self.delay = PACE_FIRST if self.delay == 0 else min(PACE_MAX, 2 * self.delay)
+        _http._sleep(self.delay)
+
+
 class _Ticket(ABC):
     """A job that was sent: its id, its status, and its outcome (the result document, or the
-    failure raised)."""
+    failure raised). Every result is checked against the job (contracts §9): its `job_digest`
+    must be the digest of the bytes sent."""
 
     id: str
+    digest: str
+
+    def checked(self, result: dict[str, Any], status: str) -> dict[str, Any]:
+        if result.get("job_digest") != self.digest:
+            raise RemoteError(
+                "the result's job_digest isn't the digest of the job sent: it belongs to another "
+                "job, so it isn't used",
+                code="mismatched_result",
+                job_id=self.id,
+                status=status,
+            )
+        return result
 
     @abstractmethod
     def status(self) -> str: ...
@@ -69,8 +114,9 @@ class _Ticket(ABC):
 class _LocalTicket(_Ticket):
     """A job `execute` already answered."""
 
-    def __init__(self, answer: dict[str, Any]) -> None:
+    def __init__(self, answer: dict[str, Any], digest: str) -> None:
         self.id = str(uuid.uuid4())
+        self.digest = digest
         self._answer = answer
 
     def status(self) -> str:
@@ -79,7 +125,7 @@ class _LocalTicket(_Ticket):
     def outcome(self, timeout: float | None) -> dict[str, Any]:
         if "error" in self._answer:
             raise failure(self._answer["error"], self.id, "failed")
-        return self._answer
+        return self.checked(self._answer, "completed")
 
     def cancel(self) -> str:
         return self.status()
@@ -88,22 +134,36 @@ class _LocalTicket(_Ticket):
 class _RemoteTicket(_Ticket):
     """A job on the site: waited for with long-polls only."""
 
-    def __init__(self, client: Client, view: dict[str, Any], replayed: bool) -> None:
+    def __init__(self, client: Client, view: dict[str, Any], replayed: bool, digest: str) -> None:
         job_id = view.get("id")
         if not isinstance(job_id, str) or not job_id:
             raise RemoteError("the site's job view has no id", code="bad_response")
         self.id = job_id
+        self.digest = digest
         self._client = client
         self._view = view
         self._replayed = replayed
 
+    def _get(self, method: str, path: str) -> dict[str, Any]:
+        """A view of this job, refused when it's another job's (contracts §9)."""
+        view = self._client.request(method, path).data
+        if view.get("id") != self.id:
+            raise RemoteError(
+                f"the site answered for job {printable(str(view.get('id')), 64)!r} while job "
+                f"{self.id} was awaited, so the answer isn't used",
+                code="mismatched_result",
+                job_id=self.id,
+            )
+        self._view = view
+        return view
+
     def status(self) -> str:
-        self._view = self._client.request("GET", f"/v1/jobs/{self.id}").data
-        return str(self._view.get("status"))
+        return str(self._get("GET", f"/v1/jobs/{self.id}").get("status"))
 
     def outcome(self, timeout: float | None) -> dict[str, Any]:
         deadline = None if timeout is None else time.monotonic() + max(0.0, float(timeout))
         view, stale = self._view, self._replayed  # a replay is the creation's view: ask again
+        pace = _Pace()
         while stale or view.get("status") not in TERMINAL:
             status = str(view.get("status"))
             wait = WAIT
@@ -113,8 +173,9 @@ class _RemoteTicket(_Ticket):
                 wait, since = 0, ""
             else:
                 since = f"&since={urllib.parse.quote(status)}"
-            view = self._client.request("GET", f"/v1/jobs/{self.id}?wait={wait}{since}").data
-            self._view, self._replayed, stale = view, False, False
+            began = time.monotonic()
+            view = self._get("GET", f"/v1/jobs/{self.id}?wait={wait}{since}")
+            self._replayed, stale = False, False
             if view.get("status") in TERMINAL:
                 break
             if deadline is not None and time.monotonic() >= deadline:
@@ -122,11 +183,11 @@ class _RemoteTicket(_Ticket):
                     f"job {self.id} hasn't finished within {timeout} s; it keeps running: call "
                     "result() again, or cancel() it"
                 )
-        return finished(view, self.id)
+            pace.after(began, view.get("status") != status)
+        return self.checked(finished(view, self.id), "completed")
 
     def cancel(self) -> str:
-        self._view = self._client.request("POST", f"/v1/jobs/{self.id}/cancel").data
-        return str(self._view.get("status"))
+        return str(self._get("POST", f"/v1/jobs/{self.id}/cancel").get("status"))
 
 
 def finished(view: Mapping[str, Any], job_id: str) -> dict[str, Any]:
@@ -156,6 +217,7 @@ def failure(error: Mapping[str, Any], job_id: str, status: str) -> Exception:
     message = error.get("message")
     if not isinstance(message, str) or not message:
         message = f"the job {status}" if status != "failed" else "the job failed"
+    code, message = printable(code, 64), printable(message)
     if code == "constraint":
         return ConstraintError(_violations(error.get("details"), message))
     return RemoteError(message, code=code, job_id=job_id, status=status)
@@ -440,9 +502,9 @@ class _Session(ABC):
                 if not bool(torch.isfinite(values).all()):
                     raise FormatError(
                         f"the gradient reaching {name!r} isn't finite, and a vjp job carries "
-                        "JSON numbers only"
+                        "finite cotangents only"
                     )
-                cotangents[name] = values.tolist()
+                cotangents[name] = values.numpy()
             job = request.vjp_job(cotangents, forward.seeds)
             backward = dataclasses.replace(request, job=job)
             answer = decode(self._start(job, wait=True).outcome(None), backward)
@@ -481,7 +543,7 @@ class LocalSession(_Session):
     def _start(self, job: dict[str, Any], *, wait: bool) -> _Ticket:
         text = dump_document(job)  # checked as the site and the box would
         answer = execute(json.loads(text))
-        return _LocalTicket(json.loads(_canonical.encode(answer)))
+        return _LocalTicket(json.loads(_canonical.encode(answer)), digest_of(text))
 
     def __enter__(self) -> "LocalSession":
         return self
@@ -546,7 +608,7 @@ class RemoteSession(_Session):
         response = self._client.request(
             "POST", f"/v1/jobs?wait={WAIT if wait else 0}", body=text, idempotency=idempotency_key()
         )
-        return _RemoteTicket(self._client, response.data, response.replayed)
+        return _RemoteTicket(self._client, response.data, response.replayed, digest_of(text))
 
     def status(self) -> SessionStatus:
         """The session as the site sees it now."""
@@ -564,12 +626,16 @@ class RemoteSession(_Session):
     def _wait_ready(self) -> None:
         """Long-poll the session until it's ready, logging each boot mark."""
         view, shown = self._view, 0
+        pace = _Pace()
+        state: str | None = None
+        began: float | None = None  # the last long-poll's start (None before the first)
         while True:
             marks = view.get("marks")
             marks = marks if isinstance(marks, list) else []
             for mark in marks[shown:]:
                 name = mark.get("mark") if isinstance(mark, Mapping) else mark
-                log.info("session %s: %s", self.id, name)
+                log.info("session %s: %s", self.id, printable(str(name), 200))
+            changed = len(marks) != shown or str(view.get("state")) != state
             shown = len(marks)
             state = str(view.get("state"))
             if state == "ready":
@@ -578,12 +644,15 @@ class RemoteSession(_Session):
             if state in ENDED:
                 reason = view.get("end_reason")
                 raise RemoteError(
-                    f"session {self.id} ended before it was ready ({state}"
-                    + (f": {reason})" if reason else ")"),
+                    f"session {self.id} ended before it was ready ({printable(state, 64)}"
+                    + (f": {printable(str(reason), 500)})" if reason else ")"),
                     code="session_failed",
                     status=state,
                 )
+            if began is not None:
+                pace.after(began, changed)
             since = urllib.parse.quote(f"{state}:{len(marks)}")
+            began = time.monotonic()
             view = self._client.request(
                 "GET", f"/v1/sessions/{self.id}?wait={WAIT}&since={since}"
             ).data
@@ -648,6 +717,13 @@ def session(
         raise FormatError(f"keep must be True or False, not {keep!r}")
     client = Client(resolve_url(url), resolve_key(api_key))
     response = client.request("POST", "/v1/sessions", body=body, idempotency=idempotency_key())
+    if response.data.get("target") != target:
+        found = printable(str(response.data.get("target")), 64)
+        raise RemoteError(
+            f"the site answered with a session for {found}, not {target}: it isn't used (no "
+            "job would run on it)",
+            code="bad_response",
+        )
     remote = RemoteSession(client, response.data, target=target, keep=keep, max_minutes=max_minutes)
     log.info("session %s: %s for %d minutes", remote.id, target, max_minutes)
     try:

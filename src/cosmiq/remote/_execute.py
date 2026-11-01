@@ -46,6 +46,7 @@ from cosmiq.emulator._report import EmulationReport
 from cosmiq.formats import _canonical, _document, _jobs, _ndarray
 from cosmiq.formats import _parse as parse_json
 from cosmiq.formats._jobs import (
+    CotangentArray,
     DiagonalModel,
     GroupModel,
     JacobianRequest,
@@ -151,6 +152,8 @@ def _received(job: object) -> tuple[dict[str, Any], str]:
         text = _canonical.encode(doc)
     except (TypeError, ValueError) as failure:
         raise _RefusedError("invalid_job", f"the job isn't plain JSON: {failure}") from None
+    except RecursionError:
+        raise _RefusedError("invalid_job", "the job is nested too deeply") from None
     data = text.encode("utf-8")
     if len(data) > _jobs.MAX_JOB_BYTES:
         raise _RefusedError("invalid_job", f"the job is {len(data)} bytes, above the 1 MiB cap")
@@ -318,7 +321,11 @@ def _cotangents(
 ) -> dict[str, npt.NDArray[np.float64]]:
     out = {}
     for observable in observables:
-        values = np.asarray(request.cotangents[observable.name], dtype=np.float64)
+        given = request.cotangents[observable.name]
+        if isinstance(given, CotangentArray):
+            values = _ndarray.decode(given.model_dump()).astype(np.float64)
+        else:
+            values = np.asarray(given, dtype=np.float64)
         shape = (batch, *observable.shape(count))
         if values.shape != shape:
             raise _RefusedError(

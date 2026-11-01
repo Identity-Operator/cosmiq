@@ -250,13 +250,19 @@ def test_the_job_cap_is_checked_before_the_model_reads_it(monkeypatch: pytest.Mo
     doc = job()
     doc["metadata"] = {"pad": "x" * (2**20)}
     text = json.dumps(doc)
+    canonical = formats.dumps(job()).replace(
+        '"metadata":{}', '"metadata":' + json.dumps(doc["metadata"])
+    )
 
     def never(*args: Any) -> Any:
         raise AssertionError("parsed")
 
     monkeypatch.setattr(_jobs, "job", never)
+    monkeypatch.setattr(formats, "_parse", never)  # refused before the JSON is parsed
     with pytest.raises(FormatError, match="above the 1048576-byte cap"):
         formats.loads(text)
+    with pytest.raises(FormatError, match="above the 1048576-byte cap"):
+        formats.loads(canonical)  # "format" sorts before "metadata": found first
     with pytest.raises(FormatError, match="above the 1048576-byte cap"):
         formats.dumps(doc)
     from cosmiq.remote import _execute
@@ -270,8 +276,15 @@ def test_the_job_cap_is_checked_before_the_model_reads_it(monkeypatch: pytest.Mo
 def test_the_result_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     answer = result()
     answer["warnings"] = ["x" * (8 * 2**20)]
+    text = json.dumps(answer)
+
+    def never(*args: Any) -> Any:
+        raise AssertionError("parsed")
+
+    monkeypatch.setattr(formats, "_parse", never)
     with pytest.raises(FormatError, match="above the 8388608-byte cap"):
-        formats.loads(json.dumps(answer))
+        formats.loads(text)
+    monkeypatch.undo()
     with pytest.raises(FormatError, match="above the 8388608-byte cap"):
         _jobs.check_size(8 * 2**20 + 1, "result")
     _jobs.check_size(8 * 2**20, "result")
@@ -322,6 +335,9 @@ _VALUES: list[Any] = [
     0,
     -1,
     2**60,
+    10**400,
+    -(10**400),
+    [[10**400]],
     1.5,
     -0.0,
     "",
@@ -375,10 +391,25 @@ def _garble(text: str, rng: random.Random) -> str:
     )
 
 
-@pytest.mark.parametrize("kind", ["job", "result"])
+def _gradient_job(packed: bool) -> dict[str, Any]:
+    doc = job(seed=2)
+    values = np.array([[0.25, -1.0]])
+    cotangent = _ndarray.encode(values, "f8") if packed else values.tolist()
+    doc["gradient"] = {"kind": "vjp", "cotangents": {"density": cotangent}}
+    return doc
+
+
+@pytest.mark.parametrize("kind", ["job", "vjp", "packed vjp", "jacobian", "result"])
 def test_fuzzed_documents_never_crash_the_parser(kind: str) -> None:
     rng = random.Random(20261101)  # noqa: S311 (a seeded fuzzer, not a secret)
-    base = job(shots=4, seed=2) if kind == "job" else result(shots=4, seed=2)
+    bases = {
+        "job": lambda: job(shots=4, seed=2),
+        "vjp": lambda: _gradient_job(False),
+        "packed vjp": lambda: _gradient_job(True),
+        "jacobian": lambda: {**job(), "gradient": {"kind": "jacobian"}},
+        "result": lambda: result(shots=4, seed=2),
+    }
+    base = bases[kind]()
     for _ in range(400):
         doc = copy.deepcopy(base)
         for _ in range(rng.randrange(1, 4)):
@@ -398,10 +429,10 @@ def test_fuzzed_documents_never_crash_the_parser(kind: str) -> None:
 
 def test_fuzzed_jobs_never_crash_execute() -> None:
     rng = random.Random(1101)  # noqa: S311 (a seeded fuzzer, not a secret)
-    base = job(shots=3, seed=1)
+    bases = [job(shots=3, seed=1), _gradient_job(False), _gradient_job(True)]
     codes = set()
-    for _ in range(150):
-        doc = copy.deepcopy(base)
+    for index in range(180):
+        doc = copy.deepcopy(bases[index % 3])
         for _ in range(rng.randrange(1, 3)):
             doc = _mutate(doc, rng)
         answer = execute(doc if rng.random() < 0.5 else _garble(json.dumps(doc), rng))
@@ -413,3 +444,72 @@ def test_fuzzed_jobs_never_crash_execute() -> None:
         else:
             assert answer["format"] == "cosmiq.result/1"
     assert {"invalid_job", "unsupported_field"} <= codes
+
+
+# --- after the 4a code audit -------------------------------------------------------------------
+
+
+def test_sniff_reads_the_top_level_format_only() -> None:
+    assert _jobs.sniff(formats.dumps(job())) == "job"
+    assert _jobs.sniff(json.dumps(result())) == "result"
+    assert _jobs.sniff('{"metadata": {"format": "cosmiq.job/1"}, "format": "x"}') is None
+    assert _jobs.sniff('{"a": "\\"format\\"", "format" : "cosmiq.result/2"}') == "result"
+    assert _jobs.sniff('{"format": ["cosmiq.job/1"]}') is None
+    assert _jobs.sniff('{"format" "cosmiq.job/1"}') is None
+    assert _jobs.sniff("[1, 2]") is None
+    assert _jobs.sniff('{"rows": ' + "[" * 10 + "]" * 10 + "}") is None
+    assert _jobs.sniff('{"a": [' + '"x",' * 200_000 + '"x"], "format": "cosmiq.job/1"}') is None
+
+
+def test_cotangents_may_be_ndarrays() -> None:
+    nested = job()
+    nested["gradient"] = {"kind": "vjp", "cotangents": {"density": [[0.5, -1.25]]}}
+    packed = job()
+    values = np.array([[0.5, -1.25]])
+    packed["gradient"] = {"kind": "vjp", "cotangents": {"density": _ndarray.encode(values, "f8")}}
+    assert formats.loads(formats.dumps(packed)) == packed
+    a, b = execute(nested), execute(packed)
+    assert a["derivatives"]["values"] == b["derivatives"]["values"]
+    for change, text in (
+        ({"dtype": "u1"}, "dtype"),
+        ({"b64": _ndarray.encode(np.array([[math.nan, 1.0]]), "f8")["b64"]}, "must be finite"),
+        ({"extra": 1}, "isn't a field"),
+    ):
+        broken = job()
+        broken["gradient"] = {
+            "kind": "vjp",
+            "cotangents": {"density": {**_ndarray.encode(values, "f8"), **change}},
+        }
+        with pytest.raises(FormatError, match=text):
+            formats.dumps(broken)
+        assert execute(broken)["error"]["code"] in ("invalid_job", "unsupported_field")
+
+
+def test_numbers_past_float64_are_refused_as_invalid() -> None:
+    for bad in ([[10**400, 0.0]], [[-(10**400), 0.0]]):
+        doc = job()
+        doc["gradient"] = {"kind": "vjp", "cotangents": {"density": bad}}
+        with pytest.raises(FormatError, match="float64"):
+            formats.loads(json.dumps(doc))
+        assert execute(doc)["error"]["code"] == "invalid_job"
+    text = json.dumps(job()).replace(
+        '"gradient": null', '"gradient": {"kind": "vjp", "cotangents": {"density": [[1e400, 0]]}}'
+    )
+    with pytest.raises(FormatError, match="must be finite"):
+        formats.loads(text)
+    assert execute(text)["error"]["code"] == "invalid_job"
+    doc = job()
+    doc["metadata"] = {"big": [2**53 + 1]}
+    with pytest.raises(FormatError, match="beyond ±2\\^53"):
+        formats.dumps(doc)
+    doc["metadata"] = {"big": [2**53, -(2**53), True]}
+    assert formats.loads(formats.dumps(doc)) == doc
+    deep: dict[str, Any] = {}
+    inner = deep
+    for _ in range(5000):
+        inner["a"] = {}
+        inner = inner["a"]
+    doc["metadata"] = deep
+    answer = execute(doc)
+    assert answer["error"]["code"] == "invalid_job"
+    assert "nested too deeply" in answer["error"]["message"]

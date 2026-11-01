@@ -50,6 +50,14 @@ class FakeSite:
         self.run_jobs = True
         self.boot: tuple[tuple[str, str], ...] = BOOT
         self.on_job: Callable[[dict[str, Any]], None] | None = None
+        self.tamper: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+        """Changes every job view before it's sent (a buggy or hostile site)."""
+        self.script: dict[int, str] | None = None
+        """Waits answered at once: on the n-th GET of a job, its status becomes this ("run"
+        runs it)."""
+        self.polls = 0
+        self.stall = 0
+        """The first `stall` session long-polls answer at once with nothing new."""
         self.condition = threading.Condition()
         site = self
 
@@ -125,7 +133,7 @@ class FakeSite:
 
     def _execute(self, job: dict[str, Any]) -> None:
         with self.condition:
-            if job["status"] != "queued":
+            if job["status"] not in ("queued", "running"):
                 return
             job["status"] = "running"
             job["attempt"] += 1
@@ -154,7 +162,7 @@ class FakeSite:
             out["result"] = None
         session = self.sessions.get(str(job["session_id"]))
         out["session_state"] = None if session is None else session["state"]
-        return out
+        return out if self.tamper is None else self.tamper(json.loads(json.dumps(out)))
 
 
 def _error(code: str, message: str, details: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -335,7 +343,10 @@ class _Handler(BaseHTTPRequestHandler):
                 return 404, _error("NOT_FOUND", "no such session"), {}
             since = query.get("since")
             if since == f"{session['state']}:{len(session['marks'])}" and query.get("wait"):
-                site._advance(session)
+                if site.stall > 0:
+                    site.stall -= 1
+                else:
+                    site._advance(session)
             return 200, _public(session), {}
 
     def _create_job(self, raw: bytes) -> tuple[int, dict[str, Any], dict[str, Any] | None]:
@@ -381,6 +392,14 @@ class _Handler(BaseHTTPRequestHandler):
                 return 404, _error("NOT_FOUND", "no such job"), {}
             wait = min(float(query.get("wait", "0")), site.wait_cap)
             since = query.get("since")
+            if site.script is not None:
+                site.polls += 1
+                step = site.script.get(site.polls)
+                if step == "run":
+                    site._execute(job)  # the condition's lock is re-entrant
+                elif step is not None:
+                    job["status"] = step
+                return 200, site.view(job), {}
             if wait > 0 and since == job["status"]:
                 started = time.monotonic()
                 site.condition.wait_for(

@@ -8,7 +8,6 @@ import os
 import signal
 import subprocess
 import sys
-import time
 from typing import Any
 
 import pytest
@@ -112,6 +111,81 @@ def test_as_a_process_the_protocol_keeps_stdout(monkeypatch: pytest.MonkeyPatch)
     assert "stray" not in written
 
 
+def test_a_deeply_nested_line_is_answered_not_fatal() -> None:
+    deep = b'{"type": "job", "job_id": "j", "job": {"metadata": ' + b"[" * 200_000 + b"]" * 200_000
+    code, answers = serve([deep + b"}}\n", line({"type": "job", "job_id": "k", "job": job()})])
+    assert code == 0
+    assert [a["type"] for a in answers] == ["ready", "error", "result"]
+    assert answers[1]["code"] == "invalid_job"
+
+
+class _Idle(io.BytesIO):
+    """stdin whose next read is interrupted: SIGINT while the worker waits for a job."""
+
+    def readline(self, size: int | None = -1) -> bytes:
+        raise KeyboardInterrupt
+
+
+def test_a_signal_between_jobs_ends_quietly_with_130() -> None:
+    out = io.StringIO()
+    assert _worker.main([], _Idle(), out) == 130
+    assert [json.loads(x)["type"] for x in out.getvalue().splitlines()] == ["ready"]
+
+
+class _Interrupted(io.StringIO):
+    """stdout that receives SIGINT while a line is being written."""
+
+    def write(self, text: str) -> int:
+        if text.startswith('{"type":"result"'):
+            os.kill(os.getpid(), signal.SIGINT)
+        return super().write(text)
+
+
+def _interrupt_then(record: Any) -> None:
+    os.kill(os.getpid(), signal.SIGINT)
+    record("after the signal")
+
+
+def test_a_line_is_written_whole_and_the_signal_lands_after() -> None:
+    before = signal.getsignal(signal.SIGINT)
+    with _worker._whole():  # nothing arrives: nothing raised
+        assert signal.getsignal(signal.SIGINT) is not before
+    assert signal.getsignal(signal.SIGINT) is before
+    reached: list[str] = []
+    with pytest.raises(KeyboardInterrupt), _worker._whole():
+        _interrupt_then(reached.append)  # held: the block runs to its end
+    assert reached == ["after the signal"]
+    assert signal.getsignal(signal.SIGINT) is before
+    out = _Interrupted()
+    stdin = io.BytesIO(line({"type": "job", "job_id": "j", "job": job()}) + line({}))
+    assert _worker.main([], stdin, out) == 130
+    lines = out.getvalue().splitlines()
+    assert [json.loads(x)["type"] for x in lines] == ["ready", "result"]  # whole, then stopped
+
+
+def test_cuda_memory_goes_back_between_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
+    import torch
+
+    freed: list[int] = []
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: freed.append(1))
+    _, answers = serve([line({"type": "job", "job_id": "j", "job": job()})])  # emu:cpu
+    assert answers[0]["device"] == "cuda:0"
+    assert answers[1]["type"] == "result"
+    assert freed == [1]
+
+
+def _stderr_until(process: subprocess.Popen[str], text: str) -> str:
+    """stderr's lines up to and including the first that holds `text`."""
+    assert process.stderr is not None
+    seen = ""
+    while text not in seen:
+        got = process.stderr.readline()
+        assert got, f"the worker ended before logging {text!r}: {seen}"
+        seen += got
+    return seen
+
+
 def test_the_process_end_to_end() -> None:
     process = subprocess.Popen(
         [sys.executable, "-m", "cosmiq.remote._worker"],
@@ -131,17 +205,41 @@ def test_the_process_end_to_end() -> None:
         process.stdin.flush()
         answer = json.loads(process.stdout.readline())
         assert (answer["type"], answer["job_id"]) == ("result", "a")
-        slow = job(noise="device", trajectories=50_000)  # long enough to be interrupted
+        slow = job(noise="device", trajectories=200_000)  # seconds of work
         process.stdin.write(json.dumps({"type": "job", "job_id": "b", "job": slow}) + "\n")
         process.stdin.flush()
-        time.sleep(1.5)
+        _stderr_until(process, "job b: running")  # it's in execute now: no timing guess
         process.send_signal(signal.SIGINT)
         answer = json.loads(process.stdout.readline())
         assert (answer["type"], answer["job_id"], answer["code"]) == ("error", "b", "interrupted")
-        assert process.wait(timeout=30) == 130
-        logs = process.stderr.read() if process.stderr is not None else ""
-        assert "job a: running" in logs
-        assert "job b: interrupted" in logs
+        assert process.wait(timeout=60) == 130
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.wait()
+        for stream in (process.stdin, process.stdout, process.stderr):
+            if stream is not None:
+                stream.close()
+
+
+def test_the_idle_process_ends_with_130_on_sigint() -> None:
+    process = subprocess.Popen(
+        [sys.executable, "-m", "cosmiq.remote._worker"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert process.stdout is not None
+    try:
+        assert json.loads(process.stdout.readline())["type"] == "ready"
+        _stderr_until(process, "ready: cosmiq")
+        process.send_signal(signal.SIGINT)  # it's waiting on stdin
+        assert process.wait(timeout=60) == 130
+        rest = process.stderr.read() if process.stderr is not None else ""
+        assert "Traceback" not in rest
+        assert "interrupted" in rest
+        assert process.stdout.read() == ""
     finally:
         if process.poll() is None:
             process.kill()

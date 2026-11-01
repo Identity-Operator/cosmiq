@@ -20,8 +20,10 @@ from pydantic import (
     AfterValidator,
     BaseModel,
     ConfigDict,
+    Discriminator,
     Field,
     StringConstraints,
+    Tag,
     ValidationError,
     model_validator,
 )
@@ -76,7 +78,7 @@ class UnsupportedFieldError(FormatError):
 
 
 def _numbers(value: list[Any]) -> list[Any]:
-    """A cotangent: nested lists of numbers, rectangular, at most MAX_DIMS deep."""
+    """A cotangent: nested lists of finite numbers, rectangular, at most MAX_DIMS deep."""
 
     def walk(item: Any, depth: int) -> None:
         if depth > MAX_DIMS:
@@ -89,13 +91,40 @@ def _numbers(value: list[Any]) -> list[Any]:
 
     walk(value, 1)
     try:
-        np.asarray(value, dtype=np.float64)
-    except ValueError:
-        raise ValueError("a cotangent must be a rectangular array of numbers") from None
+        array = np.asarray(value, dtype=np.float64)
+    except (ValueError, OverflowError, TypeError):  # ragged, or an integer past float64
+        raise ValueError("a cotangent must be a rectangular array of float64 numbers") from None
+    if not bool(np.isfinite(array).all()):
+        raise ValueError("a cotangent must be finite")
     return value
 
 
-Cotangent = Annotated[list[Any], AfterValidator(_numbers)]
+class CotangentArray(BaseModel):
+    """A cotangent as an `ndarray` object (contracts §9): float64, at most MAX_DIMS axes, every
+    value finite."""
+
+    model_config = _JOB
+    dtype: Literal["f8"]
+    shape: list[Annotated[int, Field(ge=0, le=2**31)]] = Field(max_length=MAX_DIMS)
+    b64: str = Field(max_length=2 * MAX_JOB_BYTES)
+
+    @model_validator(mode="after")
+    def _finite(self) -> "CotangentArray":
+        values = _ndarray.decode({"dtype": self.dtype, "shape": self.shape, "b64": self.b64})
+        if not bool(np.isfinite(values).all()):
+            raise ValueError("a cotangent must be finite")
+        return self
+
+
+def _cotangent_kind(value: Any) -> str:
+    return "ndarray" if isinstance(value, dict | CotangentArray) else "numbers"
+
+
+Cotangent = Annotated[
+    Annotated[Annotated[list[Any], AfterValidator(_numbers)], Tag("numbers")]
+    | Annotated[CotangentArray, Tag("ndarray")],
+    Discriminator(_cotangent_kind),
+]
 
 
 class ClientModel(BaseModel):
@@ -194,8 +223,8 @@ class JacobianRequest(BaseModel):
 
 
 class VjpRequest(BaseModel):
-    """∂L/∂slots for L = Σ cotangent·value: one nested array per observable name, shaped
-    like its value [B, ...]."""
+    """∂L/∂slots for L = Σ cotangent·value: one array per observable name, shaped like its
+    value [B, ...], as nested numbers or an `ndarray` object (cosmiq sends ndarrays)."""
 
     model_config = _JOB
     kind: Literal["vjp"]
@@ -250,11 +279,22 @@ class JobDocument(BaseModel):
             _check_gradient(self, names)
         try:
             size = len(_canonical.encode(self.metadata).encode("utf-8"))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             raise ValueError("metadata must be plain JSON") from None
+        if not _safe_integers(self.metadata):
+            raise ValueError("metadata holds an integer beyond ±2^53, which JavaScript can't hold")
         if size > MAX_METADATA_BYTES:
             raise ValueError(f"metadata is {size} bytes, above {MAX_METADATA_BYTES}")
         return self
+
+
+def _safe_integers(value: Any) -> bool:
+    """No integer beyond ±2^53 anywhere in `value` (contracts §0)."""
+    if isinstance(value, dict):
+        return all(_safe_integers(v) for v in value.values())
+    if isinstance(value, list):
+        return all(_safe_integers(v) for v in value)
+    return not isinstance(value, int) or isinstance(value, bool) or abs(value) <= 2**53
 
 
 def observable_name(
@@ -429,6 +469,35 @@ class ResultDocument(BaseModel):
 
 
 # --- loading -------------------------------------------------------------------------------
+
+
+_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|[\[\]{}]')
+"""A JSON string, or a bracket: what `sniff` steps through (numbers and the rest are skipped)."""
+_COLON = re.compile(r"\s*:")
+SNIFF_TOKENS = 100_000
+
+
+def sniff(text: str) -> Literal["job", "result"] | None:
+    """The kind of a document, read from its top-level "format" before any parsing, so its
+    size cap can be checked first: "job", "result", or None (another format, or one this
+    cheap scan can't tell within SNIFF_TOKENS strings and brackets)."""
+    depth = 0
+    value_next = False
+    for count, match in enumerate(_TOKEN.finditer(text)):
+        piece = match.group()
+        if count >= SNIFF_TOKENS or (value_next and piece in "[]{}"):
+            return None
+        if piece in "[{":
+            depth += 1
+        elif piece in "]}":
+            depth -= 1
+            if depth <= 0:
+                return None
+        elif value_next:
+            return kind_of({"format": piece[1:-1]})
+        elif depth == 1 and piece == '"format"':
+            value_next = _COLON.match(text, match.end()) is not None
+    return None
 
 
 def kind_of(doc: Mapping[str, Any]) -> Literal["job", "result"] | None:

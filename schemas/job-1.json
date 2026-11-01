@@ -275,6 +275,39 @@
       "title": "CorrelationModel",
       "type": "object"
     },
+    "CotangentArray": {
+      "additionalProperties": false,
+      "description": "A cotangent as an `ndarray` object (contracts §9): float64, at most MAX_DIMS axes, every\nvalue finite.",
+      "properties": {
+        "b64": {
+          "maxLength": 2097152,
+          "title": "B64",
+          "type": "string"
+        },
+        "dtype": {
+          "const": "f8",
+          "title": "Dtype",
+          "type": "string"
+        },
+        "shape": {
+          "items": {
+            "maximum": 2147483648,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 8,
+          "title": "Shape",
+          "type": "array"
+        }
+      },
+      "required": [
+        "dtype",
+        "shape",
+        "b64"
+      ],
+      "title": "CotangentArray",
+      "type": "object"
+    },
     "DensityModel": {
       "additionalProperties": false,
       "properties": {
@@ -1274,12 +1307,19 @@
     },
     "VjpRequest": {
       "additionalProperties": false,
-      "description": "∂L/∂slots for L = Σ cotangent·value: one nested array per observable name, shaped\nlike its value [B, ...].",
+      "description": "∂L/∂slots for L = Σ cotangent·value: one array per observable name, shaped like its\nvalue [B, ...], as nested numbers or an `ndarray` object (cosmiq sends ndarrays).",
       "properties": {
         "cotangents": {
           "additionalProperties": {
-            "items": {},
-            "type": "array"
+            "oneOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "$ref": "#/$defs/CotangentArray"
+              }
+            ]
           },
           "propertyNames": {
             "maxLength": 256,

@@ -22,6 +22,7 @@ from cosmiq.emulator import (
     probabilities,
     projector,
 )
+from cosmiq.formats import _ndarray
 from cosmiq.remote import LocalSession, RemoteError, RemoteJob, _session, execute, local
 from cosmiq.remote._decode import decode, per_group
 from reference._schedules import amplitude, schedule
@@ -161,7 +162,8 @@ def test_no_gradient_when_nothing_carries_one() -> None:
 def test_the_backward_reports_only_when_the_chunks_match() -> None:
     def fewer(job: dict[str, Any]) -> dict[str, Any]:
         answer = execute(job)
-        if job["gradient"] and any(any(row) for row in job["gradient"]["cotangents"]["density"]):
+        cotangents = job["gradient"]["cotangents"] if job["gradient"] else None
+        if cotangents and _ndarray.decode(cotangents["density"]).any():
             answer["reports"][0]["engines"] = []  # the backward job ran in other chunks
         return answer
 
@@ -405,3 +407,34 @@ def test_missing_derivatives_are_an_error() -> None:
         result = box.run(make(2)(), observables=[density()], gradient="vjp")
         with pytest.raises(RemoteError, match="the box sent no vjp"):
             result.expectations["density"].sum().backward()  # type: ignore[no-untyped-call,unused-ignore]
+
+
+def test_a_vjp_path_too_large_for_its_backward_job_is_refused_before_anything_runs() -> None:
+    program = make(8)
+    rows = torch.linspace(1.0, 0.7, 450, dtype=F64)
+    sent: list[dict[str, Any]] = []
+
+    def spy(job: dict[str, Any]) -> dict[str, Any]:
+        sent.append(job)
+        return execute(job)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(_session, "execute", spy)
+        with (
+            pytest.warns(UserWarning, match="vjp path"),
+            pytest.raises(FormatError, match="backward job would be about") as caught,
+        ):
+            local().run(program(rows), observables=[probabilities()])
+    assert sent == []
+    text = str(caught.value)
+    assert "450 rows x the outputs a row (probabilities 256)" in text
+    assert "rows at a time" in text
+    assert "'probabilities'" in text
+    fits = int(text.split("at most about ")[1].split(" rows")[0])
+    assert 0 < fits < 450
+    with pytest.MonkeyPatch.context() as patch:  # that many rows do fit
+        patch.setattr(_session, "execute", spy)
+        with pytest.warns(UserWarning, match="vjp path"):
+            result = local().run(program(rows[:fits]), observables=[probabilities()])
+    assert result.expectations["probabilities"].shape == (fits, 256)
+    assert sent[0]["gradient"]["cotangents"]["probabilities"]["dtype"] == "f8"

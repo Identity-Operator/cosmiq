@@ -12,15 +12,20 @@ stdout, C code included, lands on stderr), and logs go to stderr.
   "result"}` or `{"type": "error", "job_id", "code", "message", "details"}`, from `execute`.
   One job at a time: the parent writes the next only after the answer.
 - SIGINT (the parent's cancel, timeout or wind-down) answers `interrupted` for the job in hand
-  and ends the process; the parent starts a new one.
+  and ends the process with 130; between jobs it just ends it with 130. A line is written
+  whole: SIGINT waits until it's out.
+- A line that isn't a job (not JSON, nested too deeply, too long) is answered `invalid_job`.
+- Between jobs, CUDA's cached memory goes back to the box (the user's other runs share it).
 """
 
 import argparse
+import contextlib
 import json
 import logging
 import os
+import signal
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from typing import IO, Any
 
 MAX_LINE = 2**20 + 2**16
@@ -43,6 +48,9 @@ def main(
     protocol = _protocol() if stdout is None else stdout
     try:
         return _serve(args.target, sys.stdin.buffer if stdin is None else stdin, protocol)
+    except KeyboardInterrupt:  # between jobs, or as a line went out: nothing to answer
+        log.info("interrupted")
+        return 130
     finally:
         if own:
             protocol.close()
@@ -93,8 +101,8 @@ def _serve(target: str | None, source: IO[bytes], stdout: IO[str]) -> int:
                 stdout, _error(job_id, "invalid_job", 'expected {"type": "job", "job_id", "job"}')
             )
             continue
-        log.info("job %s: running", job_id)
         try:
+            log.info("job %s: running", job_id)
             answer = execute(job)
         except KeyboardInterrupt:
             log.info("job %s: interrupted", job_id)
@@ -116,13 +124,15 @@ def _serve(target: str | None, source: IO[bytes], stdout: IO[str]) -> int:
         else:
             log.info("job %s: done in %.3f s", job_id, answer["run_seconds"])
             _write(stdout, {"type": "result", "job_id": job_id, "result": answer})
+        if cuda:
+            torch.cuda.empty_cache()
 
 
 def _message(line: bytes) -> tuple[str | None, Any]:
     """(job_id, job) of a job line; job is None when the line isn't one."""
     try:
         message = json.loads(line.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return None, None
     if not isinstance(message, dict):
         return None, None
@@ -138,10 +148,30 @@ def _error(job_id: str | None, code: str, message: str) -> dict[str, Any]:
 
 
 def _write(stdout: IO[str], message: dict[str, Any]) -> None:
-    stdout.write(
-        json.dumps(message, allow_nan=False, ensure_ascii=False, separators=(",", ":")) + "\n"
-    )
-    stdout.flush()
+    """One protocol line, in one write, flushed, with SIGINT held off until it's out."""
+    line = json.dumps(message, allow_nan=False, ensure_ascii=False, separators=(",", ":")) + "\n"
+    with _whole():
+        stdout.write(line)
+        stdout.flush()
+
+
+@contextlib.contextmanager
+def _whole() -> Iterator[None]:
+    """SIGINT held while a line goes out, then raised: a handler that only records it stands
+    in meanwhile (a write it interrupts resumes, PEP 475), so neither the line nor the
+    restoring of the handler can be cut short."""
+    held: list[int] = []
+
+    def hold(signum: int, frame: object) -> None:
+        held.append(signum)
+
+    previous = signal.signal(signal.SIGINT, hold)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, previous)
+    if held:
+        raise KeyboardInterrupt
 
 
 if __name__ == "__main__":  # pragma: no cover (run as a process: tests/remote/test_worker.py)

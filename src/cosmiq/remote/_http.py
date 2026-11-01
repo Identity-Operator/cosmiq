@@ -8,9 +8,13 @@ runtime dependency, so no certifi).
 - **The API key**: the argument, then `COSMIQ_API_KEY`, then `~/.config/cosmiq/credentials`
   (refused unless mode 0600). Masked in `repr`, never logged, never put in an error. No
   redirect is followed, so the key can't be sent anywhere else.
-- **Retries**: connection errors, 502, 503, 429 and an idempotency key still in flight (409
-  `IN_FLIGHT`), waiting `Retry-After` or a jittered backoff; never 504. Every POST carries an
+- **Retries**: connection errors, 502, 503 and 429, waiting `Retry-After` or a jittered
+  backoff, up to RETRIES times; an idempotency key still in flight (409 `IN_FLIGHT`) for at least
+  70 s, longer than the site's 60 s window; a long-poll route past its open-wait cap (503 `BUSY`)
+  for up to 5 minutes, after its `Retry-After`. Never 504. Every POST carries an
   `Idempotency-Key`, one per logical request, reused on its retries.
+- **No key in a traceback**: the request that carries the key lives in one frame, which raises
+  nothing; errors are raised from frames that never held the key.
 - **Long-polls only** (`?wait=25`): no timers between polls.
 - **The request log**: every attempt is logged at DEBUG on "cosmiq.remote.http" as
   "METHOD path -> status (seconds)", without the key or any body.
@@ -22,6 +26,7 @@ import json
 import logging
 import os
 import random
+import re
 import secrets
 import socket
 import ssl
@@ -47,6 +52,10 @@ WAIT = 25
 TIMEOUT = 60.0
 """Seconds a request may take: a long-poll's 25 and a margin."""
 RETRIES = 8
+IN_FLIGHT_SECONDS = 75.0
+"""How long a key the site reports in flight is retried: its in-flight window is 60 s."""
+BUSY_SECONDS = 300.0
+"""How long a long-poll answered `503 BUSY` (past the site's open-wait cap) is retried."""
 BACKOFF = 0.5
 BACKOFF_MAX = 30.0
 RETRY_AFTER_MAX = 60.0
@@ -84,13 +93,16 @@ class ApiKey:
 
     @property
     def prefix(self) -> str:
-        return self._value.split("_")[1] if self._value.count("_") >= 2 else ""
+        """The key's public prefix (8 characters of [a-z0-9]), or "" when it has none."""
+        parts = self._value.split("_")
+        return parts[1] if len(parts) >= 3 and re.fullmatch(r"[a-z0-9]{8}", parts[1]) else ""
 
     def header(self) -> str:
         return f"Bearer {self._value}"
 
     def __repr__(self) -> str:
-        return f"ApiKey('cq_{self.prefix}_…')"
+        prefix = self.prefix
+        return f"ApiKey('cq_{prefix}_…')" if prefix else "ApiKey('cq_…')"
 
     __str__ = __repr__
 
@@ -155,8 +167,22 @@ def resolve_url(url: str | None) -> str:
     return raw.rstrip("/")
 
 
+_LOCAL_NETWORKS = tuple(
+    ipaddress.ip_network(net)
+    for net in (
+        "127.0.0.0/8",
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "::1/128",
+        "fc00::/7",
+    )
+)
+"""Loopback, RFC 1918 and IPv6 unique-local addresses: what the test hatch allows."""
+
+
 def _local(host: str) -> bool:
-    """localhost, a loopback or private address, or a name that resolves only to those."""
+    """localhost, a loopback or RFC 1918 address, or a name that resolves only to those."""
     if host == "localhost":
         return True
     try:
@@ -167,7 +193,10 @@ def _local(host: str) -> bool:
         except OSError:
             return False
         addresses = [ipaddress.ip_address(str(entry[4][0]).split("%")[0]) for entry in found]
-    return bool(addresses) and all(a.is_loopback or a.is_private for a in addresses)
+    return bool(addresses) and all(
+        any(a in network for network in _LOCAL_NETWORKS if network.version == a.version)
+        for a in addresses
+    )
 
 
 # --- requests --------------------------------------------------------------------------------
@@ -188,8 +217,16 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-class _TransientError(Exception):
-    """A connection that failed before an answer: retried."""
+@dataclass(frozen=True)
+class _Exchange:
+    """One attempt: the answer (status, headers, body), or why there was none (`failure`,
+    retried), or an error not worth retrying (`fatal`)."""
+
+    status: int = 0
+    headers: Message | None = None
+    raw: bytes = b""
+    failure: str | None = None
+    fatal: RemoteError | None = None
 
 
 def idempotency_key() -> str:
@@ -228,37 +265,51 @@ class Client:
             data = None if body is None else json.dumps(body, allow_nan=False).encode("utf-8")
         if method == "POST" and idempotency is None:
             idempotency = idempotency_key()
+        began = time.monotonic()
+        counted = 0
         last = "no answer"
         answered: tuple[int, bytes] | None = None
-        for attempt in range(RETRIES + 1):
-            try:
-                status, headers, raw = self._send(method, path, data, idempotency)
-            except _TransientError as failure:
-                last, answered = str(failure), None
-                delay = self._backoff(attempt)
+        while True:
+            exchange = self._exchange(method, path, data, idempotency)
+            if exchange.fatal is not None:
+                raise exchange.fatal
+            if exchange.failure is not None:
+                last, answered = exchange.failure, None
+                counted += 1
+                again = counted <= RETRIES
+                delay = self._backoff(counted)
             else:
-                if status in (429, 502, 503) or (status == 409 and _code(raw) == "IN_FLIGHT"):
-                    last, answered = f"HTTP {status}", (status, raw)
-                    delay = _retry_after(headers) or self._backoff(attempt)
-                elif not 200 <= status < 300:  # an error, or a redirect not followed
+                status, raw = exchange.status, exchange.raw
+                code = _code(raw) if status in (409, 503) else None
+                if 200 <= status < 300:
+                    replayed = (exchange.headers or Message()).get("Idempotent-Replayed", "")
+                    return Response(status, _json(raw, status), replayed.lower() == "true")
+                if status == 409 and code == "IN_FLIGHT":
+                    again = time.monotonic() - began < IN_FLIGHT_SECONDS
+                elif status == 503 and code == "BUSY":
+                    again = time.monotonic() - began < BUSY_SECONDS
+                elif status in (429, 502, 503):
+                    counted += 1
+                    again = counted <= RETRIES
+                else:  # an error, or a redirect not followed
                     _refused(status, raw)
-                else:
-                    replayed = (headers.get("Idempotent-Replayed") or "").lower() == "true"
-                    return Response(status, _json(raw, status), replayed)
-            if attempt < RETRIES:
-                log.info("retrying %s %s in %.1f s (%s)", method, _route(path), delay, last)
-                _sleep(delay)
+                last, answered = f"HTTP {status}", (status, raw)
+                delay = _retry_after(exchange.headers) or self._backoff(counted)
+            if not again:
+                break
+            log.info("retrying %s %s in %.1f s (%s)", method, _route(path), delay, last)
+            _sleep(delay)
         if answered is not None:
             _refused(*answered)
         raise RemoteError(
-            f"{method} {_route(path)} failed {RETRIES + 1} times ({last}); check your network, "
+            f"{method} {_route(path)} failed {counted} times ({last}); check your network, "
             "or the site's status, and try again",
             code="network",
         )
 
-    def _send(
+    def _prepared(
         self, method: str, path: str, data: bytes | None, idempotency: str | None
-    ) -> tuple[int, Message, bytes]:
+    ) -> urllib.request.Request:
         headers = {
             "Authorization": self.key.header(),
             "Accept": "application/json",
@@ -268,40 +319,55 @@ class Client:
             headers["Content-Type"] = "application/json"
         if idempotency is not None:
             headers["Idempotency-Key"] = idempotency
-        request = urllib.request.Request(  # noqa: S310 (the URL was checked: https, or local http)
+        return urllib.request.Request(  # noqa: S310 (the URL was checked: https, or local http)
             self.url + path, data=data, method=method, headers=headers
         )
+
+    def _exchange(
+        self, method: str, path: str, data: bytes | None, idempotency: str | None
+    ) -> _Exchange:
+        """One attempt. The request, which carries the key, lives in this frame alone, and this
+        frame raises nothing: no exception's frames can keep the key."""
+        request = self._prepared(method, path, data, idempotency)
         began = time.perf_counter()
         try:
             with self._opener.open(request, timeout=TIMEOUT) as response:
-                status, answer, raw = response.status, response.headers, _read(response)
+                status, headers = response.status, response.headers
+                raw = response.read(MAX_BODY + 1)
         except urllib.error.HTTPError as failure:
-            status, answer, raw = failure.code, failure.headers, _read(failure)
+            status, headers = failure.code, failure.headers
+            try:
+                raw = failure.read(MAX_BODY + 1)
+            except (http.client.HTTPException, OSError):
+                raw = b""
         except urllib.error.URLError as failure:
             reason = failure.reason
             requests_log.debug("%s %s -> no answer (%s)", method, path, type(reason).__name__)
             if isinstance(reason, ssl.SSLCertVerificationError):
-                _tls(self.url, reason)
-            raise _TransientError(str(reason)) from None
-        except (http.client.HTTPException, OSError) as failure:
+                return _Exchange(fatal=_tls(self.url, reason.verify_message))
+            return _Exchange(failure=str(reason))
+        except (http.client.HTTPException, OSError, ValueError) as failure:
             requests_log.debug("%s %s -> no answer (%s)", method, path, type(failure).__name__)
             if isinstance(failure, ssl.SSLCertVerificationError):
-                _tls(self.url, failure)
-            raise _TransientError(type(failure).__name__) from None
+                return _Exchange(fatal=_tls(self.url, failure.verify_message))
+            return _Exchange(failure=type(failure).__name__)
+        finally:
+            del request
         requests_log.debug(
             "%s %s -> %s (%.3f s)", method, path, status, time.perf_counter() - began
         )
-        return status, answer, raw
+        if len(raw) > MAX_BODY:
+            return _Exchange(
+                fatal=RemoteError(
+                    f"the site's answer is larger than {MAX_BODY} bytes", code="bad_response"
+                )
+            )
+        return _Exchange(status, headers, raw)
 
     def _backoff(self, attempt: int) -> float:
-        return self._random.uniform(BACKOFF / 2, min(BACKOFF_MAX, BACKOFF * 2**attempt))
-
-
-def _read(response: Any) -> bytes:
-    raw: bytes = response.read(MAX_BODY + 1)
-    if len(raw) > MAX_BODY:
-        raise RemoteError(f"the site's answer is larger than {MAX_BODY} bytes", code="bad_response")
-    return raw
+        return self._random.uniform(
+            BACKOFF / 2, min(BACKOFF_MAX, BACKOFF * 2 ** max(0, attempt - 1))
+        )
 
 
 def _json(raw: bytes, status: int) -> dict[str, Any]:
@@ -336,13 +402,22 @@ def _refused(status: int, raw: bytes) -> NoReturn:
     """An error answer as a RemoteError: the site's code and user-facing message."""
     try:
         found = json.loads(raw.decode("utf-8"))["error"]
-        code, message = str(found["code"]), str(found["message"])
+        code, message = printable(str(found["code"]), 64), printable(str(found["message"]))
     except (UnicodeDecodeError, ValueError, KeyError, TypeError):
         code, message = f"HTTP_{status}", f"the site answered HTTP {status}"
     raise RemoteError(message, code=code, status=status)
 
 
-def _retry_after(headers: Message) -> float | None:
+def printable(text: str, limit: int = 2000) -> str:
+    """Text from the site, safe to show: control characters (terminal escapes) replaced, and
+    at most `limit` characters."""
+    shown = "".join(c if c.isprintable() or c == "\n" else "?" for c in text)
+    return shown if len(shown) <= limit else shown[: limit - 1] + "…"
+
+
+def _retry_after(headers: Message | None) -> float | None:
+    if headers is None:
+        return None
     value = headers.get("Retry-After")
     try:
         seconds = float(value) if value is not None else None
@@ -357,7 +432,8 @@ def _route(path: str) -> str:
     return path.partition("?")[0]
 
 
-def _tls(url: str, failure: ssl.SSLCertVerificationError) -> NoReturn:
+def _tls(url: str, reason: str | None) -> RemoteError:
+    """The TLS error, naming its fix (returned, to be raised where the key isn't)."""
     host = urllib.parse.urlsplit(url).hostname
     paths = ssl.get_default_verify_paths()
     no_store = not (
@@ -365,15 +441,15 @@ def _tls(url: str, failure: ssl.SSLCertVerificationError) -> NoReturn:
         or (paths.capath and os.path.isdir(paths.capath))
     )
     if sys.platform == "darwin" and no_store:
-        raise RemoteError(
+        return RemoteError(
             f"Python couldn't verify {host}'s certificate: this Python has no CA certificates "
             "(python.org's macOS installer leaves them out); fix: run 'Install "
             "Certificates.command' in your Python's folder under /Applications, or set "
             "SSL_CERT_FILE to a CA bundle",
             code="tls",
-        ) from None
-    raise RemoteError(
-        f"{host}'s certificate couldn't be verified ({failure.verify_message}); cosmiq never "
-        "turns verification off: check the URL, your clock, or SSL_CERT_FILE",
+        )
+    return RemoteError(
+        f"{host}'s certificate couldn't be verified ({reason}); cosmiq never turns verification "
+        "off: check the URL, your clock, or SSL_CERT_FILE",
         code="tls",
-    ) from None
+    )

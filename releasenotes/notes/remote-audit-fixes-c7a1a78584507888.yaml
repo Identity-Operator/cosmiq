@@ -1,0 +1,38 @@
+---
+features:
+  - |
+    A ``cosmiq.job/1`` vjp job's cotangents may be ``ndarray`` objects (``f8``, shaped like
+    their values) as well as nested numbers; the remote client sends ndarrays, exact and about
+    half the size.
+upgrade:
+  - |
+    On the vjp path, ``run()`` now refuses a run whose backward job would exceed the 1 MiB job
+    cap before it sends anything, naming how many rows would fit and the largest observable,
+    instead of failing in ``loss.backward()`` after the forward job ran.
+fixes:
+  - |
+    The remote client checks every result against its job: a result whose ``job_digest``
+    isn't the digest of the job sent, or a job view of another job, raises ``RemoteError``
+    with ``code="mismatched_result"``, and its values are never used.
+  - |
+    Long-polls no longer spin when the site answers at once: the next request waits 0.25 s,
+    doubling up to 2 s, until something changes. ``503 BUSY`` (the site's open waits are
+    full) is retried after its ``Retry-After`` for up to 5 minutes, and ``409 IN_FLIGHT`` for
+    at least 75 s, past the site's 60 s in-flight window.
+  - |
+    ``session()`` refuses a reused session of the other target (``bad_response``) instead of
+    sending jobs that would all fail.
+  - |
+    ``cosmiq.formats.loads`` checks a job's or a result's size cap before parsing the JSON;
+    integers beyond float64 or non-finite values in cotangents, and integers beyond ±2^53 in
+    ``metadata``, are refused as invalid rather than crashing the parser.
+  - |
+    The job process answers ``invalid_job`` to a line nested too deeply, exits 130 quietly on
+    SIGINT between jobs, never cuts a protocol line short, and returns CUDA's cached memory to
+    the box between jobs.
+security:
+  - |
+    No traceback frame of the remote client holds the API key any more (tools that record
+    frame locals, such as error reporters, could have stored it). Text from the site (error
+    messages, boot marks) is shown with control characters replaced, and the test-only plain
+    HTTP switch allows loopback and RFC 1918 addresses only.

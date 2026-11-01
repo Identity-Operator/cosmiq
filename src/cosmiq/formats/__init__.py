@@ -122,8 +122,8 @@ def loads(text: str) -> ScheduleData | DeviceSpec | dict[str, Any]:
 
     A `cosmiq.job/1` or `cosmiq.result/1` document comes back as the parsed dict, checked
     against its model (a job's unknown field, or a newer version of either, is refused with
-    what to upgrade). Its size cap (1 MiB, 8 MiB of UTF-8) is checked before the model reads
-    it; the longest text any format may have, before the JSON is parsed at all.
+    what to upgrade). Its size cap (1 MiB, 8 MiB of UTF-8) is checked before the JSON is
+    parsed, from its top-level "format" (`_jobs.sniff`), and again after.
 
     A schedule keeps the device's `capabilities_version` it was written with
     (`ScheduleData.capabilities_version`), so the digest always survives a round trip, and
@@ -138,6 +138,9 @@ def loads(text: str) -> ScheduleData | DeviceSpec | dict[str, Any]:
         raise FormatError(f"expected a JSON string, got {type(text).__name__}")
     if len(text) > MAX_DOCUMENT_CHARS:
         raise FormatError(f"the document is longer than {MAX_DOCUMENT_CHARS} characters")
+    sniffed = _jobs.sniff(text)
+    if sniffed is not None:  # a job's or a result's cap, before the JSON is parsed
+        _jobs.check_size(len(text.encode("utf-8")), sniffed)
     doc = _parse(text)
     kind = _jobs.kind_of(doc)
     if kind is not None:

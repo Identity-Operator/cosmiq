@@ -98,8 +98,11 @@ How ∂y/∂slots comes back (`gradient=`):
   job asks for a vjp of zero cotangents, which the box answers without a reverse pass, so its
   forward is a gradient run: the values are the ones local autograd would differentiate.
   `probabilities()` (O = 2^N) and `correlation()` (O = N²) usually take this path. The
-  cotangents travel as JSON numbers, so they must be finite, and they count towards the job's
-  1 MiB.
+  cotangents travel as `ndarray` objects (8 bytes a value, about 11 in base64), so they must be
+  finite, and they count towards the job's 1 MiB: before the forward job is sent, the client
+  works out the size the backward job will have, and refuses a run whose backward job wouldn't
+  fit, naming how many rows would and the largest observable. Nothing is sent, so no box minutes
+  are spent on a gradient that couldn't come back.
 - `"jacobian"` and `"vjp"` choose; `"none"` asks for no gradient.
 
 No gradient comes back in shot mode, in samples-only mode, from an emulator with
@@ -161,13 +164,23 @@ and stays inside 1 MiB, so a very large evaluation takes several jobs, sent toge
   - the site's codes for a refused request (`NO_SESSION`, `RATE_LIMITED`, `PLAN_LIMIT`,
     `NO_CREDITS`, `CPU_OFF`, `UNAUTHORIZED`, ...), with `.status` the HTTP status;
   - the client's own: `network` (no answer after the retries), `tls`, `credentials`, `bad_url`,
-    `bad_response`, `session_failed` (the box failed to boot), `session_closed`,
-    `result_gone` (results are kept 24 hours after they are first fetched).
+    `bad_response` (including a reused session of the other kind), `session_failed` (the box
+    failed to boot), `session_closed`, `result_gone` (results are kept 24 hours after they are
+    first fetched), and `mismatched_result`.
 
-The client retries connection errors, 502, 503, 429 (waiting `Retry-After`) and an
-idempotency key still in flight, with a jittered backoff; never 504. Every submit carries one
-`Idempotency-Key`, reused on its retries, so a dropped answer never creates a second job: the
+**Every result is checked against its job**: its `job_digest` must be the sha256 of the job's
+bytes as sent (the site serves them byte for byte), and every job view must be the awaited
+job's. Anything else raises `mismatched_result`, and its values are never used.
+
+The client retries connection errors, 502, 503 and 429 (waiting `Retry-After`), with a
+jittered backoff, up to 9 attempts; an idempotency key still in flight (`409 IN_FLIGHT`) for at
+least 75 s, past the site's 60 s window; and a long-poll the site answers `503 BUSY` (its open
+waits are full) for up to 5 minutes, after each `Retry-After`. Never 504. Every submit carries
+one `Idempotency-Key`, reused on its retries, so a dropped answer never creates a second job: the
 replayed creation sends the client on to `GET /v1/jobs/{id}?wait=25`.
+
+**Long-polls never spin**: when one comes back in under a second with nothing new, the next
+request waits first, 0.25 s doubling up to 2 s, and anything new resets the wait.
 
 Every request is logged at DEBUG on `cosmiq.remote.http`, as `METHOD path -> status (seconds)`,
 without the key or any body: the request log.
@@ -190,8 +203,12 @@ as `schemas/job-1.json` and `schemas/result-1.json`.
 
 - **`cosmiq.job/1`** forbids unknown fields: a box that doesn't know one refuses the job,
   since a dropped option could silently change the physics. Seeds are decimal strings
-  (JavaScript can't hold integers above 2^53). A newer version is refused with "upgrade cosmiq
-  to ≥ X", X being the writer's version.
+  (JavaScript can't hold integers above 2^53), and `metadata` may hold no integer beyond ±2^53.
+  A vjp job's cotangents are nested numbers or `ndarray` objects (`f8`, shaped like their
+  values; cosmiq sends ndarrays), finite either way. A newer version is refused with "upgrade
+  cosmiq to ≥ X", X being the writer's version.
+- **The size caps** (1 MiB for a job, 8 MiB for a result) are checked on the UTF-8 bytes before
+  the JSON is parsed: `loads` reads the top-level `"format"` with a cheap scan first.
 - **`cosmiq.result/1`** ignores unknown fields, so an older client reads a newer box's result.
   Large outputs are `ndarray` objects, `{"dtype": "f8" | "u1", "shape": [...], "b64": ...}`, the
   base64 of the raw little-endian C-order buffer: NaN survives, which JSON numbers can't hold.
@@ -234,8 +251,12 @@ Remote `estimate` reads each group as its own run, with its own report.
   "job_id", "result"}` or `{"type": "error", "job_id", "code", "message", "details"}` per job.
   A job runs on `cuda:0` when CUDA is available and its target is `emu:gpu`, else on the CPU;
   the ready line's device says the same for the box's `--target` (without one, whenever CUDA is
-  available). SIGINT answers `interrupted` for the job in hand and ends the process; the parent
-  starts a new one. The parent enforces `limits.max_seconds`.
+  available). SIGINT answers `interrupted` for the job in hand and ends the process with 130;
+  between jobs it ends it with 130 and nothing more. Each line goes out whole: a SIGINT that
+  arrives meanwhile waits until it's written. A line that isn't a job (not JSON, nested too
+  deeply, too long) is answered `invalid_job`. Between jobs, the process gives CUDA's cached
+  memory back to the box. The parent starts a new process after a signal, and enforces the
+  lease's time limit.
 
 ## Against a local stack
 

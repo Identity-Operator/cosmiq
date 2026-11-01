@@ -2,6 +2,7 @@
 sessions, one request per warm step, retries that never duplicate a job, long-polls, error
 mapping, and the key and transport rules."""
 
+import io
 import json
 import logging
 import os
@@ -9,6 +10,7 @@ import socket
 import ssl
 import sys
 import urllib.error
+import urllib.request
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -301,7 +303,7 @@ def test_a_replayed_finished_job_is_read_once_more(site: FakeSite) -> None:
         job.result()
         client = box._client
         view = dict(site.view(site.jobs[job.id]))
-        ticket = _RemoteTicket(client, view, replayed=True)
+        ticket = _RemoteTicket(client, view, True, site.jobs[job.id]["result"]["job_digest"])
         before = len(site.requests)
         ticket.outcome(None)
         assert site.requests[before:] == [("GET", f"/v1/jobs/{job.id}?wait=0")]
@@ -594,7 +596,7 @@ def test_waiting_for_ready_reads_odd_views(caplog: pytest.LogCaptureFixture) -> 
     from cosmiq.remote._session import _RemoteTicket
 
     with pytest.raises(RemoteError, match="job view has no id"):
-        _RemoteTicket(client, {"status": "queued"}, False)
+        _RemoteTicket(client, {"status": "queued"}, False, "sha256:0")
 
 
 def test_a_failed_stop_on_exit(caplog: pytest.LogCaptureFixture) -> None:
@@ -688,3 +690,197 @@ def test_job_failures_map_to_the_clients_errors() -> None:
     assert str(RemoteError("x", code="c")) == "x (c)"
     assert cq.remote.local is not None
     assert probabilities is not None
+
+
+# --- after the 4a code audit -------------------------------------------------------------------
+
+
+def test_a_result_for_another_job_is_refused(site: FakeSite) -> None:
+    def other_digest(view: dict[str, Any]) -> dict[str, Any]:
+        if view.get("result"):
+            view["result"]["job_digest"] = "sha256:" + "0" * 64
+        return view
+
+    with open_box(site) as box:
+        site.tamper = other_digest
+        with pytest.raises(RemoteError, match="belongs to another job") as caught:
+            box.run(make(2)(), observables=[density()])
+        assert caught.value.code == "mismatched_result"
+        site.tamper = None
+        assert box.run(make(2)(), observables=[density()]).expectations["density"].shape == (1, 2)
+
+
+def test_a_view_of_another_job_is_refused(site: FakeSite) -> None:
+    site.run_jobs = False
+    with open_box(site) as box:
+        job = box.submit(make(2)(), observables=[density()])
+        site.tamper = lambda view: {**view, "id": "someone-else"}
+        for action in (job.status, job.result, job.cancel):
+            with pytest.raises(RemoteError, match="'someone-else' while job") as caught:
+                action()
+            assert caught.value.code == "mismatched_result"
+            assert caught.value.job_id == job.id
+        site.tamper = None
+
+
+def test_a_local_result_is_checked_too() -> None:
+    from cosmiq.remote._session import _LocalTicket
+
+    ticket = _LocalTicket({"format": "cosmiq.result/1", "job_digest": "sha256:1"}, "sha256:2")
+    with pytest.raises(RemoteError, match="belongs to another job"):
+        ticket.outcome(None)
+
+
+def test_quick_long_polls_back_off_and_reset_on_change(site: FakeSite, sleeps: list[float]) -> None:
+    site.run_jobs = False
+    with open_box(site) as box:
+        job = box.submit(make(2)(), observables=[density()])
+        site.script = {3: "running", 9: "run"}  # waits answered at once
+        sleeps.clear()
+        job.result()
+    assert sleeps == [0.25, 0.5, 0.25, 0.5, 1.0, 2.0, 2.0]
+    assert site.polls == 9
+
+
+def test_quick_session_polls_back_off(site: FakeSite, sleeps: list[float]) -> None:
+    site.stall = 3
+    sleeps.clear()
+    with open_box(site):
+        pass
+    assert sleeps == [0.25, 0.5, 1.0]
+
+
+def test_busy_long_polls_wait_their_retry_after(
+    site: FakeSite, sleeps: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    busy = {"error": {"code": "BUSY", "message": "too many open waits"}}
+    site.run_jobs = False
+    with open_box(site) as box:
+        job = box.submit(make(2)(), observables=[density()])
+        site.failures += [Failure("GET", "/v1/jobs/", 503, busy, {"Retry-After": "2"})] * 12
+        sleeps.clear()
+        assert job.status() == "queued"  # 12 BUSY answers: more than RETRIES, inside 5 minutes
+        assert sleeps == [2.0] * 12
+        monkeypatch.setattr(_http, "BUSY_SECONDS", 0.0)
+        site.failures.append(Failure("GET", "/v1/jobs/", 503, busy, {"Retry-After": "2"}))
+        with pytest.raises(RemoteError, match="too many open waits") as caught:
+            job.status()
+        assert (caught.value.code, caught.value.status) == ("BUSY", 503)
+
+
+def test_in_flight_is_retried_past_the_sites_window(
+    sleeps: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    flight = b'{"error": {"code": "IN_FLIGHT", "message": "still running"}}'
+    answers = [_Answer(409, flight, {"Retry-After": "2"}) for _ in range(15)]
+    client, _ = client_with(*answers, _Answer(201, b'{"id": "s"}'))
+    assert client.request("POST", "/v1/sessions", body={}).data == {"id": "s"}
+    assert sleeps == [2.0] * 15  # 30 s of Retry-After: past RETRIES, inside the 75 s
+    assert _http.IN_FLIGHT_SECONDS >= 70
+    monkeypatch.setattr(_http, "IN_FLIGHT_SECONDS", 0.0)
+    client, _ = client_with(_Answer(409, flight, {"Retry-After": "2"}))
+    with pytest.raises(RemoteError, match="still running"):
+        client.request("POST", "/v1/sessions", body={})
+
+
+def test_a_reused_session_of_another_kind_is_refused(site: FakeSite) -> None:
+    gpu = {"id": "s9", "target": "emu:gpu", "state": "ready", "marks": []}
+    site.failures.append(Failure("POST", "/v1/sessions", 200, gpu))
+    with pytest.raises(RemoteError, match="a session for emu:gpu, not emu:cpu") as caught:
+        open_box(site)
+    assert caught.value.code == "bad_response"
+    assert site.count("DELETE", "/v1/sessions") == 0  # someone else's box is left alone
+
+
+def _secrets_in_frames(error: BaseException, secret: str) -> list[str]:
+    """Every traceback frame's locals that show the secret, through the context chain too."""
+    found = []
+    seen: BaseException | None = error
+    while seen is not None:
+        frames = seen.__traceback__
+        while frames is not None:
+            if frames.tb_frame.f_code.co_filename == __file__:  # this test's own frame
+                frames = frames.tb_next
+                continue
+            for name, value in frames.tb_frame.f_locals.items():
+                shown = [repr(value)]
+                if isinstance(value, urllib.request.Request):
+                    shown.append(repr(value.header_items()))
+                if hasattr(value, "__dict__"):
+                    shown.append(repr(vars(value)))
+                if any(secret in text for text in shown):
+                    found.append(f"{frames.tb_frame.f_code.co_name}:{name}")
+            frames = frames.tb_next
+        seen = seen.__cause__ or seen.__context__
+    return found
+
+
+def test_no_traceback_frame_keeps_the_key(site: FakeSite, sleeps: list[float]) -> None:
+    secret = KEY.split("_", 2)[2]
+    failure = ssl.SSLCertVerificationError(1, "certificate verify failed")
+    failure.verify_message = "self-signed certificate"
+    cases = [
+        client_with(_Answer(200, b"{" + b" " * _http.MAX_BODY + b"}"))[0],
+        client_with(urllib.error.URLError(failure))[0],
+        client_with(failure)[0],
+        client_with(urllib.error.URLError(OSError("down")))[0],
+        client_with(_Answer(500, b'{"error": {"code": "X", "message": "boom"}}'))[0],
+    ]
+    for client in cases:
+        with pytest.raises(RemoteError) as caught:
+            client.request("GET", "/v1/sessions/x")
+        assert _secrets_in_frames(caught.value, secret) == []
+    with open_box(site) as box:
+        site.failures.append(Failure("POST", "/v1/jobs", 200, {"pad": "x" * (10 * 2**20)}))
+        with pytest.raises(RemoteError, match="larger than") as big:
+            box.run(make(2)(), observables=[density()])
+        assert _secrets_in_frames(big.value, secret) == []
+        site.failures.append(Failure("POST", "/v1/jobs", 500))
+        with pytest.raises(RemoteError) as refused:
+            box.run(make(2)(), observables=[density()])
+        assert _secrets_in_frames(refused.value, secret) == []
+
+
+def test_what_the_site_says_is_shown_safely(
+    site: FakeSite, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="cosmiq.remote")
+    site.boot = (("booting", "rented\x1b[2J"), ("ready", "up"))
+    with open_box(site) as box:
+        site.failures.append(
+            Failure(
+                "POST",
+                "/v1/jobs",
+                429,
+                {"error": {"code": "RATE\x07", "message": "slow\x1b[0m" + "!" * 3000}},
+            )
+        )
+        site.failures *= 9
+        with pytest.raises(RemoteError) as caught:
+            box.run(make(2)(), observables=[density()])
+    assert caught.value.code == "RATE?"
+    assert caught.value.message.startswith("slow?[0m!!!")
+    assert len(caught.value.message) == 2000
+    assert f"session {box.id}: rented?[2J" in [r.getMessage() for r in caplog.records]
+
+
+class _Broken(io.BytesIO):
+    def read(self, size: int | None = -1) -> bytes:
+        raise ConnectionResetError("gone mid-body")
+
+
+def test_an_error_answer_whose_body_breaks(sleeps: list[float]) -> None:
+    busy = urllib.error.HTTPError("u", 503, "busy", None, _Broken())  # type: ignore[arg-type]
+    client, opener = client_with(busy, _Answer(200, b'{"ok": 1}'))
+    assert client.request("GET", "/v1/jobs/x").data == {"ok": 1}
+    assert opener.calls == 2
+    assert len(sleeps) == 1
+
+
+def test_the_hatch_allows_loopback_and_rfc_1918_only() -> None:
+    for address in ("127.0.0.1", "10.2.3.4", "172.20.0.5", "192.168.1.9", "::1", "fd00::5"):
+        assert _http._local(address), address
+    unspecified = ".".join(["0"] * 4)
+    for address in ("169.254.1.1", unspecified, "198.18.0.1", "100.64.0.1", "8.8.8.8", "fe80::1"):
+        assert not _http._local(address), address
+    assert repr(_http.ApiKey("cq_SECRETPART_more", "x")) == "ApiKey('cq_…')"

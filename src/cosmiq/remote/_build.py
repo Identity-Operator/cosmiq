@@ -13,6 +13,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+import numpy as np
+import numpy.typing as npt
 import torch
 
 from cosmiq._errors import FormatError
@@ -29,7 +31,7 @@ from cosmiq.emulator._observables import (
     _Probabilities,
     _Projector,
 )
-from cosmiq.formats import _document, _jobs
+from cosmiq.formats import _canonical, _document, _jobs, _ndarray
 
 Target = Literal["emu:cpu", "emu:gpu"]
 Gradient = Literal["auto", "jacobian", "vjp", "none"]
@@ -60,18 +62,17 @@ class Request:
     cotangents, which the box answers without a reverse pass: so its forward is a gradient
     run, whose values are what local autograd would differentiate, bitwise."""
 
-    def vjp_job(self, cotangents: Mapping[str, Any], seeds: Sequence[str | None]) -> dict[str, Any]:
+    def vjp_job(
+        self, cotangents: Mapping[str, npt.ArrayLike], seeds: Sequence[str | None]
+    ) -> dict[str, Any]:
         """The vjp job for the backward pass: this job, its groups seeded as the forward run
-        drew (`seeds`, one per group, from the forward result's reports), with the
-        cotangents."""
+        drew (`seeds`, one per group, from the forward result's reports), with the cotangents
+        as ndarray objects."""
         groups = [
             {**group, "seed": seed} for group, seed in zip(self.job["groups"], seeds, strict=True)
         ]
-        return {
-            **self.job,
-            "groups": groups,
-            "gradient": {"kind": "vjp", "cotangents": dict(cotangents)},
-        }
+        encoded = {name: _ndarray.encode(values, "f8") for name, values in cotangents.items()}
+        return {**self.job, "groups": groups, "gradient": {"kind": "vjp", "cotangents": encoded}}
 
 
 def build(
@@ -204,10 +205,11 @@ def build(
         job["gradient"] = {
             "kind": "vjp",
             "cotangents": {
-                name: torch.zeros(batch, *shape, dtype=torch.float64).tolist()
+                name: _ndarray.encode(np.zeros((batch, *shape)), "f8")
                 for name, shape in shapes.items()
             },
         }
+        _backward_fits(job, shapes, batch)
     return Request(
         job,
         batch,
@@ -216,6 +218,29 @@ def build(
         emulator.samples_only,
         slots if kind is not None else None,
         kind,
+    )
+
+
+SEED_BYTES = 42
+"""The most a group's seed adds to the backward job: up to 39 digits and quotes, for null."""
+
+
+def _backward_fits(job: dict[str, Any], shapes: Mapping[str, tuple[int, ...]], batch: int) -> None:
+    """The vjp path's backward job is this job with real cotangents (ndarrays of the same
+    shapes, so the same size) and drawn seeds: refuse now, before the forward runs and costs
+    box minutes, when it can't fit the job cap (contracts §9)."""
+    size = len(_canonical.encode(job).encode("utf-8")) + SEED_BYTES * len(job["groups"])
+    if size <= _jobs.MAX_JOB_BYTES:
+        return
+    outputs = {name: math.prod(shape) for name, shape in shapes.items()}
+    largest = max(outputs, key=lambda name: outputs[name])
+    rows = max(0, batch * (_jobs.MAX_JOB_BYTES - 4096) // size)
+    listed = ", ".join(f"{name} {count}" for name, count in outputs.items())
+    raise FormatError(
+        f"this run's gradient takes the vjp path, whose backward job would be about {size} "
+        f"bytes, above the {_jobs.MAX_JOB_BYTES}-byte job cap: its cotangents are {batch} rows "
+        f"x the outputs a row ({listed}); fix: run at most about {rows} rows at a time, or "
+        f"drop or shrink the largest observable ({largest!r}); nothing was sent"
     )
 
 
