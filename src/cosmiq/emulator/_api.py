@@ -13,13 +13,14 @@ A run:
 """
 
 import contextlib
+import dataclasses
 import math
 import numbers
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -31,7 +32,7 @@ from cosmiq._schedule import Samples, Schedule
 from cosmiq._wire import CHANNEL_ORDER, ScheduleData
 from cosmiq.devices._registry import cached
 from cosmiq.devices._spec import DeviceSpec
-from cosmiq.emulator import _engine, _memory, _noise, _sampling
+from cosmiq.emulator import _engine, _hardware, _memory, _noise, _sampling
 from cosmiq.emulator._contracts import (
     Backend,
     EngineInfo,
@@ -65,7 +66,12 @@ _BACKENDS = ("auto", "torch-ref", "torch-kron", "triton")
 _PRECISIONS = ("auto", "single", "double")
 _GRADIENTS = ("auto", "adjoint", "checkpoint", "none")
 
-Noise = Literal["device"] | NoiseModel | None
+Noise = Literal["device", "hardware"] | NoiseModel | None
+
+FORWARD_ONLY = (
+    "noise='hardware' (T2, ramps, mid-sequence loss) is forward-only until Stage 6; for gradients"
+    " use noise='device'"
+)
 
 
 class EmulationResult:
@@ -213,8 +219,9 @@ class Emulator(torch.nn.Module):
           on its grid.
         - `observables`: what to measure, in expectation (exact over K trajectories).
         - `shots`: sample this many per row (shot mode).
-        - `noise`: None (ideal), "device" (every Stage 2 tier of the calibration), or a
-          `NoiseModel`.
+        - `noise`: None (ideal), "device" (every Stage 2 tier of the calibration),
+          "hardware" ("device" plus T2 by quantum jumps, the ramp filter and loss during the
+          sequence: forward only, on `split`), or a `NoiseModel`.
         - `trajectories`: K. Expectation mode: 100 by default. Shot mode: one per shot up to
           1,000, then shots spread over them. One whenever the noise draws nothing per
           trajectory.
@@ -240,6 +247,11 @@ class Emulator(torch.nn.Module):
         schedule, spec = _target(schedule, spec)
         step = spec.timing.clock_period if dt is None else _positive(dt, "dt")
         model = _model(noise, spec)
+        detach = self.samples_only or self.options.gradient == "none"
+        if model.hardware:
+            _hardware_method(self.options)
+            if not detach and _requires_grad(schedule, model, initial):
+                raise FormatError(FORWARD_ONLY)
         if keep_state and not model.is_empty:
             raise FormatError(
                 "keep_state is for noiseless runs: with noise, the state alone isn't what the "
@@ -248,7 +260,6 @@ class Emulator(torch.nn.Module):
             )
         if initial is not None:
             initial = _initial(initial, schedule, model, self.samples_only)
-        detach = self.samples_only or self.options.gradient == "none"
         with torch.no_grad() if detach else contextlib.nullcontext():
             return self._run(
                 schedule,
@@ -287,6 +298,10 @@ class Emulator(torch.nn.Module):
             raise FormatError("samples-only mode exposes no gradient, so no vjp")
         if self.options.gradient == "none":
             raise FormatError("this Emulator has gradient='none', so no vjp; fix: drop it")
+        if (isinstance(noise, str) and noise == "hardware") or (
+            isinstance(noise, NoiseModel) and noise.hardware
+        ):
+            raise FormatError(FORWARD_ONLY)
         if not isinstance(data, ScheduleData):
             raise TypeError(f"vjp needs a ScheduleData (formats.loads), not {type(data).__name__}")
         observables = _observables(observables)
@@ -384,6 +399,11 @@ class Emulator(torch.nn.Module):
             root=0 if root is None else root,
         )
         cells = _Cells.build(samples, draws, register.positions, device, initial)
+        hardware = _Hardware.of(model, draws, shots, k, cells, step, n_cells=samples.t.shape[0])
+        if hardware.ramp is not None:
+            cells = dataclasses.replace(
+                cells, omega=_hardware.ramp_filter(cells.omega, step, *hardware.ramp)
+            )
         if initial is not None:
             notes.append("the run started from the given state (initial=), not |g…g⟩")
         evaluators = [(o.name, o.bind(n_atoms, batch, device)) for o in observables]
@@ -392,9 +412,8 @@ class Emulator(torch.nn.Module):
 
         total = batch * k
         size = 1 << n_atoms
-        entries = [
-            (o.name, o.shape(n_atoms), o._weighted(draws.present is not None)) for o in observables
-        ]
+        varies = draws.present is not None or hardware.lost is not None
+        entries = [(o.name, o.shape(n_atoms), o._weighted(varies)) for o in observables]
         held, adding = _Sums.footprint(entries, batch, k)
         arrays = FRONT_END_ARRAYS + (READ_ARRAYS if any(o._full for o in observables) else 0)
         extra = (size * 8 * arrays if (evaluators or shots is not None) else 0) + adding
@@ -422,25 +441,29 @@ class Emulator(torch.nn.Module):
             false_negative=_float(readout[1]),
             samples_only=self.samples_only,
         )
+        engine = _engine_options(self.options, model)
+        presence = cells.present if hardware.lost is None else hardware.presence(cells.present)
 
         for index, (r0, r1) in enumerate(bounds):
 
             def piece(r0: int, r1: int, index: int = index) -> tuple[Any, ...]:
-                problem = cells.problem(r0, r1, step, spec.species.c6)
+                jumps = hardware.chunk(r0, r1, k, 0 if root is None else root, n_atoms, device)
+                problem = cells.problem(r0, r1, step, spec.species.c6, jumps)
                 # A checkpoint's backward recomputes this chunk, but the engine's backward
                 # fills in the first forward's EngineInfo (its node's), so that one is kept.
                 # The recompute takes that forward's steps (`_engine.repeat`), so it can't
                 # settle on another n_sub or order where the arithmetic isn't reproducible.
                 first = infos[index]
-                options = self.options if first is None else _engine.repeat(self.options, first)
+                options = engine if first is None else _engine.repeat(engine, first)
                 evolution = _engine.evolve(problem, options)
                 if first is None:
                     infos[index] = evolution.info
+                hardware.count(jumps)
                 state = evolution.state
                 if not evaluators and shots is None:
                     return (state, None, ())
                 p = _squared(state)
-                present = None if draws.present is None else cells.present[r0:r1]
+                present = None if not varies else presence[r0:r1]
                 reading = Readout(p, n_atoms, present, *readout)
                 values = tuple(evaluate(reading) for _, evaluate in evaluators)
                 return (state if keep_state else None, p.detach(), values)
@@ -461,12 +484,15 @@ class Emulator(torch.nn.Module):
                     b, t = divmod(r, k)
                     count = shots // k + (1 if t < shots % k else 0)
                     filled = None if draws.present is None else draws.present[r]
-                    rows[b].append(_sampling.sample(p[j], count, draws.seeds[r], filled, per_shot))
+                    lost = None if hardware.lost is None else hardware.lost[r]
+                    rows[b].append(
+                        _sampling.sample(p[j], count, draws.seeds[r], filled, per_shot, lost)
+                    )
             del p, values
 
         expectations, errors = sums.finish()
-        if draws.present is not None and any(weighted for _, _, weighted in entries):
-            notes += _never_present(draws.present, batch, k, register.labels)
+        if varies and any(weighted for _, _, weighted in entries):
+            notes += _never_present(presence.cpu(), batch, k, register.labels)
         probability = next(
             (expectations[o.name] for o in observables if o.name == "probabilities"), None
         )
@@ -483,6 +509,7 @@ class Emulator(torch.nn.Module):
                 for row in rows
             )
         used, unused = _accounting(model, has_local, shots is not None, notes)
+        notes += hardware.notes(batch * k)
         report = EmulationReport(
             device=spec.ref,
             torch_device=str(device),
@@ -636,7 +663,16 @@ class _Cells:
         ]
         return any(isinstance(t, torch.Tensor) and t.requires_grad for t in tensors)
 
-    def problem(self, r0: int, r1: int, dt: float, c6: float) -> Problem:
+    def problem(
+        self,
+        r0: int,
+        r1: int,
+        dt: float,
+        c6: float,
+        jumps: _hardware.Trajectories | None = None,
+    ) -> Problem:
+        """Rows [r0, r1)'s Problem; with `jumps` (noise="hardware"), its damping, callback and
+        drive masks too."""
         rows = self.rows[r0:r1]
         count = self.positions.shape[1]
         omega = self.omega.index_select(0, rows)[:, :, None]
@@ -645,6 +681,11 @@ class _Cells:
             driven = self.driven[r0:r1]
             factor = driven if factor is None else factor * driven
         omega = omega.expand(-1, -1, count) if factor is None else omega * factor[:, None, :]
+        damping = boundary = None
+        if jumps is not None:
+            omega = jumps.masked(omega)
+            boundary = jumps.boundary
+            damping = None if jumps.rates is None else jumps.damping(omega.device)
         detuning = self.detuning.index_select(0, rows)[:, :, None]
         if self.local is not None and self.weights is not None:
             felt = self.weights[None] if self.felt is None else self.felt[r0:r1]
@@ -659,7 +700,103 @@ class _Cells:
             positions=self.positions if self.jittered is None else self.jittered[r0:r1],
             c6=c6,
             initial=None if self.initial is None else self.initial.index_select(0, rows),
+            damping=damping,
+            boundary=boundary,
         )
+
+
+@dataclass
+class _Hardware:
+    """What `noise="hardware"` adds to a run (`_hardware`): T2's rates, the ramp filter (A, τ),
+    and the atoms lost during the sequence, [R, N] (None without loss); the jump counts."""
+
+    rates: _hardware.Rates | None
+    ramp: tuple[float, float] | None
+    lost: torch.Tensor | None
+    cells: int
+    dt: float
+    relaxations: int = 0
+    dephasings: int = 0
+
+    @classmethod
+    def of(
+        cls,
+        model: NoiseModel,
+        draws: Draws,
+        shots: int | None,
+        k: int,
+        cells: "_Cells",
+        dt: float,
+        *,
+        n_cells: int,
+    ) -> "_Hardware":
+        rates = _hardware.rates(model)
+        ramp = model._ramp if model.hardware else None
+        if ramp is not None and ramp[1] <= 0:
+            ramp = None
+        lost = None
+        probability = _hardware.mid_loss(model)
+        if probability > 0:
+            counts = [1] * len(draws.seeds)
+            if shots is not None:  # each trajectory's shots, as `_run` samples them
+                counts = [shots // k + (1 if r % k < shots % k else 0) for r in range(len(counts))]
+            lost = _hardware.lost_atoms(draws.seeds, counts, cells.present, probability)
+        return cls(rates, ramp, lost, n_cells, dt)
+
+    def presence(self, present: torch.Tensor) -> torch.Tensor:
+        """[R, N]: where an atom is read, present and not lost during the sequence."""
+        lost = cast(torch.Tensor, self.lost)
+        return present * (~lost).to(present.dtype).to(present.device)
+
+    def chunk(
+        self, r0: int, r1: int, k: int, root: int, atoms: int, device: torch.device
+    ) -> _hardware.Trajectories | None:
+        """Rows [r0, r1)'s jumps and losses, or None when neither T2 nor the loss acts."""
+        if self.rates is None and self.lost is None:
+            return None
+        return _hardware.Trajectories(
+            range(r0, r1),
+            k,
+            root,
+            atoms=atoms,
+            cells=self.cells,
+            dt=self.dt,
+            rates=self.rates,
+            lost=None if self.lost is None else self.lost[r0:r1],
+            device=device,
+        )
+
+    def count(self, jumps: _hardware.Trajectories | None) -> None:
+        if jumps is not None:
+            self.relaxations += jumps.relaxations
+            self.dephasings += jumps.dephasings
+
+    def notes(self, total: int) -> list[str]:
+        out = []
+        if self.rates is not None:
+            out.append(
+                "noise='hardware': T2 by quantum jumps (relaxation sqrt(1/T1)·|g><r|, dephasing "
+                "sqrt(2·dephasing_rate)·n), first order in the cell (a jump lands at the end of "
+                "the cell where its clock passes the threshold); the engine's error estimate is "
+                "the noiseless discretisation's, and the jumps' part is statistical (over the "
+                f"trajectories): {self.relaxations} relaxation and {self.dephasings} dephasing "
+                f"jumps over {total} trajectories"
+            )
+        if self.ramp is not None:
+            part, tau = self.ramp
+            share = "" if part == 1 else f" on {part:.4g} of it (the rest passes straight)"
+            out.append(
+                f"ramp.*: Ω through a first-order low-pass of τ = {tau * 1000:.4g} ns{share}, "
+                "averaged over each cell (noise='hardware')"
+            )
+        if self.lost is not None:
+            out.append(
+                "loss.sequence_probability (noise='hardware'): during the sequence, at a uniform "
+                "time; the atom is measured, put in g and its drive switched off, then reads as "
+                f"lost and expectations leave it out ({int(self.lost.sum())} atom(s) lost over "
+                f"{total} trajectories)"
+            )
+        return out
 
 
 # --- reductions -------------------------------------------------------------------------------
@@ -832,7 +969,35 @@ def _model(noise: object, spec: DeviceSpec) -> NoiseModel:
         return noise
     if isinstance(noise, str) and noise == "device":
         return NoiseModel.from_spec(spec)
-    raise FormatError(f"noise is None, 'device' or a NoiseModel, not {noise!r}")
+    if isinstance(noise, str) and noise == "hardware":
+        return NoiseModel.from_spec(spec, hardware=True)
+    raise FormatError(f"noise is None, 'device', 'hardware' or a NoiseModel, not {noise!r}")
+
+
+def _hardware_method(options: EngineOptions) -> None:
+    """`noise="hardware"` runs on split: krylov and dense refuse it."""
+    if options.method in ("krylov", "dense"):
+        raise FormatError(
+            f"noise='hardware' runs on method='split': T2's quantum jumps make each trajectory's "
+            f"evolution non-Hermitian, which {options.method} can't take; fix: method='auto' or "
+            "'split'"
+        )
+
+
+def _engine_options(options: EngineOptions, model: NoiseModel) -> EngineOptions:
+    """The engine's options: under `noise="hardware"`, method "auto" is split."""
+    if model.hardware and options.method == "auto":
+        return dataclasses.replace(options, method="split")
+    return options
+
+
+def _requires_grad(schedule: Schedule, model: NoiseModel, initial: object) -> bool:
+    """True when a run would take a gradient: grad on, and an input requires it."""
+    tensors: list[object] = [channel.values for channel in schedule.channels.values()]
+    tensors += [*model.values.values(), initial]
+    return torch.is_grad_enabled() and any(
+        isinstance(t, torch.Tensor) and t.requires_grad for t in tensors
+    )
 
 
 def _observables(observables: object) -> list[Observable]:
@@ -933,6 +1098,8 @@ def _accounting(
     for key in model.values:
         if key.startswith("local.") and not has_local:
             unused[key] = "this schedule has no local detuning"
+        elif key in _noise.RAMP_TIMES and not model.active(key):
+            unused[key] = "1 in this noise model: no shortfall, so no filter"
         elif key != "laser.waist" and not model.active(key):
             unused[key] = "0 in this noise model"
         else:
@@ -949,7 +1116,7 @@ def _accounting(
         f"addressed atom",
     }
     notes += [text for key, text in explained.items() if key in used]
-    if "loss.sequence_probability" in used and not shot_mode:
+    if "loss.sequence_probability" in used and not shot_mode and not model.hardware:
         notes.append(
             "loss.sequence_probability: no effect on expectation values, which leave lost "
             "atoms out (loss doesn't depend on the outcome)"

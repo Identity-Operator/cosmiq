@@ -67,7 +67,9 @@ def test_from_spec_reads_the_stage_2_keys_and_lists_the_rest() -> None:
         "ramp.rabi_correction_200ns",
     }
     assert "Stage 6" in model.unused["coherence.t1_rydberg"]
-    assert "Stage 5" in model.unused["ramp.rabi_correction_52ns"]
+    assert model.unused["ramp.rabi_correction_52ns"].startswith("opt-in: noise='hardware'")
+    assert model.unused["coherence.t1_rydberg"].startswith("opt-in: noise='hardware'")
+    assert not model.hardware
     assert not model.is_empty
     assert model.stochastic(has_local=False)
     ideal = NoiseModel.from_spec(get("cosmiq-ref-1-ideal"))
@@ -150,11 +152,13 @@ def test_values_are_checked_when_the_model_is_built(values: Any, message: str) -
 
 def test_a_model_by_hand() -> None:
     sigma = torch.tensor(0.02, dtype=torch.float32, requires_grad=True)
-    model = NoiseModel(
-        {"laser.amplitude_sigma": sigma, "coherence.t1_rydberg": 80, "spam.false_positive": 0}
-    )
+    with pytest.raises(
+        FormatError, match=r"coherence\.t1_rydberg: T2 and the ramp filter are opt-in"
+    ):
+        NoiseModel({"coherence.t1_rydberg": 80})
+    model = NoiseModel({"laser.amplitude_sigma": sigma, "spam.false_positive": 0})
     assert model.values["laser.amplitude_sigma"].dtype == F64  # type: ignore[union-attr]
-    assert model.unused == {"coherence.t1_rydberg": "T2 (Markovian) noise waits for Stage 6"}
+    assert model.unused == {}
     assert model.value("laser.waist") == 0.0
     assert model.active("laser.amplitude_sigma")
     assert not model.active("spam.false_positive")

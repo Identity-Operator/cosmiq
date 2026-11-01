@@ -60,6 +60,13 @@ def interaction_diagonal(positions: torch.Tensor, c6: float) -> torch.Tensor:
     return v
 
 
+def occupation_diagonal(weights: torch.Tensor) -> torch.Tensor:
+    """d(x) = Σᵢ weights[i]·sᵢ(x), [D] float64 from [N]: a damping's diagonal
+    (`Problem.damping`), by Kronecker-sum doubling."""
+    out = torch.empty(1, 1 << weights.shape[0], dtype=torch.float64, device=weights.device)
+    return bit_sum(weights.to(torch.float64)[None], out)[0]
+
+
 def local_field(positions: torch.Tensor, c6: float) -> float:
     """max_i Σ_j c6/|rᵢ - rⱼ|⁶: the most V can change when one atom flips."""
     return float(couplings(positions, c6).sum(-1).max())
@@ -112,13 +119,21 @@ def single_atom_u(
     return u * torch.polar(torch.ones_like(angle), angle)[..., None, None]
 
 
-def phase_factor(v: torch.Tensor, scale: float, dtype: torch.dtype) -> torch.Tensor:
+def phase_factor(
+    v: torch.Tensor, scale: float, dtype: torch.dtype, damping: torch.Tensor | None = None
+) -> torch.Tensor:
     """e^{-i·scale·V}, [P, D] in `dtype`. The angle is taken in float64 and reduced mod 2π
     before the cast, a chunk of at most `_precision.CHUNK` amplitudes at a time, so no
-    float64 D-array beyond V exists."""
+    float64 D-array beyond V exists. With `damping` ([D] float64, d(x) = Σᵢ Γᵢ·sᵢ(x)), the
+    factor of H_eff's anti-Hermitian part too: e^{-scale·(i·V + d/2)}, its magnitude
+    e^{-scale·d/2} (`Problem.damping`)."""
     out = torch.empty(v.shape, dtype=dtype, device=v.device)
     step = column_step(v.shape[0])
     for start in range(0, v.shape[-1], step):
         theta = torch.remainder(v[:, start : start + step] * scale, TWO_PI)
-        out[:, start : start + step] = torch.polar(torch.ones_like(theta), theta.neg_())
+        if damping is None:
+            magnitude = torch.ones_like(theta)
+        else:
+            magnitude = torch.exp(damping[start : start + step] * (-0.5 * scale)).expand_as(theta)
+        out[:, start : start + step] = torch.polar(magnitude, theta.neg_())
     return out

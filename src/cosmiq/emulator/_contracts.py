@@ -18,9 +18,33 @@ plus the interaction diagonal V = Σ_{i<j} c6/|rᵢ - rⱼ|⁶·sᵢsⱼ. An ato
 every cell stays in g and never interacts: that's how the front end masks out empty sites and
 badly prepared atoms. The `dense` method evolves exactly this cell model, and every other
 method converges to it.
+
+**The extension for `noise="hardware"`** (Stage 5a, contracts §A2): three things the front end
+turns the noise model into, so the engine still knows no calibration, channel or seed.
+
+- **Per-cell diagonal damping rates** (`Problem.damping`, [N], 1/µs): every cell evolves under
+  the non-Hermitian H_eff = H - (i/2)·Σᵢ damping[i]·nᵢ, the same rates in every cell (like V).
+  `split` folds the damping into its diagonal phase step as a magnitude,
+  exp(-½·Σᵢ damping[i]·sᵢ·c·τ) for a phase stage of weight c, and renormalises every row to its
+  initial norm at the end of every cell.
+- **A per-cell callback** (`Problem.boundary`): called at every cell boundary k = 0..n_t (k = 0
+  before the first cell, k = n_t after the last) with the state [B, D], in
+  `CONVENTIONS.state_order`, normalised when there's damping. It may change rows in place
+  (quantum jumps, projective measurements), leaving each row with its initial norm: the next
+  cell starts from what it leaves.
+- **Per-row drive masks starting at a cell** are `omega` = 0 from that cell on, for that row and
+  atom: the front end writes them into `omega`. With the callback having projected the atom on
+  g at the boundary before, it then stays in g, doesn't interact, and isn't damped (nᵢ = 0).
+
+A problem with damping or a callback runs on `split` only (`method="auto"` resolves to it;
+`krylov` and `dense` refuse the non-Hermitian evolution), not on Triton, and never with inputs
+that require grad (forward only until Stage 6). `split`'s error control runs on the problem
+without damping or callback and fixes n_sub; the run itself is a separate one at that n_sub,
+and `EngineInfo.error_estimate` is the noiseless discretisation's.
 """
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -57,6 +81,10 @@ class Problem:
     """rad·µm⁶/µs."""
     initial: torch.Tensor | None = None
     """[B, D] complex, normalised per row, or None for |g…g⟩. May require grad (Stage 3)."""
+    damping: torch.Tensor | None = None
+    """[N] float64, 1/µs, ≥ 0: each atom's damping rate (the module docstring), or None."""
+    boundary: Callable[[int, torch.Tensor], None] | None = field(default=None, compare=False)
+    """The per-cell callback (the module docstring), or None."""
 
     def __post_init__(self) -> None:
         if not (isinstance(self.dt, float) and math.isfinite(self.dt) and self.dt > 0):
@@ -101,6 +129,19 @@ class Problem:
                     f"initial must be {(batch, 2**atoms)}, got {tuple(initial.shape)}"
                 )
             devices.add(initial.device)
+        if self.damping is not None:
+            damping = self.damping
+            if not isinstance(damping, torch.Tensor) or damping.dtype != torch.float64:
+                raise FormatError("damping must be a float64 tensor")
+            if tuple(damping.shape) != (atoms,):
+                raise FormatError(f"damping must be [{atoms}], got {tuple(damping.shape)}")
+            if damping.requires_grad:
+                raise FormatError("damping is fixed numbers; it can't require grad")
+            if not bool(torch.isfinite(damping).all()) or bool((damping < 0).any()):
+                raise FormatError("damping must be finite and >= 0")
+            devices.add(damping.device)
+        if self.boundary is not None and not callable(self.boundary):
+            raise FormatError("boundary must be a callable (cell, state) -> None")
         if len(devices) != 1:
             raise FormatError(
                 f"every tensor must be on one device, got {sorted(map(str, devices))}"
@@ -127,6 +168,11 @@ class Problem:
     @property
     def n_atoms(self) -> int:
         return int(self.omega.shape[2])
+
+    @property
+    def open(self) -> bool:
+        """True with damping or a callback: an open-system (`noise="hardware"`) problem."""
+        return self.damping is not None or self.boundary is not None
 
 
 @dataclass(frozen=True)

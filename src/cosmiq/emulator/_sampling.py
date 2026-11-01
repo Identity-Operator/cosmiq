@@ -7,7 +7,8 @@ flip, in a fixed layout.
 
 Reading a shot, per atom:
 - an empty site (pre 0) reads 0, and its post image is 0;
-- a lost atom (`loss.sequence_probability`, at readout) reads 2, whatever its outcome;
+- a lost atom (`loss.sequence_probability`, at readout; or during the sequence under
+  `noise="hardware"`, the same atoms for the same seed) reads 2, whatever its outcome;
 - otherwise the outcome, flipped g -> r with ε and r -> g with ε' (T3);
 - post is 1 where the atom was seen in g: present, not lost, and read 0.
 
@@ -43,9 +44,12 @@ def sample(
     seed: int,
     present: torch.Tensor | None,
     readout: Readout,
+    lost: torch.Tensor | None = None,
 ) -> tuple[UInt8s, UInt8s, UInt8s]:
     """(labels, pre, post), each [shots, N] uint8, for one trajectory: `probabilities` is its
-    [D] float64 |ψ|², `present` its [N] filled sites (None: all)."""
+    [D] float64 |ψ|², `present` its [N] filled sites (None: all). `lost` ([N] bool,
+    `noise="hardware"`): the atoms the trajectory lost during the sequence, lost in every one of
+    its shots instead of the per-shot loss draw (whose uniforms keep their place)."""
     size = probabilities.shape[-1]
     count = size.bit_length() - 1
     u = uniforms(seed, shots * (1 + 2 * count))
@@ -63,14 +67,17 @@ def sample(
     if present is not None:
         filled = present.detach().cpu().numpy() > 0.5
     pre = np.broadcast_to(filled, (shots, count))
-    lost = pre & (loss_u.numpy() < readout.loss)
+    if lost is None:
+        gone = pre & (loss_u.numpy() < readout.loss)
+    else:
+        gone = pre & lost.detach().cpu().numpy()[None, :]
     flip = flip_u.numpy()
     read = np.where(bits == 1, flip >= readout.false_negative, flip < readout.false_positive)
-    seen = pre & ~lost
+    seen = pre & ~gone
     labels = np.where(seen & read, RYDBERG, GROUND).astype(np.uint8)
     post = (seen & ~read).astype(np.uint8)
     if readout.samples_only:
         labels = np.where(pre & (post == 0), RYDBERG, GROUND).astype(np.uint8)
     else:
-        labels[lost] = LOST
+        labels[gone] = LOST
     return labels, pre.astype(np.uint8), post

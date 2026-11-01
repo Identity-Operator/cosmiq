@@ -189,14 +189,22 @@ def test_the_constructor_checks_its_arguments(arguments: Any, error: Any, messag
         ({"seed": -1}, FormatError, "seed must be a whole number >= 0"),
         ({"seed": 1.5}, FormatError, "seed must be a whole number >= 0"),
         ({"keep_state": 1}, FormatError, "keep_state must be True or False"),
-        ({"noise": "lab"}, FormatError, "noise is None, 'device' or a NoiseModel, not 'lab'"),
+        (
+            {"noise": "lab"},
+            FormatError,
+            "noise is None, 'device', 'hardware' or a NoiseModel, not 'lab'",
+        ),
         ({"noise": "device", "keep_state": True}, FormatError, "keep_state is for noiseless"),
         (
             {"noise": NoiseModel({"spam.false_positive": 0.1}), "keep_state": True},
             FormatError,
             r"readout errors and loss\); fix: drop noise=",
         ),
-        ({"noise": np.array([1, 2])}, FormatError, r"noise is None, 'device' or a NoiseModel"),
+        (
+            {"noise": np.array([1, 2])},
+            FormatError,
+            r"noise is None, 'device', 'hardware' or a NoiseModel",
+        ),
     ],
 )
 def test_run_checks_its_arguments(arguments: Any, error: Any, message: str) -> None:

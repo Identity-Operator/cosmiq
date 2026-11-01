@@ -21,7 +21,7 @@ from cosmiq.emulator._contracts import (
     Problem,
 )
 from cosmiq.emulator._dense import check_size, evolve_dense, initial_state
-from cosmiq.emulator._hamiltonian import interaction_diagonal, local_field
+from cosmiq.emulator._hamiltonian import interaction_diagonal, local_field, occupation_diagonal
 from cosmiq.emulator._krylov import evolve_krylov
 from cosmiq.emulator._precision import (
     certificate_limit,
@@ -74,6 +74,8 @@ def evolve(problem: Problem, options: EngineOptions | None = None) -> Evolution:
     device = problem.omega.device
     dtype = storage_dtype(options.precision, device)
     grad = _needs_grad(problem)
+    if problem.open:
+        _check_open(options, grad)
     if grad and options.gradient == "none":
         raise FormatError("gradient='none', but some of the problem's inputs require grad")
     if grad and options.method == "krylov":
@@ -225,8 +227,9 @@ def _split_or_krylov(
     first = guesses[scheme.order]
     limit = N_SUB_MAX.get(device.type, N_SUB_MAX["cpu"])
     krylov = _need(problem, "krylov", "", dtype, False) <= budget.limit
-    # method auto without a gradient: past `limit` layers a cell, krylov instead (when it fits).
-    routed = options.method == "auto" and not grad and krylov
+    # method auto without a gradient: past `limit` layers a cell, krylov instead (when it fits),
+    # but never for an open problem (damping or a callback), which only split evolves.
+    routed = options.method == "auto" and not grad and krylov and not problem.open
     backend = _backend(options, problem, dtype, first * scheme.stages, estimator, notes)
     runs = list(probes)
 
@@ -261,19 +264,22 @@ def _split_or_krylov(
         )
         seconds = spent + choice.seconds
         return _krylov(problem, options, dtype, tol, budget, start, notes, v, seconds, runs)
-    # The kept run is a probe run: its own time is the forward's, not the error control's.
+    # The kept run is a probe run: its own time is the forward's, not the error control's. An
+    # open problem keeps none (its run is a separate one with damping and callback).
     kept = next(r for r in reversed(ours) if r.n == choice.n_sub)
-    seconds = spent + choice.seconds - kept.seconds
+    reused = 0.0 if problem.open else kept.seconds
+    seconds = spent + choice.seconds - reused
     coarse, fine = choice.pair
     notes.append(f"n_sub {choice.n_sub}: of the probe pair at {coarse} and {fine}")
     layers = choice.n_sub * scheme.stages
     if not choice.meets:
         why = _above(dtype, layers * problem.n_cells, "steps", choice.error, tol)
-        spent_all = seconds + kept.seconds  # nothing of this attempt is kept
+        spent_all = seconds + reused  # nothing of this attempt is kept
         if (
             _to_double(options, dtype)
             and options.method == "auto"
             and not grad
+            and not problem.open
             and atoms >= KRYLOV_SINGLE_FROM
             and krylov
         ):
@@ -310,7 +316,7 @@ def _split_or_krylov(
         scheme,
         choice.n_sub,
         v,
-        choice.state,
+        None if problem.open else choice.state,
     )
     info = evolution.info
     info.error_estimate, info.re_estimated, info.estimate_seconds = choice.error, True, seconds
@@ -376,6 +382,11 @@ def _backend(
     (the probes and the kept run all use it)."""
     if options.backend not in ("auto", "triton"):
         return estimator
+    if problem.open:  # backend="triton" is refused for it (`_check_open`)
+        notes.append(
+            f"backend auto: {estimator.name} (damping and a per-cell callback run on torch)"
+        )
+        return estimator
     use, why = _triton.gate(
         problem.omega.device,
         dtype,
@@ -407,7 +418,8 @@ def _main(
     run of its own (`options.n_sub` given); with a gradient, wrapped in the adjoint's
     Function."""
     atoms, device = problem.n_atoms, problem.omega.device
-    phases = _split.Phases.build(v, problem.dt / n_sub, dtype, scheme)
+    damping = None if problem.damping is None else occupation_diagonal(problem.damping)
+    phases = _split.Phases.build(v, problem.dt / n_sub, dtype, scheme, damping)
     mode = options.gradient
     steps_count = n_sub * scheme.stages * problem.n_cells
     sizes = {
@@ -467,7 +479,23 @@ def _main(
         )
         u = _split.scheme_u(omega, phase, detuning, problem.dt / n_sub, scheme)
         psi0 = initial_state(problem, dtype).detach()
-        state = _split.integrate(backend, u, psi0, phases, n_sub, scheme)
+        if problem.open:
+            notes.append(
+                f"damping and a per-cell callback: a run of its own at n_sub {n_sub}, cell by"
+                " cell (the error control ran without them)"
+            )
+            state = _split.integrate_cells(
+                backend,
+                u,
+                psi0,
+                phases,
+                n_sub,
+                scheme,
+                problem.boundary,
+                renormalise=problem.damping is not None,
+            )
+        else:
+            state = _split.integrate(backend, u, psi0, phases, n_sub, scheme)
         info = _info("split", backend.name, dtype, start, device, notes)
     info.n_sub, info.order = n_sub, scheme.order
     info.wall_seconds, info.peak_memory = time.perf_counter() - start, _peak(device)
@@ -657,6 +685,26 @@ def _check_options(options: EngineOptions) -> None:
                 f"n_sub fixes split's steps, so no error control meets a tol, got"
                 f" tol={options.tol!r}; fix: drop tol, or n_sub and order for the error control"
             )
+
+
+def _check_open(options: EngineOptions, grad: bool) -> None:
+    """An open problem (damping or a per-cell callback) runs forward, on split, on torch."""
+    if grad:
+        raise FormatError(
+            "damping and a per-cell callback (noise='hardware') are forward-only until Stage 6:"
+            " the problem's inputs can't require grad"
+        )
+    if options.method in ("krylov", "dense"):
+        raise FormatError(
+            f"method={options.method!r} can't run damping or a per-cell callback (noise="
+            "'hardware'): the evolution is non-Hermitian, which only split's diagonal step"
+            " takes; fix: method='split' or 'auto'"
+        )
+    if options.backend == "triton":
+        raise FormatError(
+            "backend='triton' doesn't run damping or a per-cell callback (noise='hardware'); fix:"
+            " backend='auto' or 'torch-kron'"
+        )
 
 
 def _needs_grad(problem: Problem) -> bool:

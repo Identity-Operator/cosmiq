@@ -1,0 +1,38 @@
+---
+features:
+  - |
+    ``Emulator.run(noise="hardware")``: ``noise="device"`` plus everything else the calibration
+    describes, forward only. **T2 by quantum jumps**: per atom, relaxation √(1/T1)·|g⟩⟨r|
+    (``coherence.t1_rydberg``; the atom returns to g and stays driven, as in Pulser's model)
+    and dephasing √(2·rate)·n (``coherence.dephasing_rate``, so the g-r coherence decays at the
+    rate, Pulser's convention). Each trajectory evolves under the non-Hermitian H_eff on
+    ``split`` (its damping is a magnitude on the diagonal phase step), is renormalised at every
+    cell, and jumps at the end of the cell where its float64 integrated-rate clock passes a
+    threshold E = -ln(u): first order in the cell, at most one jump per cell. **The ramp
+    filter**: the global amplitude through a first-order low-pass whose time constant comes
+    from the ``ramp.*`` corrections (cosmiq-ref-1: τ ≈ 25 ns). **Loss during the sequence**:
+    the atoms the T0 loss draw loses (the same atoms as under ``"device"`` for the same seed)
+    are measured at a uniform time, put in g and masked, then read as lost.
+  - |
+    ``NoiseModel(..., hardware=True)`` and ``NoiseModel.from_spec(spec, hardware=True)`` build
+    that model (a ``hardware`` property says so); ``scaled(f)`` scales the rates 1/T1 and the
+    dephasing rate and the ramp filter's time constant, and ``scaled(0)`` switches each off
+    without raising. A trajectory's jumps come from a new stream, ``"jumps"``, with a pinned
+    layout, so switching T2 off, or chunking a run, moves no other draw.
+upgrade:
+  - |
+    ``noise="device"`` and noiseless runs are unchanged, bitwise. A hand-built ``NoiseModel``
+    with ``coherence.*`` or ``ramp.*`` keys now needs ``hardware=True`` (they were kept as
+    unused before), and ``from_spec(include=...)`` naming those groups needs it too; without
+    it, the report lists them as unused with the reason "opt-in: noise='hardware'".
+  - |
+    ``noise="hardware"`` refuses inputs that require grad (and ``Emulator.vjp``) until Stage 6,
+    runs on ``method="split"`` only (``"auto"`` resolves to it; ``"krylov"`` and ``"dense"``
+    raise), and never on Triton. Its error control runs on the problem without the jumps; the
+    run itself is a separate one at that n_sub, about 1.7x the cost of a ``"device"`` run's
+    evolution, and its report says the jumps' part is statistical.
+other:
+  - |
+    The engine contract (``cosmiq.emulator._contracts``) gains per-atom damping rates and a
+    per-cell boundary callback; drive masks from a cell on are Ω = 0 there. The engine still
+    knows no calibration.

@@ -41,6 +41,7 @@ from cosmiq.emulator._precision import (
     PER_ATOM_ROUNDING_FOURTH,
     ROUNDING,
     ROUNDING_FOURTH,
+    column_step,
     renormalize,
     rounding_error,
     row_norms,
@@ -171,9 +172,16 @@ class Phases:
 
     @classmethod
     def build(
-        cls, v: torch.Tensor, tau: float, dtype: torch.dtype, scheme: Scheme = STRANG
+        cls,
+        v: torch.Tensor,
+        tau: float,
+        dtype: torch.dtype,
+        scheme: Scheme = STRANG,
+        damping: torch.Tensor | None = None,
     ) -> "Phases":
-        return cls({c: phase_factor(v, c * tau, dtype) for c in scheme.phase_weights})
+        """`damping` ([D], d(x) = Σᵢ Γᵢ·sᵢ(x)) adds H_eff's damping to every phase stage, as
+        a magnitude (`phase_factor`)."""
+        return cls({c: phase_factor(v, c * tau, dtype, damping) for c in scheme.phase_weights})
 
     def __getitem__(self, weight: float) -> torch.Tensor:
         return self.arrays[weight]
@@ -710,6 +718,19 @@ class Steps:
                 keep(j, runner.state)
         return runner.state
 
+    def cell(self, runner: Runner, cell: int) -> None:
+        """Cell `cell`'s steps on `runner`, whole: its first phase before them and its last
+        after, merged with neither neighbour, so a callback may act between cells
+        (`integrate_cells`)."""
+        first = cell * self.per_cell
+        last = first + self.per_cell - 1
+        for j in range(first, last + 1):
+            stage = j % self.stages
+            op = self.op(cell, self.weight[stage])
+            runner.step(
+                op, self.start if j == first else None, self.end if j == last else self.post[stage]
+            )
+
 
 def block_cells(backend: Backend, batch: int) -> int:
     """Cells a block of operands: BLOCK, or fewer when a cell's operands for the backward's
@@ -730,6 +751,49 @@ def integrate(
     steps = Steps(backend, u, phases, n_sub, psi0.dtype, scheme)
     with torch.no_grad():
         return finish(steps.forward(psi0.clone(), 0, steps.count), row_norms(psi0))
+
+
+def integrate_cells(
+    backend: Backend,
+    u: torch.Tensor,
+    psi0: torch.Tensor,
+    phases: Phases,
+    n_sub: int,
+    scheme: Scheme,
+    boundary: Callable[[int, torch.Tensor], None] | None,
+    *,
+    renormalise: bool,
+) -> torch.Tensor:
+    """ψ(T) from ψ₀ [B, D], without autograd, a cell at a time (an open-system `Problem`,
+    `_contracts`): `boundary(k, state)` at every cell boundary k = 0..n_t, after each cell's
+    renormalisation to ψ₀'s norms when `renormalise` (damped phases)."""
+    steps = Steps(backend, u, phases, n_sub, psi0.dtype, scheme)
+    norms = row_norms(psi0)
+    with torch.no_grad():
+        runner = backend.runner(psi0.clone())
+        if boundary is not None:
+            boundary(0, runner.state)
+        for cell in range(steps.n_cells):
+            steps.cell(runner, cell)
+            if renormalise:
+                _rescale(runner.state, norms)
+            if boundary is not None:
+                boundary(cell + 1, runner.state)
+        return finish(runner.state, norms)
+
+
+def _rescale(x: torch.Tensor, norms: torch.Tensor) -> None:
+    """x [R, D] scaled in place, row by row, to `norms` (float64, rows of norm 0 left alone):
+    `renormalize`, with the sum of squares in float64 a piece of columns at a time (an open
+    problem's per-cell renormalisation)."""
+    squares = torch.zeros(x.shape[0], dtype=torch.float64, device=x.device)
+    step = column_step(x.shape[0])
+    for start in range(0, x.shape[-1], step):
+        part = x[:, start : start + step]
+        squares += (part.real.to(torch.float64) ** 2 + part.imag.to(torch.float64) ** 2).sum(1)
+    now = squares.sqrt()
+    scale = torch.where(now > 0, norms / torch.where(now > 0, now, 1.0), 1.0)
+    x.mul_(scale.to(x.dtype)[:, None])
 
 
 def finish(state: torch.Tensor, norms: torch.Tensor) -> torch.Tensor:
