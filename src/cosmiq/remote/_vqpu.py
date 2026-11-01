@@ -1,0 +1,259 @@
+"""The virtual QPU on the client (Stage 5 contracts §A7): its targets' status, its jobs, and the
+site's signed receipts.
+
+- **A vQPU session** (`cq.remote.session("vqpu:cosmiq-ref-1")`) starts nothing: its runs take
+  `shots` and `clock` only, since the box owns every option that changes the physics (gaps/C
+  §5.10). Anything else is refused before it's sent (`vqpu_arguments`).
+- **`GET /v1/targets`** lists each target's status, queue, next window, calibration, shot clock,
+  emulated-atom cap and signing keys (`TargetStatus`).
+- **A receipt** is the site's signed statement beside a vQPU job's result: an ed25519 signature
+  over the RFC 8785 canonical JSON of `{"domain": "cosmiq.vqpu-receipt/1", ...}`. It proves that
+  the site accepted this result for this job from one of its pool boxes, not the computation
+  itself (pool boxes run on third-party hosts). `verify` checks it with the optional
+  `cosmiq[verify]` extra (`cryptography`).
+"""
+
+import base64
+import binascii
+import hashlib
+import importlib
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from types import MappingProxyType
+from typing import Any
+
+from cosmiq._errors import FormatError
+from cosmiq._version import __version__
+from cosmiq._wire import ScheduleData
+from cosmiq.formats import _canonical, _document, _jobs
+from cosmiq.remote._errors import RemoteError
+
+DOMAIN = "cosmiq.vqpu-receipt/1"
+"""The receipt's domain: what its signature is for."""
+RECEIPT_FIELDS = (
+    "domain",
+    "key_id",
+    "job_id",
+    "target",
+    "device_id",
+    "capabilities_version",
+    "calibration_id",
+    "emulator",
+    "job_digest",
+    "result_digest",
+    "queued_at",
+    "started_at",
+    "released_at",
+    "projected_seconds",
+    "clock",
+)
+CLOCKS = ("fast", "realistic")
+MAX_SECONDS = 3600
+"""A vQPU job's `limits.max_seconds`: the site's cap on one (Stage 5 plan §3.2)."""
+HONESTY = (
+    "the virtual QPU behaves like hardware and owns its physics (gaps/C §5.10): a run takes "
+    "shots= and clock= only"
+)
+
+
+@dataclass(frozen=True)
+class TargetStatus:
+    """A vQPU target as `GET /v1/targets` lists it. `status` is `online`, `calibrating`,
+    `maintenance` or `offline`; `next_window` is a maintenance window's (start, end), ISO 8601
+    UTC; `keys` are the site's receipt-signing keys, each `{"key_id", "public_key"` (base64 of
+    32 raw ed25519 bytes)`, "valid_from", "valid_until"}`, for `verify`."""
+
+    id: str
+    status: str
+    queue_depth: int
+    next_window: tuple[str, str] | None
+    calibration_id: str | None
+    shot_rate_hz: float
+    job_overhead_s: float
+    max_atoms: int
+    keys: tuple[Mapping[str, Any], ...]
+
+    @classmethod
+    def _from_view(cls, view: Mapping[str, Any]) -> "TargetStatus":
+        try:
+            window = view.get("next_window")
+            keys = view.get("keys") or []
+            return cls(
+                id=str(view["id"]),
+                status=str(view["status"]),
+                queue_depth=int(view["queue_depth"]),
+                next_window=None if window is None else (str(window["start"]), str(window["end"])),
+                calibration_id=None
+                if view.get("calibration_id") is None
+                else str(view["calibration_id"]),
+                shot_rate_hz=float(view["shot_rate_hz"]),
+                job_overhead_s=float(view["job_overhead_s"]),
+                max_atoms=int(view["max_atoms"]),
+                keys=tuple(MappingProxyType(dict(key)) for key in keys),
+            )
+        except (KeyError, TypeError, ValueError):
+            raise RemoteError(
+                "the site's target entry isn't what /v1/targets lists", code="bad_response"
+            ) from None
+
+
+def target_entry(answer: Mapping[str, Any], target: str) -> TargetStatus:
+    """The entry of `target` in a `GET /v1/targets` answer."""
+    targets = answer.get("targets")
+    for entry in targets if isinstance(targets, list) else []:
+        if isinstance(entry, Mapping) and entry.get("id") == target:
+            return TargetStatus._from_view(entry)
+    raise RemoteError(f"the site doesn't list {target} in /v1/targets", code="bad_response")
+
+
+def vqpu_arguments(arguments: Mapping[str, Any], session_emulator: object) -> tuple[int, str]:
+    """A vQPU run's (shots, clock), refusing everything else before it's sent: observables,
+    gradients, `initial`, `keep_state`, `noise`, `trajectories`, `dt`, `spec`, `emulator` and
+    `seed`. `cq.gradients.estimate` may pass the session's own emulator and no gradient."""
+    for name in ("observables", "seed", "noise", "trajectories", "dt", "spec", "initial"):
+        value = arguments.get(name)
+        empty = name == "observables" and isinstance(value, list | tuple) and not value
+        if value is not None and not empty:
+            raise FormatError(f"{name}= isn't taken by a vQPU run: {HONESTY}")
+    if arguments.get("keep_state", False) is not False:
+        raise FormatError(f"keep_state= isn't taken by a vQPU run: {HONESTY}")
+    if arguments.get("gradient", "auto") not in ("auto", "none"):
+        raise FormatError(f"gradient= isn't taken by a vQPU run (shots only): {HONESTY}")
+    emulator = arguments.get("emulator")
+    if emulator is not None and emulator is not session_emulator:
+        raise FormatError(f"emulator= isn't taken by a vQPU run: {HONESTY}")
+    shots = arguments.get("shots")
+    if (
+        isinstance(shots, bool)
+        or not isinstance(shots, int)
+        or not 1 <= shots <= (_jobs.MAX_VQPU_SHOTS)
+    ):
+        raise FormatError(
+            f"a vQPU run needs shots=, a whole number from 1 to {_jobs.MAX_VQPU_SHOTS} per row "
+            f"(each shot its own trajectory), not {shots!r}"
+        )
+    clock = arguments.get("clock")
+    clock = "fast" if clock is None else clock
+    if clock not in CLOCKS:
+        raise FormatError(f"clock is 'fast' or 'realistic', not {clock!r}")
+    return shots, clock
+
+
+def vqpu_job(
+    data: ScheduleData,
+    *,
+    target: str,
+    shots: int,
+    clock: str,
+    groups: Sequence[tuple[int, int]],
+) -> dict[str, Any]:
+    """A vQPU `cosmiq.job/1` (contracts §A5): the schedule, null seeds, the box's fixed
+    emulator and run, and the clock."""
+    device = target.removeprefix("vqpu:")
+    if data.device != device:
+        raise FormatError(
+            f"this schedule targets {data.device!r}, but the session is {target}; fix: target "
+            f"the program at {device!r} (program.to_target), which rounds and checks it"
+        )
+    return {
+        "format": _jobs.JOB_FORMAT,
+        "client": {"cosmiq": __version__, "frontend": "cosmiq"},
+        "target": target,
+        "session_id": None,
+        "payload": {"schedule": _document.document(data)},
+        "spec": None,
+        "groups": [{"start": start, "stop": stop, "seed": None} for start, stop in groups],
+        "observables": [],
+        "shots": shots,
+        "emulator": dict(_jobs.VQPU_EMULATOR),
+        "run": dict(_jobs.VQPU_RUN),
+        "gradient": None,
+        "limits": {"max_seconds": MAX_SECONDS},
+        "metadata": {},
+        "vqpu": {"clock": clock},
+    }
+
+
+# --- receipts ---------------------------------------------------------------------------------
+
+
+def verify(
+    view: Mapping[str, Any],
+    keys: Sequence[Mapping[str, Any]] | TargetStatus,
+    *,
+    job: Mapping[str, Any] | str | None = None,
+) -> dict[str, Any]:
+    """The receipt of a vQPU job's view (`GET /v1/jobs/{id}`), checked, in order: its domain;
+    that its `key_id` is one of `keys` (a target's `TargetStatus.keys`, or the list itself)
+    and valid at its `released_at`; the ed25519 signature over its canonical JSON (needs
+    `cosmiq[verify]`: an ImportError naming it otherwise); that its `result_digest` is the
+    view's result's; and, given the `job` sent (its document or canonical text), that its
+    `job_digest` is that job's. Returns the receipt, or raises RemoteError("bad_receipt")."""
+    receipt = view.get("receipt")
+    if not isinstance(receipt, Mapping):
+        raise _bad("the job view has no receipt (only a vQPU job's has one)")
+    receipt = dict(receipt)
+    if receipt.get("domain") != DOMAIN:
+        raise _bad(f"the receipt's domain isn't {DOMAIN!r}")
+    missing = [name for name in RECEIPT_FIELDS if name not in receipt]
+    if missing:
+        raise _bad(f"the receipt has no {missing[0]}")
+    listed = keys.keys if isinstance(keys, TargetStatus) else keys
+    key = next((k for k in listed if k.get("key_id") == receipt["key_id"]), None)
+    if key is None:
+        raise _bad(f"the receipt's key {receipt['key_id']!r} isn't among the site's keys")
+    released = _instant(receipt["released_at"], "released_at")
+    since = _instant(key.get("valid_from"), "the key's valid_from")
+    until = key.get("valid_until")
+    if released < since or (until is not None and released >= _instant(until, "valid_until")):
+        raise _bad(f"the key {receipt['key_id']!r} wasn't valid when the result was released")
+    _signature(receipt, view.get("signature"), key.get("public_key"))
+    result = view.get("result")
+    if not isinstance(result, Mapping) or _canonical.sha256(dict(result)) != receipt.get(
+        "result_digest"
+    ):
+        raise _bad("the receipt's result_digest isn't the digest of the view's result")
+    if job is not None:
+        text = job if isinstance(job, str) else _canonical.encode(dict(job))
+        sent = "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+        if receipt.get("job_digest") != sent:
+            raise _bad("the receipt's job_digest isn't the digest of the job sent")
+    return receipt
+
+
+def _signature(receipt: Mapping[str, Any], signature: object, public_key: object) -> None:
+    try:
+        ed25519 = importlib.import_module("cryptography.hazmat.primitives.asymmetric.ed25519")
+        exceptions = importlib.import_module("cryptography.exceptions")
+    except ImportError:
+        raise ImportError(
+            "checking a receipt's signature needs the cosmiq[verify] extra (cryptography): "
+            "pip install 'cosmiq[verify]'"
+        ) from None
+    try:
+        raw = base64.b64decode(str(public_key), validate=True)
+        signed = base64.b64decode(str(signature), validate=True)
+        key = ed25519.Ed25519PublicKey.from_public_bytes(raw)
+    except (binascii.Error, ValueError):
+        raise _bad("the receipt's signature or the site's key isn't base64 ed25519") from None
+    data = _canonical.encode(dict(receipt)).encode("utf-8")
+    try:
+        key.verify(signed, data)
+    except exceptions.InvalidSignature:
+        raise _bad("the receipt's signature doesn't verify with the site's key") from None
+
+
+def _instant(value: object, name: str) -> datetime:
+    """An ISO 8601 time with a zone (a trailing Z included), as an aware datetime."""
+    try:
+        found = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        raise _bad(f"the receipt's {name} isn't an ISO 8601 time") from None
+    if found.utcoffset() is None:
+        raise _bad(f"the receipt's {name} has no time zone")
+    return found.astimezone(UTC)
+
+
+def _bad(message: str) -> RemoteError:
+    return RemoteError(message, code="bad_receipt")

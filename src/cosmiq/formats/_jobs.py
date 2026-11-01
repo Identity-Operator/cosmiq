@@ -11,6 +11,9 @@
 - A job's payload is a schedule (Stage 4a) or a list of circuits (Stage 4b, contracts §10):
   the remote PennyLane device's tapes as data, single-qubit gates around analog blocks, each
   block a one-row `cosmiq.schedule/1` built on the laptop.
+- A `vqpu:*` target (Stage 5a, contracts §A5) is the virtual QPU: the box owns its physics, so
+  such a job carries exactly the fields `_check_vqpu` allows, and its result only shots, the
+  whitelisted reports and a `vqpu` block.
 """
 
 import math
@@ -70,6 +73,26 @@ MAX_OBSERVABLE_DEPTH = 16
 """Levels of one observable tree (a leaf alone is one)."""
 MAX_OBSERVABLE_NODES = 1024
 """Nodes of one observable tree."""
+VQPU_TARGETS = ("vqpu:cosmiq-ref-1", "vqpu:cosmiq-ref-1-ideal", "vqpu:cosmiq-ref-1-future")
+"""The virtual QPU's targets: `vqpu:` and a bundled device's id."""
+MAX_VQPU_SHOTS = 1000
+"""A vQPU job's shots per row: each shot is its own trajectory (`Emulator.run`'s K_MAX)."""
+VQPU_EMULATOR: dict[str, Any] = {
+    "precision": "double",
+    "method": "split",
+    "backend": "torch-kron",
+    "gradient": "none",
+    "tol": None,
+    "n_sub": None,
+    "order": None,
+    "samples_only": True,
+    "max_memory": None,
+}
+"""A vQPU job's `emulator`, exactly: complex128 and torch-kron until a priced CUDA check."""
+VQPU_RUN: dict[str, Any] = {"noise": "hardware", "trajectories": None, "dt": None}
+"""A vQPU job's `run`, exactly: the device's full noise, its clock, one trajectory per shot."""
+REPORT_WHITELIST = ("device", "dt", "n_cells", "shots", "calibration_id", "wall_seconds")
+"""What a vQPU result's reports keep."""
 GATES: dict[str, int] = {
     "RX": 1,
     "RY": 1,
@@ -543,10 +566,11 @@ class EmulatorModel(BaseModel):
 
 
 class RunModel(BaseModel):
-    """`Emulator.run`'s options: `noise` is the device's calibrated model by name, or off."""
+    """`Emulator.run`'s options: `noise` is the device's calibrated model by name ("device",
+    or "hardware" with T2, ramps and mid-sequence loss, forward only), or off."""
 
     model_config = _JOB
-    noise: Literal["device"] | None = None
+    noise: Literal["device", "hardware"] | None = None
     trajectories: int | None = Field(default=None, ge=1, le=MAX_TRAJECTORIES)
     dt: float | None = Field(default=None, gt=0)
 
@@ -579,6 +603,13 @@ def _default_limits() -> LimitsModel:
     return LimitsModel(max_seconds=DEFAULT_SECONDS)
 
 
+class VqpuModel(BaseModel):
+    """A vQPU job's own options: the shot clock (5b's site keeps it; D15)."""
+
+    model_config = _JOB
+    clock: Literal["fast", "realistic"] = "fast"
+
+
 class JobDocument(BaseModel):
     """`cosmiq.job/1`: one schedule to run on a session's box, with its observables, shots,
     per-row-group seeds, resolved emulator options and an optional gradient request."""
@@ -586,7 +617,13 @@ class JobDocument(BaseModel):
     model_config = _JOB
     format: Literal["cosmiq.job/1"]
     client: ClientModel
-    target: Literal["emu:cpu", "emu:gpu"]
+    target: Literal[
+        "emu:cpu",
+        "emu:gpu",
+        "vqpu:cosmiq-ref-1",
+        "vqpu:cosmiq-ref-1-ideal",
+        "vqpu:cosmiq-ref-1-future",
+    ]
     session_id: str | None = Field(default=None, min_length=1, max_length=64)
     payload: PayloadModel
     spec: DeviceSpec | None = None
@@ -598,9 +635,19 @@ class JobDocument(BaseModel):
     gradient: GradientModel | None = None
     limits: LimitsModel = Field(default_factory=_default_limits)
     metadata: dict[str, Any] = Field(default_factory=dict)
+    vqpu: VqpuModel | None = None
+
+    @property
+    def is_vqpu(self) -> bool:
+        """True for a `vqpu:*` target."""
+        return self.target in VQPU_TARGETS
 
     @model_validator(mode="after")
     def _rules(self) -> "JobDocument":
+        if self.is_vqpu:
+            _check_vqpu(self)
+        elif self.vqpu is not None:
+            raise ValueError(f"vqpu: only a vqpu:* target takes it (this job's is {self.target})")
         schedule = self.payload.schedule
         if schedule is None:
             _check_circuits(self)
@@ -717,7 +764,59 @@ def _detached(circuit: CircuitModel, k: int) -> None:
         )
 
 
+def _check_vqpu(job: JobDocument) -> None:
+    """A vQPU job carries exactly what contracts §A5 lists: the box owns every option that
+    changes the physics (gaps/C §5.10). Each refusal names the field and the rule."""
+    rule = "the virtual QPU owns its physics (gaps/C §5.10)"
+    device = job.target.removeprefix("vqpu:")
+    schedule = job.payload.schedule
+    if job.session_id is not None:
+        raise ValueError("session_id: a vqpu job has none (null): it runs on the shared queue")
+    if schedule is None:
+        raise ValueError("payload: a vqpu job carries a schedule, not circuits")
+    found = None if schedule.skeleton.device is None else schedule.skeleton.device.id
+    if found != device:
+        raise ValueError(
+            f"payload.schedule: its device is {found!r}, but the target is {job.target}; a vqpu "
+            "job runs a schedule built for the target's device"
+        )
+    if job.spec is not None:
+        raise ValueError(f"spec: a vqpu job has none (null): the device is the target's; {rule}")
+    if job.observables:
+        raise ValueError(
+            f"observables: a vqpu job has none ([]): it returns shots only, as hardware; {rule}"
+        )
+    if job.gradient is not None:
+        raise ValueError(f"gradient: a vqpu job has none (null): shots only; {rule}")
+    if job.shots is None or not 1 <= job.shots <= MAX_VQPU_SHOTS:
+        raise ValueError(
+            f"shots: a vqpu job takes 1 to {MAX_VQPU_SHOTS} shots per row (each shot its own "
+            f"trajectory), not {job.shots}"
+        )
+    seeded = [k for k, group in enumerate(job.groups) if group.seed is not None]
+    if seeded:
+        raise ValueError(
+            f"groups[{seeded[0]}].seed: a vqpu job's seeds are null: the box draws them from "
+            f"the site's lease; {rule}"
+        )
+    emulator = job.emulator.model_dump()
+    wrong = [key for key, value in VQPU_EMULATOR.items() if emulator[key] != value]
+    if wrong:
+        raise ValueError(
+            f"emulator.{wrong[0]}: a vqpu job's emulator is exactly {VQPU_EMULATOR}; {rule}"
+        )
+    run = job.run.model_dump()
+    wrong = [key for key, value in VQPU_RUN.items() if run[key] != value]
+    if wrong:
+        raise ValueError(f"run.{wrong[0]}: a vqpu job's run is exactly {VQPU_RUN}; {rule}")
+
+
 def _check_gradient(job: JobDocument, names: list[str]) -> None:
+    if job.run.noise == "hardware":
+        raise ValueError(
+            "noise='hardware' (T2, ramps, mid-sequence loss) is forward-only until Stage 6; "
+            "for a gradient use noise 'device'"
+        )
     if job.shots is not None:
         raise ValueError("a gradient is for expectation mode; drop shots or the gradient")
     if job.emulator.samples_only:
@@ -840,15 +939,16 @@ class EngineModel(BaseModel):
 
 class ReportModel(BaseModel):
     """One group's `EmulationReport`, its fields in JSON types (the seed a decimal string,
-    `standard_error` in the outputs, the engines' `EngineInfo` in `engines`)."""
+    `standard_error` in the outputs, the engines' `EngineInfo` in `engines`). A vQPU result's
+    reports keep only `REPORT_WHITELIST`, so the rest may be absent."""
 
     model_config = _RESULT
     device: str = Field(max_length=256)
-    torch_device: str = Field(max_length=64)
+    torch_device: str | None = Field(default=None, max_length=64)
     dt: float
     n_cells: int = Field(ge=0)
-    batch_size: int = Field(ge=1)
-    trajectories: int = Field(ge=1)
+    batch_size: int | None = Field(default=None, ge=1)
+    trajectories: int | None = Field(default=None, ge=1)
     shots: int | None = None
     shots_per_trajectory: int | None = None
     effective_sample_size: int | None = None
@@ -856,17 +956,30 @@ class ReportModel(BaseModel):
     noise_unused: dict[str, str] = Field(default_factory=dict)
     calibration_id: str | None = None
     seed: Seed | None = None
-    chunks: int = Field(ge=0)
-    checkpointed: bool
+    chunks: int = Field(default=0, ge=0)
+    checkpointed: bool = False
     wall_seconds: float
     notes: list[str] = Field(default_factory=list)
     engines: list[EngineModel] = Field(default_factory=list)
 
 
+class VqpuResult(BaseModel):
+    """A vQPU result's own block (contracts §A5): the device and calibration it ran, the
+    emulator behind it, the shots and the run's seconds."""
+
+    model_config = _RESULT
+    device_id: str = Field(max_length=128)
+    capabilities_version: str = Field(max_length=64)
+    calibration_id: str | None = Field(default=None, max_length=256)
+    emulator: str = Field(max_length=128)
+    shots_total: int = Field(ge=0)
+    run_seconds: float = Field(ge=0)
+
+
 class ResultDocument(BaseModel):
     """`cosmiq.result/1`: a job's outputs, the derivatives it asked for, one report per row
     group (a circuits job: per block run, none for gates alone), the box's versions, the run
-    time and any warnings."""
+    time and any warnings; a vQPU job's result also its `vqpu` block."""
 
     model_config = _RESULT
     format: Literal["cosmiq.result/1"]
@@ -877,6 +990,7 @@ class ResultDocument(BaseModel):
     reports: list[ReportModel] = Field(max_length=MAX_BLOCKS)
     run_seconds: float = Field(ge=0)
     warnings: list[str] = Field(default_factory=list)
+    vqpu: VqpuResult | None = None
 
     @model_validator(mode="after")
     def _reported(self) -> "ResultDocument":

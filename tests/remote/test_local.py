@@ -225,7 +225,7 @@ def test_arguments_are_checked_before_anything_is_sent() -> None:
         ({"dt": "0.004"}, FormatError, "dt must be a number"),
         ({"dt": -1.0}, FormatError, "positive and finite"),
         ({"spec": "cosmiq-ref-1"}, TypeError, "spec must be a DeviceSpec"),
-        ({"noise": "loud"}, FormatError, "noise is None, 'device' or a NoiseModel"),
+        ({"noise": "loud"}, FormatError, "noise is None, 'device', 'hardware' or a NoiseModel"),
         ({"trajectories": 2.5}, FormatError, "trajectories must be a whole number"),
     ]
     for options, kind, text in cases:

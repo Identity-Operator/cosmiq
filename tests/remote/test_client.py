@@ -104,7 +104,7 @@ def test_a_session_that_fails_to_boot_is_stopped(site: FakeSite) -> None:
 
 def test_session_arguments_are_checked_before_any_request(site: FakeSite) -> None:
     cases: list[tuple[dict[str, Any], str]] = [
-        ({"target": "qpu"}, "target is 'emu:cpu' or 'emu:gpu'"),
+        ({"target": "qpu"}, "target is one of 'emu:cpu', 'emu:gpu', 'vqpu:cosmiq-ref-1'"),
         ({"max_minutes": 0}, "max_minutes is a whole number"),
         ({"max_minutes": True}, "max_minutes is a whole number"),
         ({"idle_minutes": 1.5}, "idle_minutes is a whole number"),

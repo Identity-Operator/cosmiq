@@ -33,7 +33,9 @@ from cosmiq.emulator._observables import (
 )
 from cosmiq.formats import _canonical, _document, _jobs, _ndarray
 
-Target = Literal["emu:cpu", "emu:gpu"]
+Target = Literal[
+    "emu:cpu", "emu:gpu", "vqpu:cosmiq-ref-1", "vqpu:cosmiq-ref-1-ideal", "vqpu:cosmiq-ref-1-future"
+]
 Gradient = Literal["auto", "jacobian", "vjp", "none"]
 _GRADIENTS = ("auto", "jacobian", "vjp", "none")
 
@@ -394,12 +396,13 @@ def _noise(noise: object) -> str | None:
         if noise.is_empty:
             return None
         raise NotImplementedError(
-            "NoiseModel objects aren't carried by remote jobs yet; fix: noise='device' for the "
-            "device's calibrated model, or run locally with cq.Emulator().run(..., noise=model)"
+            "NoiseModel objects aren't carried by remote jobs yet; fix: noise='device' (or "
+            "'hardware') for the device's calibrated model, or run locally with "
+            "cq.Emulator().run(..., noise=model)"
         )
-    if isinstance(noise, str) and noise == "device":
-        return "device"
-    raise FormatError(f"noise is None, 'device' or a NoiseModel, not {noise!r}")
+    if isinstance(noise, str) and noise in ("device", "hardware"):
+        return noise
+    raise FormatError(f"noise is None, 'device', 'hardware' or a NoiseModel, not {noise!r}")
 
 
 def _count(value: object, name: str, top: int) -> int | None:

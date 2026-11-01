@@ -350,12 +350,20 @@
       "type": "object"
     },
     "ReportModel": {
-      "description": "One group's `EmulationReport`, its fields in JSON types (the seed a decimal string,\n`standard_error` in the outputs, the engines' `EngineInfo` in `engines`).",
+      "description": "One group's `EmulationReport`, its fields in JSON types (the seed a decimal string,\n`standard_error` in the outputs, the engines' `EngineInfo` in `engines`). A vQPU result's\nreports keep only `REPORT_WHITELIST`, so the rest may be absent.",
       "properties": {
         "batch_size": {
-          "minimum": 1,
-          "title": "Batch Size",
-          "type": "integer"
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Batch Size"
         },
         "calibration_id": {
           "anyOf": [
@@ -370,10 +378,12 @@
           "title": "Calibration Id"
         },
         "checkpointed": {
+          "default": false,
           "title": "Checkpointed",
           "type": "boolean"
         },
         "chunks": {
+          "default": 0,
           "minimum": 0,
           "title": "Chunks",
           "type": "integer"
@@ -470,14 +480,30 @@
           "title": "Shots Per Trajectory"
         },
         "torch_device": {
-          "maxLength": 64,
-          "title": "Torch Device",
-          "type": "string"
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Torch Device"
         },
         "trajectories": {
-          "minimum": 1,
-          "title": "Trajectories",
-          "type": "integer"
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Trajectories"
         },
         "wall_seconds": {
           "title": "Wall Seconds",
@@ -486,13 +512,8 @@
       },
       "required": [
         "device",
-        "torch_device",
         "dt",
         "n_cells",
-        "batch_size",
-        "trajectories",
-        "chunks",
-        "checkpointed",
         "wall_seconds"
       ],
       "title": "ReportModel",
@@ -583,9 +604,61 @@
       ],
       "title": "VjpValues",
       "type": "object"
+    },
+    "VqpuResult": {
+      "description": "A vQPU result's own block (contracts §A5): the device and calibration it ran, the\nemulator behind it, the shots and the run's seconds.",
+      "properties": {
+        "calibration_id": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Calibration Id"
+        },
+        "capabilities_version": {
+          "maxLength": 64,
+          "title": "Capabilities Version",
+          "type": "string"
+        },
+        "device_id": {
+          "maxLength": 128,
+          "title": "Device Id",
+          "type": "string"
+        },
+        "emulator": {
+          "maxLength": 128,
+          "title": "Emulator",
+          "type": "string"
+        },
+        "run_seconds": {
+          "minimum": 0,
+          "title": "Run Seconds",
+          "type": "number"
+        },
+        "shots_total": {
+          "minimum": 0,
+          "title": "Shots Total",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "device_id",
+        "capabilities_version",
+        "emulator",
+        "shots_total",
+        "run_seconds"
+      ],
+      "title": "VqpuResult",
+      "type": "object"
     }
   },
-  "description": "`cosmiq.result/1`: a job's outputs, the derivatives it asked for, one report per row\ngroup (a circuits job: per block run, none for gates alone), the box's versions, the run\ntime and any warnings.",
+  "description": "`cosmiq.result/1`: a job's outputs, the derivatives it asked for, one report per row\ngroup (a circuits job: per block run, none for gates alone), the box's versions, the run\ntime and any warnings; a vQPU job's result also its `vqpu` block.",
   "properties": {
     "box": {
       "$ref": "#/$defs/BoxModel"
@@ -641,6 +714,17 @@
       "minimum": 0,
       "title": "Run Seconds",
       "type": "number"
+    },
+    "vqpu": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/VqpuResult"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "warnings": {
       "items": {

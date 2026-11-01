@@ -18,6 +18,12 @@ A circuits job (contracts §10, the remote PennyLane device) goes to
 `cosmiq.pennylane._circuits`, which needs PennyLane on the box: without it, the job is
 refused with `unsupported_field`.
 
+A vQPU job (a `vqpu:*` target, Stage 5 contracts §A5) runs only with the site's `lease` (its
+seed and the emulated-atom cap): the schedule is rounded onto the device's grid and checked
+(`discretize`: a refusal is `constraint`), then each row group runs with `noise="hardware"`,
+samples-only, one trajectory per shot, seeded `child_seed(lease seed, "group", k)`. Its result
+holds shots without seeds, the reports' whitelist (`REPORT_WHITELIST`) and a `vqpu` block.
+
 It never raises for a bad job: errors come back as `{"error": {"code", "message",
 "details"}}` with the codes of contracts §4.4, the message a first line, without tracebacks or
 file paths. Only a signal (KeyboardInterrupt) gets through, for the job process to handle.
@@ -39,13 +45,16 @@ import numpy.typing as npt
 import torch
 
 from cosmiq._errors import ConstraintError, CosmiqError, FormatError, Violation
+from cosmiq._schedule import Schedule
 from cosmiq._version import __version__
 from cosmiq._wire import ScheduleData
 from cosmiq.devices._check import check
+from cosmiq.devices._discretize import discretize
 from cosmiq.devices._registry import available, cached
 from cosmiq.devices._spec import DeviceSpec
 from cosmiq.emulator import Emulator, correlation, density, diagonal, probabilities, projector
 from cosmiq.emulator._api import EmulationResult, _cotangent, _leaf_slots
+from cosmiq.emulator._noise import child_seed
 from cosmiq.emulator._observables import Observable
 from cosmiq.emulator._report import EmulationReport
 from cosmiq.formats import _canonical, _document, _jobs, _ndarray
@@ -105,22 +114,30 @@ def first_line(exception: BaseException) -> str:
     return f"{name}: {line}" if line else name
 
 
-def execute(job: Mapping[str, Any] | str) -> dict[str, Any]:
+def execute(
+    job: Mapping[str, Any] | str, *, lease: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
     """Run one `cosmiq.job/1` (a dict, or its JSON text) and return its `cosmiq.result/1`, or
     the error object `{"error": {"code", "message", "details"}}`. Never raises for a bad job
-    or a failed run (docs/remote.md)."""
+    or a failed run (docs/remote.md). `lease` is the site's `{"seed": "<decimal 63-bit>",
+    "max_atoms": n}`, which a vQPU job needs (and any other job ignores)."""
     started = time.perf_counter()
     fix = (
         "fewer rows or outputs per job, or take the vjp path (gradient='vjp': cotangents in, "
         "[B, S] back) instead of the Jacobian"
     )
+    vqpu = False
     try:
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             doc, digest = _received(job)
             checked = validated(doc)
             schedule = checked.payload.schedule
-            if schedule is None:
+            vqpu = checked.is_vqpu
+            if vqpu and schedule is not None:  # a vQPU job's payload is a schedule
+                fix = "fewer rows or shots per job"
+                result = _vqpu(checked, schedule, digest, lease)
+            elif schedule is None:
                 fix = (
                     "fewer circuits, measurements or trainable parameters per execution (the "
                     "Jacobian has a column per trainable gate angle and block slot)"
@@ -128,8 +145,11 @@ def execute(job: Mapping[str, Any] | str) -> dict[str, Any]:
                 result = _circuits(checked, digest)
             else:
                 result = _run(_prepare(checked, schedule), digest)
-        result["warnings"] = [clean(first_line_of(str(w.message))) for w in caught]
+        # A vQPU result carries nothing of the box's internals, its warnings included.
+        result["warnings"] = [] if vqpu else [clean(first_line_of(str(w.message))) for w in caught]
         result["run_seconds"] = time.perf_counter() - started
+        if vqpu:
+            result["vqpu"]["run_seconds"] = result["run_seconds"]
         size = len(_canonical.encode(result).encode("utf-8"))
     except RefusedError as refused:
         return error(refused.code, refused.message, refused.details)
@@ -314,15 +334,21 @@ def check_limits(data: ScheduleData, spec: DeviceSpec) -> None:
     except CosmiqError as failure:
         raise RefusedError("invalid_job", first_line(failure)) from None
     if violations:
-        lines = str(ConstraintError(violations)).splitlines()
-        if len(lines) > MAX_CONSTRAINT_LINES:
-            more = len(lines) - MAX_CONSTRAINT_LINES
-            lines = [*lines[:MAX_CONSTRAINT_LINES], f"… and {more} more lines"]
-        raise RefusedError(
-            "constraint",
-            "\n".join(lines),
-            {"rules": [v.rule for v in violations], "violations": _violations(violations)},
-        )
+        raise _constraint(violations)
+
+
+def _constraint(violations: Sequence[Violation]) -> RefusedError:
+    """A `constraint` refusal: ConstraintError's text (cut at MAX_CONSTRAINT_LINES lines),
+    every rule and violation in its details."""
+    lines = str(ConstraintError(list(violations))).splitlines()
+    if len(lines) > MAX_CONSTRAINT_LINES:
+        more = len(lines) - MAX_CONSTRAINT_LINES
+        lines = [*lines[:MAX_CONSTRAINT_LINES], f"… and {more} more lines"]
+    return RefusedError(
+        "constraint",
+        "\n".join(lines),
+        {"rules": [v.rule for v in violations], "violations": _violations(violations)},
+    )
 
 
 def _violations(violations: Sequence[Violation]) -> list[dict[str, Any]]:
@@ -504,6 +530,116 @@ def _shots(shots: Any) -> dict[str, Any]:
         "device": shots.device,
         "conventions_version": shots.conventions_version,
     }
+
+
+# --- the virtual QPU ------------------------------------------------------------------------
+
+
+MAX_SEED = 2**63
+"""A lease's seed is a decimal below this (63 bits)."""
+
+
+def _lease(lease: object) -> tuple[int, int]:
+    """The lease's (seed, max_atoms); `invalid_job` without one or when it's malformed."""
+    if lease is None:
+        raise RefusedError("invalid_job", "a vqpu job runs only with the site's lease")
+    if not isinstance(lease, Mapping):
+        raise RefusedError("invalid_job", 'the lease is an object: {"seed", "max_atoms"}')
+    seed, atoms = lease.get("seed"), lease.get("max_atoms")
+    if (
+        not (isinstance(seed, str) and re.fullmatch(r"0|[1-9][0-9]{0,18}", seed))
+        or int(seed) >= MAX_SEED
+    ):
+        raise RefusedError("invalid_job", "lease.seed is a decimal string of a 63-bit seed")
+    if isinstance(atoms, bool) or not isinstance(atoms, int) or atoms < 1:
+        raise RefusedError("invalid_job", "lease.max_atoms is a whole number >= 1")
+    return int(seed), atoms
+
+
+def _vqpu(
+    job: JobDocument, document: ScheduleDocument, digest: str, lease: object
+) -> dict[str, Any]:
+    """A vQPU job: the lease, the atom cap, `discretize`, then one hardware run per group."""
+    seed, max_atoms = _lease(lease)
+    data = schedule_data(document)
+    spec = device_for(job, data)
+    count = len(data.labels)
+    if count > max_atoms:
+        raise RefusedError(
+            "invalid_job",
+            f"the schedule has {count} atoms, above the virtual QPU's {max_atoms} (the "
+            "emulated atoms the site allows); fix: fewer atoms",
+            {"atoms": count, "max_atoms": max_atoms},
+        )
+    try:
+        rounded, _ = discretize(Schedule.from_data(data), spec)
+    except ConstraintError as failure:
+        raise _constraint(failure.violations) from None
+    except CosmiqError as failure:
+        raise RefusedError("invalid_job", first_line(failure)) from None
+    on_gpu = torch.cuda.is_available()
+    emulator = Emulator(  # complex128 and torch-kron, the job's own (VQPU_EMULATOR)
+        device="cuda:0" if on_gpu else None,
+        precision="double",
+        method="split",
+        backend="torch-kron",
+        gradient="none",
+        samples_only=True,
+    )
+    whole = rounded.to_data()
+    groups = list(job.groups) or [GroupModel(start=0, stop=data.batch_size, seed=None)]
+    shots = int(job.shots or 1)  # 1..1000: the job's rules
+    done = []
+    for k, group in enumerate(groups):
+        with torch.no_grad():
+            done.append(
+                emulator.run(
+                    rows(whole, group.start, group.stop),
+                    shots=shots,
+                    noise="hardware",
+                    trajectories=shots,
+                    seed=child_seed(seed, "group", k),
+                )
+            )
+    first = done[0].report
+    return {
+        "format": _jobs.RESULT_FORMAT,
+        "job_digest": digest,
+        "box": {
+            "cosmiq": __version__,
+            "torch": str(torch.__version__),
+            "torch_device": first.torch_device,
+            "capabilities_version": spec.device.capabilities_version,
+        },
+        "outputs": {
+            "expectations": {},
+            "standard_error": {},
+            "shots": [_unseeded(s) for result in done for s in (result.shots or ())],
+        },
+        "derivatives": None,
+        "reports": [_whitelisted(result.report) for result in done],
+        "vqpu": {
+            "device_id": spec.device.id,
+            "capabilities_version": spec.device.capabilities_version,
+            "calibration_id": spec.calibration.id,
+            "emulator": f"cosmiq {__version__}",
+            "shots_total": shots * data.batch_size,
+            "run_seconds": 0.0,
+        },
+    }
+
+
+def _unseeded(shots: Any) -> dict[str, Any]:
+    """A row's shots without their seed: the virtual QPU's seed stays on the box."""
+    row = _shots(shots)
+    del row["seed"]
+    return row
+
+
+def _whitelisted(report: EmulationReport) -> dict[str, Any]:
+    """A report's `REPORT_WHITELIST` fields only: no notes, engines, backend or seed."""
+    full = report_of(report)
+    return {key: full[key] for key in _jobs.REPORT_WHITELIST}
 
 
 def _derivatives(done: list[_Group], names: list[str], job: JobDocument) -> dict[str, Any] | None:

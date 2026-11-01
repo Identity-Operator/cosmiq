@@ -3,8 +3,12 @@ bound to 127.0.0.1: sessions that boot through marks, jobs run by `cosmiq.remote
 idempotency (required, replayed, refused when reused, in flight), long-polls, cancel and
 error bodies. Knobs drop a response after the request was processed, or answer a request
 with an error before it is, so the client's retries can be tested.
+
+Stage 5 (contracts §A7): vQPU jobs (no session; run with a lease whose seed the site draws),
+`GET /v1/targets`, and receipts beside each vQPU result, signed with a test ed25519 key.
 """
 
+import base64
 import hashlib
 import json
 import threading
@@ -16,9 +20,49 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+from cosmiq.formats import _canonical
 from cosmiq.remote import execute
 
 KEY = "cq_abcd1234_" + "s3cr3t-" * 6 + "X"  # 43 characters of secret
+SIGNING = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+"""The test site's receipt key (a fixed one: never a real key)."""
+KEY_ID = "test-key-1"
+PUBLIC = base64.b64encode(
+    SIGNING.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+).decode()
+
+
+def target(device: str = "cosmiq-ref-1") -> dict[str, Any]:
+    """A `/v1/targets` entry (contracts §A7)."""
+    return {
+        "id": f"vqpu:{device}",
+        "status": "online",
+        "queue_depth": 0,
+        "next_window": {"start": "2026-11-02T00:00:00Z", "end": "2026-11-02T01:00:00Z"},
+        "calibration_id": f"{device}/2026-10-31T00:00Z",
+        "shot_rate_hz": 2.0,
+        "job_overhead_s": 2.0,
+        "max_atoms": 20,
+        "keys": [
+            {
+                "key_id": "old-key",
+                "public_key": base64.b64encode(bytes(32)).decode(),
+                "valid_from": "2026-01-01T00:00:00Z",
+                "valid_until": "2026-06-01T00:00:00Z",
+            },
+            {
+                "key_id": KEY_ID,
+                "public_key": PUBLIC,
+                "valid_from": "2026-10-01T00:00:00Z",
+                "valid_until": None,
+            },
+        ],
+    }
+
+
 TERMINAL = ("completed", "failed", "cancelled", "expired")
 BOOT = (("booting", "rented"), ("booting", "image pulled"), ("ready", "worker up"))
 """Each GET of a booting session moves it one step: (state, the mark it adds)."""
@@ -56,6 +100,12 @@ class FakeSite:
         """Waits answered at once: on the n-th GET of a job, its status becomes this ("run"
         runs it)."""
         self.polls = 0
+        self.lease_seed = 1234567890123456789
+        """The seed the next vQPU job's lease carries (each job takes the next)."""
+        self.max_atoms = 20
+        self.targets: list[dict[str, Any]] = [
+            target(d) for d in ("cosmiq-ref-1", "cosmiq-ref-1-ideal")
+        ]
         self.stall = 0
         """The first `stall` session long-polls answer at once with nothing new."""
         self.condition = threading.Condition()
@@ -139,7 +189,13 @@ class FakeSite:
             job["attempt"] += 1
         if self.on_job is not None:
             self.on_job(job)
-        answer = execute(job["_body"])
+        vqpu = str(job["target"]).startswith("vqpu:")
+        lease = None
+        if vqpu:
+            with self.condition:
+                lease = {"seed": str(self.lease_seed), "max_atoms": self.max_atoms}
+                self.lease_seed += 1
+        answer = execute(job["_body"], lease=lease)
         with self.condition:
             if job["status"] == "running":
                 if "error" in answer:
@@ -153,6 +209,8 @@ class FakeSite:
                 else:
                     job["status"] = "completed"
                     job["result"] = answer
+                    if vqpu:
+                        job["receipt"], job["signature"] = receipt(job, answer)
                 job["completed_at"] = "2026-11-01T00:00:10Z"
             self.condition.notify_all()
 
@@ -208,6 +266,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if self.headers.get("Authorization") != f"Bearer {KEY}":
             self._send(401, _error("UNAUTHORIZED", "this API key isn't valid"))
+            return
+        if method == "GET" and urlsplit(self.path).path == "/v1/targets":
+            self._send(200, {"targets": site.targets})
             return
         parts = urlsplit(self.path)
         query = {k: v[-1] for k, v in parse_qs(parts.query).items()}
@@ -359,7 +420,10 @@ class _Handler(BaseHTTPRequestHandler):
             return 400, _error("INVALID_JOB", "format must be cosmiq.job/1"), None
         with site.condition:
             session = site.sessions.get(str(body.get("session_id")))
-            if (
+            vqpu = str(body.get("target")).startswith("vqpu:")
+            if vqpu and body.get("session_id") is not None:
+                return 400, _error("INVALID_JOB", "a vqpu job has no session"), None
+            if not vqpu and (
                 session is None
                 or session["state"] != "ready"
                 or session["target"] != body.get("target")
@@ -367,7 +431,7 @@ class _Handler(BaseHTTPRequestHandler):
                 return 409, _error("NO_SESSION", "no live session of yours with that id"), None
             job = {
                 "id": str(uuid.uuid4()),
-                "session_id": session["id"],
+                "session_id": None if session is None else session["id"],
                 "target": body["target"],
                 "status": "queued",
                 "attempt": 0,
@@ -423,3 +487,28 @@ class _Handler(BaseHTTPRequestHandler):
 
 def _public(session: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in session.items() if not k.startswith("_")}
+
+
+def receipt(job: dict[str, Any], result: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """A vQPU job's receipt and its signature (contracts §A7), as the site writes them."""
+    block = result["vqpu"]
+    body = job["_body"]
+    written = {
+        "domain": "cosmiq.vqpu-receipt/1",
+        "key_id": KEY_ID,
+        "job_id": job["id"],
+        "target": job["target"],
+        "device_id": block["device_id"],
+        "capabilities_version": block["capabilities_version"],
+        "calibration_id": block["calibration_id"],
+        "emulator": block["emulator"],
+        "job_digest": result["job_digest"],
+        "result_digest": _canonical.sha256(json.loads(json.dumps(result))),
+        "queued_at": "2026-11-01T00:00:05Z",
+        "started_at": "2026-11-01T00:00:06Z",
+        "released_at": "2026-11-01T00:00:10Z",
+        "projected_seconds": 2.0 + block["shots_total"] / 2.0,
+        "clock": (body.get("vqpu") or {}).get("clock", "fast"),
+    }
+    signed = SIGNING.sign(_canonical.encode(written).encode("utf-8"))
+    return written, base64.b64encode(signed).decode()

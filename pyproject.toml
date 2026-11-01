@@ -39,6 +39,12 @@ dependencies = [
 pennylane = [
   "pennylane>=0.45,<0.47; sys_platform != 'darwin' or platform_machine != 'x86_64'",
 ]
+# Checking the virtual QPU's signed receipts (Stage 5, `cq.remote.verify`): cryptography,
+# Apache-2.0 OR BSD-3-Clause (D5). Its last Intel-Mac wheels are 48.x.
+verify = [
+  "cryptography>=42,<49; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+  "cryptography>=42; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+]
 
 [project.entry-points."pennylane.plugins"]
 "cosmiq.emulator" = "cosmiq.pennylane:EmulatorDevice"
@@ -61,6 +67,9 @@ dev = [
   "reno>=4.1",
   "build>=1.2",
   "twine>=6.0",
+  # The verify extra's, so the receipt tests run everywhere (tests/remote/test_vqpu.py).
+  "cryptography>=42,<49; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+  "cryptography>=42; sys_platform != 'darwin' or platform_machine != 'x86_64'",
 ]
 # Test-only: validate our exports with the upstreams' own schemas and simulators (CI job
 # "upstream"). Apache-2.0 / BSD (D5). Not installed by default: `uv sync --group upstream`.

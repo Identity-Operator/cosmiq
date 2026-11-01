@@ -103,7 +103,7 @@ def per_group(doc: Mapping[str, Any], request: Request) -> list[EmulationResult]
                 None,
                 expectations,
                 shots,
-                _single(read.model.reports[index], errors),
+                _single(read.model.reports[index], errors, group),
                 probabilities=expectations.get("probabilities"),
                 samples_only=request.samples_only,
             )
@@ -165,7 +165,7 @@ def _report(
     reports = result.reports
     first = reports[0]
     if len(reports) == 1:
-        return _single(first, errors)
+        return _single(first, errors, groups[0])
     notes = list(first.notes)
     for group, report in zip(groups[1:], reports[1:], strict=True):
         seed = "none" if report.seed is None else report.seed
@@ -176,11 +176,11 @@ def _report(
         notes += [note for note in report.notes if note not in first.notes]
     return EmulationReport(
         device=first.device,
-        torch_device=first.torch_device,
+        torch_device=first.torch_device or "",
         dt=first.dt,
         n_cells=first.n_cells,
-        batch_size=sum(r.batch_size for r in reports),
-        trajectories=first.trajectories,
+        batch_size=sum(_rows(r, g) for r, g in zip(reports, groups, strict=True)),
+        trajectories=_trajectories(first),
         shots=first.shots,
         shots_per_trajectory=first.shots_per_trajectory,
         effective_sample_size=first.effective_sample_size,
@@ -197,15 +197,28 @@ def _report(
     )
 
 
-def _single(report: ReportModel, errors: Mapping[str, torch.Tensor]) -> EmulationReport:
-    """One group's report, as its run's EmulationReport."""
+def _rows(report: ReportModel, group: Mapping[str, Any]) -> int:
+    """A group's rows: its report's batch size, or (a vQPU's whitelisted report) its span."""
+    return report.batch_size if report.batch_size is not None else group["stop"] - group["start"]
+
+
+def _trajectories(report: ReportModel) -> int:
+    """A report's K, or (a vQPU's whitelisted report) one trajectory per shot."""
+    return report.trajectories if report.trajectories is not None else report.shots or 1
+
+
+def _single(
+    report: ReportModel, errors: Mapping[str, torch.Tensor], group: Mapping[str, Any]
+) -> EmulationReport:
+    """One group's report, as its run's EmulationReport (a vQPU's whitelisted report filled
+    in from the job: its rows, a trajectory per shot, no torch device)."""
     return EmulationReport(
         device=report.device,
-        torch_device=report.torch_device,
+        torch_device=report.torch_device or "",
         dt=report.dt,
         n_cells=report.n_cells,
-        batch_size=report.batch_size,
-        trajectories=report.trajectories,
+        batch_size=_rows(report, group),
+        trajectories=_trajectories(report),
         shots=report.shots,
         shots_per_trajectory=report.shots_per_trajectory,
         effective_sample_size=report.effective_sample_size,

@@ -1425,7 +1425,7 @@
     },
     "RunModel": {
       "additionalProperties": false,
-      "description": "`Emulator.run`'s options: `noise` is the device's calibrated model by name, or off.",
+      "description": "`Emulator.run`'s options: `noise` is the device's calibrated model by name (\"device\",\nor \"hardware\" with T2, ramps and mid-sequence loss, forward only), or off.",
       "properties": {
         "dt": {
           "anyOf": [
@@ -1443,7 +1443,10 @@
         "noise": {
           "anyOf": [
             {
-              "const": "device",
+              "enum": [
+                "device",
+                "hardware"
+              ],
               "type": "string"
             },
             {
@@ -1852,6 +1855,23 @@
       ],
       "title": "VjpRequest",
       "type": "object"
+    },
+    "VqpuModel": {
+      "additionalProperties": false,
+      "description": "A vQPU job's own options: the shot clock (5b's site keeps it; D15).",
+      "properties": {
+        "clock": {
+          "default": "fast",
+          "enum": [
+            "fast",
+            "realistic"
+          ],
+          "title": "Clock",
+          "type": "string"
+        }
+      },
+      "title": "VqpuModel",
+      "type": "object"
     }
   },
   "additionalProperties": false,
@@ -1992,10 +2012,24 @@
     "target": {
       "enum": [
         "emu:cpu",
-        "emu:gpu"
+        "emu:gpu",
+        "vqpu:cosmiq-ref-1",
+        "vqpu:cosmiq-ref-1-ideal",
+        "vqpu:cosmiq-ref-1-future"
       ],
       "title": "Target",
       "type": "string"
+    },
+    "vqpu": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/VqpuModel"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     }
   },
   "required": [

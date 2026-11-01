@@ -10,6 +10,9 @@
 - `local()`: the same API in this process, through `execute`, for tests and offline work.
 - `execute(job)`: the pure function a box answers a `cosmiq.job/1` with.
 - `cq.gradients.estimate(..., emulator=box)`: SPSA and finite differences in one job.
+- `session("vqpu:cosmiq-ref-1")`: the virtual QPU (Stage 5): shots only, the device's full
+  noise, the site's seed; `status()` is its `TargetStatus`, and `verify` checks a job's signed
+  receipt (the `cosmiq[verify]` extra).
 """
 
 from cosmiq.remote._errors import RemoteError
@@ -22,6 +25,7 @@ from cosmiq.remote._session import (
     local,
     session,
 )
+from cosmiq.remote._vqpu import TargetStatus, verify
 
 __all__ = [
     "LocalSession",
@@ -29,7 +33,9 @@ __all__ = [
     "RemoteJob",
     "RemoteSession",
     "SessionStatus",
+    "TargetStatus",
     "execute",
     "local",
     "session",
+    "verify",
 ]

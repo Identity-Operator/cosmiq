@@ -78,7 +78,7 @@ def test_a_line_longer_than_a_job_is_refused_whole(monkeypatch: pytest.MonkeyPat
 
 
 def test_a_signal_ends_the_job_as_interrupted(monkeypatch: pytest.MonkeyPatch) -> None:
-    def interrupted(job: Any) -> Any:
+    def interrupted(job: Any, *, lease: Any = None) -> Any:
         raise KeyboardInterrupt
 
     monkeypatch.setattr(_execute, "execute", interrupted)

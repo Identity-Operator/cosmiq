@@ -4,6 +4,9 @@
 A run builds a `cosmiq.job/1` (`_build`), sends it (one `POST /v1/jobs?wait=25`, or an
 `execute` call), reads the result (`_decode`) and, when a gradient came back or will, attaches
 the expectations to the caller's graph (`_bridge`).
+
+A `vqpu:*` session (Stage 5 contracts §A7, `_vqpu`) starts nothing: its runs take shots and the
+clock only, its jobs carry no session and null seeds, and its submitted jobs have receipts.
 """
 
 import dataclasses
@@ -16,7 +19,7 @@ import time
 import urllib.parse
 import uuid
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from types import TracebackType
 from typing import Any, Literal
@@ -32,7 +35,7 @@ from cosmiq.emulator._api import Noise
 from cosmiq.emulator._observables import Observable
 from cosmiq.formats import _canonical, _jobs
 from cosmiq.formats import dumps as dump_document
-from cosmiq.remote import _bridge, _http
+from cosmiq.remote import _bridge, _http, _vqpu
 from cosmiq.remote._build import Request, Target, build, circuits_job
 from cosmiq.remote._decode import Decoded, decode, per_group
 from cosmiq.remote._errors import RemoteError
@@ -45,12 +48,15 @@ from cosmiq.remote._http import (
     resolve_key,
     resolve_url,
 )
+from cosmiq.remote._vqpu import TargetStatus
 
 TERMINAL = ("completed", "failed", "cancelled", "expired")
 """A job's final statuses."""
 ENDED = ("stopping", "stopped", "failed")
 """A session's states after which it won't become ready."""
 TARGETS = ("emu:cpu", "emu:gpu")
+VQPU_TARGETS = _jobs.VQPU_TARGETS
+"""`vqpu:` and a bundled device's id: the virtual QPU (Stage 5)."""
 QUICK = 1.0
 """Seconds: a long-poll answered faster than this with nothing new means the next one waits."""
 PACE_FIRST = 0.25
@@ -106,6 +112,10 @@ class _Ticket(ABC):
 
     @abstractmethod
     def outcome(self, timeout: float | None) -> dict[str, Any]: ...
+
+    def view(self) -> Mapping[str, Any]:
+        """The job's latest view from the site (none in this process)."""
+        return {}
 
     @abstractmethod
     def cancel(self) -> str: ...
@@ -189,6 +199,9 @@ class _RemoteTicket(_Ticket):
     def cancel(self) -> str:
         return str(self._get("POST", f"/v1/jobs/{self.id}/cancel").get("status"))
 
+    def view(self) -> Mapping[str, Any]:
+        return self._view
+
 
 def finished(view: Mapping[str, Any], job_id: str) -> dict[str, Any]:
     """A terminal job view's result, or its failure raised."""
@@ -258,11 +271,17 @@ def _violations(details: object, message: str) -> list[Violation]:
 
 class RemoteJob:
     """A submitted job (`submit`): `result()` waits for it and returns the `EmulationResult`,
-    detached from any graph."""
+    detached from any graph. A vQPU job also has the site's signed `receipt()`."""
 
-    def __init__(self, ticket: _Ticket, request: Request) -> None:
+    def __init__(
+        self,
+        ticket: _Ticket,
+        request: Request,
+        keys: Callable[[], Sequence[Mapping[str, Any]]] | None = None,
+    ) -> None:
         self._ticket = ticket
         self._request = request
+        self._keys = keys
 
     @property
     def id(self) -> str:
@@ -283,6 +302,23 @@ class RemoteJob:
         """Cancel the job: a queued one at once, a running one at its next heartbeat. Returns
         its status."""
         return self._ticket.cancel()
+
+    def receipt(self, *, verify: bool = True) -> dict[str, Any]:
+        """A vQPU job's receipt, once it's done (waiting as `result()` does): the site's
+        signed statement that it accepted this result for this job (`cq.remote.verify`, which
+        `verify=True` runs with the target's keys, fetched once per session, and this job's
+        digest). Raises RemoteError("bad_receipt") when it doesn't verify, FormatError for a job
+        that isn't a vQPU job's."""
+        if self._keys is None or self._request.job.get("target") not in VQPU_TARGETS:
+            raise FormatError("only a vQPU job (a vqpu:* session's) has a receipt")
+        self._ticket.outcome(None)
+        view = self._ticket.view()
+        if not verify:
+            receipt = view.get("receipt")
+            if not isinstance(receipt, Mapping):
+                raise RemoteError("the job view has no receipt", code="bad_receipt")
+            return dict(receipt)
+        return _vqpu.verify(view, self._keys(), job=self._request.job)
 
     def __repr__(self) -> str:
         return f"RemoteJob(id={self.id!r})"
@@ -366,7 +402,16 @@ class _Session(ABC):
     @abstractmethod
     def _start(self, job: dict[str, Any], *, wait: bool) -> _Ticket: ...
 
+    def _vqpu_target(self) -> str | None:
+        """The vQPU target this session runs on, or None."""
+        return None
+
     def _request(self, schedule: object, arguments: dict[str, Any], detached: bool) -> Request:
+        target = self._vqpu_target()
+        if target is not None:
+            return self._vqpu_request(schedule, arguments, target)
+        if arguments.pop("clock", None) is not None:
+            raise FormatError("clock= is the virtual QPU's: a vqpu:* session takes it")
         emulator = arguments.pop("emulator") or self.emulator
         if not isinstance(emulator, Emulator):
             raise TypeError(f"emulator must be a cq.Emulator, not {type(emulator).__name__}")
@@ -381,6 +426,23 @@ class _Session(ABC):
             warned=self._warned,
             **arguments,
         )
+
+    def _vqpu_request(self, schedule: object, arguments: dict[str, Any], target: str) -> Request:
+        """A vQPU run's job: shots and the clock, everything else refused (`_vqpu`)."""
+        shots, clock = _vqpu.vqpu_arguments(arguments, self.emulator)
+        if isinstance(schedule, Schedule):
+            data = schedule.to_data()
+        elif isinstance(schedule, ScheduleData):
+            data = schedule
+        else:
+            raise TypeError(
+                f"run needs a Schedule (a program's output) or a ScheduleData, not "
+                f"{type(schedule).__name__}"
+            )
+        groups = arguments.get("groups")
+        spans = [(0, data.batch_size)] if groups is None else [(a, b) for a, b, _ in groups]
+        job = _vqpu.vqpu_job(data, target=target, shots=shots, clock=clock, groups=spans)
+        return Request(job, data.batch_size, (), {}, True)
 
     def run(
         self,
@@ -397,6 +459,7 @@ class _Session(ABC):
         gradient: Literal["auto", "jacobian", "vjp", "none"] = "auto",
         initial: torch.Tensor | None = None,
         keep_state: bool = False,
+        clock: Literal["fast", "realistic"] | None = None,
     ) -> EmulationResult:
         """`Emulator.run(schedule, ...)`, on the session's box. The arguments are
         `Emulator.run`'s, with `emulator` for its options (default: the session's).
@@ -410,7 +473,13 @@ class _Session(ABC):
         gradient back.
 
         Not carried yet (NotImplementedError, with the local alternative): `initial`,
-        `keep_state`, NoiseModel objects (`noise="device"` is), `diagonal(fn)`."""
+        `keep_state`, NoiseModel objects (`noise="device"` and `"hardware"` are), `diagonal(fn)`.
+
+        On a vQPU session (`session("vqpu:...")`), a run takes `shots` (1 to 1,000 per row) and
+        `clock` ("fast", the default, or "realistic") only: the box owns the physics, so every
+        other argument raises FormatError before anything is sent. It returns shots (their
+        `seed` None: the site's seed stays on the box), no expectations, and the reports'
+        whitelist."""
         request = self._request(
             schedule,
             {
@@ -425,6 +494,7 @@ class _Session(ABC):
                 "gradient": gradient,
                 "initial": initial,
                 "keep_state": keep_state,
+                "clock": clock,
             },
             detached=False,
         )
@@ -469,9 +539,10 @@ class _Session(ABC):
         gradient: Literal["auto", "jacobian", "vjp", "none"] = "auto",
         initial: torch.Tensor | None = None,
         keep_state: bool = False,
+        clock: Literal["fast", "realistic"] | None = None,
     ) -> RemoteJob:
         """`run`'s job, sent without waiting: a `RemoteJob`, whose `result()` is detached
-        from any graph (so no gradient is asked for)."""
+        from any graph (so no gradient is asked for). A vQPU job's has a `receipt()`."""
         request = self._request(
             schedule,
             {
@@ -486,10 +557,15 @@ class _Session(ABC):
                 "gradient": gradient,
                 "initial": initial,
                 "keep_state": keep_state,
+                "clock": clock,
             },
             detached=True,
         )
-        return RemoteJob(self._start(request.job, wait=False), request)
+        return RemoteJob(self._start(request.job, wait=False), request, self._receipt_keys())
+
+    def _receipt_keys(self) -> Callable[[], Sequence[Mapping[str, Any]]] | None:
+        """How a vQPU job's receipt gets its keys; None for other sessions."""
+        return None
 
     def _vjp(self, request: Request, forward: Decoded) -> _bridge.Pullback:
         """The vjp path's backward pass: a second job, the cotangents in, ∂L/∂slots back,
@@ -596,66 +672,98 @@ class LocalSession(_Session):
 
 class RemoteSession(_Session):
     """A session on the user's own box (`cq.remote.session(...)`): a context manager that
-    stops the box on exit unless `keep=True`."""
+    stops the box on exit unless `keep=True`. On a `vqpu:*` target it's the virtual QPU's
+    handle instead: it starts and stops nothing, and its runs take shots and the clock only."""
 
     def __init__(
         self,
         client: Client,
-        view: dict[str, Any],
+        view: dict[str, Any] | None,
         *,
         target: Target,
         keep: bool,
-        max_minutes: int,
+        max_minutes: int | None,
     ) -> None:
         super().__init__(None)
-        session_id = view.get("id")
-        if not isinstance(session_id, str) or not session_id:
-            raise RemoteError("the site's session view has no id", code="bad_response")
         self._client = client
-        self._view = view
         self._keep = keep
-        self._max_seconds = min(_jobs.MAX_SECONDS, max_minutes * 60)
         self._closed = False
-        self._id = session_id
         self._target_name: Target = target
+        self._keys: tuple[Mapping[str, Any], ...] | None = None
+        if target in VQPU_TARGETS:
+            self._view: dict[str, Any] = {}
+            self._id = ""
+            self._max_seconds = _vqpu.MAX_SECONDS
+            # Shots only (cq.gradients.estimate reads it): the job's emulator is the box's.
+            self.emulator = Emulator(samples_only=True, precision="double", gradient="none")
+            return
+        session_id = None if view is None else view.get("id")
+        if view is None or not isinstance(session_id, str) or not session_id:
+            raise RemoteError("the site's session view has no id", code="bad_response")
+        self._view = view
+        self._max_seconds = min(_jobs.MAX_SECONDS, int(max_minutes or 1) * 60)
+        self._id = session_id
 
     @property
     def id(self) -> str:
-        """The session's id (a UUID)."""
+        """The session's id (a UUID); "" on a vQPU target, which has none."""
         return self._id
 
     @property
     def target(self) -> Target:
-        """ "emu:cpu" or "emu:gpu"."""
+        """ "emu:cpu", "emu:gpu" or a "vqpu:..." target."""
         return self._target_name
 
     def _target(self, emulator: Emulator) -> Target:
         return self.target
 
+    def _vqpu_target(self) -> str | None:
+        return self._target_name if self._target_name in VQPU_TARGETS else None
+
     def _identity(self) -> tuple[str | None, int]:
-        return self.id, self._max_seconds
+        return (None if self._vqpu_target() else self.id), self._max_seconds
+
+    def _receipt_keys(self) -> Callable[[], Sequence[Mapping[str, Any]]] | None:
+        if self._vqpu_target() is None:
+            return None
+
+        def keys() -> Sequence[Mapping[str, Any]]:
+            if self._keys is None:  # once per session
+                self.status()
+            return self._keys or ()
+
+        return keys
 
     def _start(self, job: dict[str, Any], *, wait: bool) -> _Ticket:
         if self._closed:
-            raise RemoteError(f"session {self.id} is closed", code="session_closed")
+            raise RemoteError(f"session {self.id or self.target} is closed", code="session_closed")
         text = dump_document(job)  # checked before it leaves: a refusal here costs nothing
         response = self._client.request(
             "POST", f"/v1/jobs?wait={WAIT if wait else 0}", body=text, idempotency=idempotency_key()
         )
         return _RemoteTicket(self._client, response.data, response.replayed, digest_of(text))
 
-    def status(self) -> SessionStatus:
-        """The session as the site sees it now."""
+    def status(self) -> SessionStatus | TargetStatus:
+        """The session as the site sees it now; on a vQPU target, the target's entry in
+        `GET /v1/targets` (a `TargetStatus`: its status, queue, next window, calibration,
+        shot clock, atom cap and receipt keys)."""
+        target = self._vqpu_target()
+        if target is not None:
+            entry = _vqpu.target_entry(self._client.request("GET", "/v1/targets").data, target)
+            self._keys = entry.keys
+            return entry
         self._view = self._client.request("GET", f"/v1/sessions/{self.id}").data
         return SessionStatus._from_view(self._view)
 
     def close(self) -> None:
-        """Stop the session's box (`DELETE /v1/sessions/{id}`). Jobs can't be sent after."""
+        """Stop the session's box (`DELETE /v1/sessions/{id}`). Jobs can't be sent after. A
+        vQPU session stops nothing: it only stops sending."""
         if self._closed:
             return
-        self._view = self._client.request("DELETE", f"/v1/sessions/{self.id}").data
+        if self._vqpu_target() is None:
+            self._view = self._client.request("DELETE", f"/v1/sessions/{self.id}").data
+            log.info("session %s: stopping", self.id)
         self._closed = True
-        log.info("session %s: stopping", self.id)
 
     def _wait_ready(self) -> None:
         """Long-poll the session until it's ready, logging each boot mark."""
@@ -710,6 +818,8 @@ class RemoteSession(_Session):
             log.warning("session %s: couldn't stop it after an error", self.id)
 
     def __repr__(self) -> str:
+        if self._vqpu_target() is not None:
+            return f"RemoteSession(target={self.target!r})"
         state = self._view.get("state")
         return f"RemoteSession(id={self.id!r}, target={self.target!r}, state={state!r})"
 
@@ -717,7 +827,7 @@ class RemoteSession(_Session):
 def session(
     target: Target,
     *,
-    max_minutes: int,
+    max_minutes: int | None = None,
     idle_minutes: int | None = None,
     tier: str | None = None,
     keep: bool = False,
@@ -727,18 +837,42 @@ def session(
     """Open (or reuse) a session on your own box and wait until it's ready, logging its boot
     marks on the "cosmiq.remote" logger (D45: no job runs without one).
 
-    - `target`: "emu:cpu" or "emu:gpu";
-    - `max_minutes`: the longest it may run (your plan's limit caps it); `idle_minutes`: stop
-      it after that long without a job (your plan's idle stop caps it); `tier`: a GPU tier
-      (default: your plan's lowest);
+    - `target`: "emu:cpu" or "emu:gpu"; or the virtual QPU, "vqpu:cosmiq-ref-1" (or its
+      "-ideal" and "-future" siblings);
+    - `max_minutes` (required for "emu:*"): the longest it may run (your plan's limit caps
+      it); `idle_minutes`: stop it after that long without a job (your plan's idle stop caps
+      it); `tier`: a GPU tier (default: your plan's lowest);
     - `keep`: leave the box running when the `with` block ends (default: stop it);
     - `api_key`: else `COSMIQ_API_KEY`, else ~/.config/cosmiq/credentials (mode 600);
     - `url`: the site, else `COSMIQ_URL`, else https://identityoperator.com.
 
     The box is billed in minutes, as Code Studio's are; a job that runs again after its worker
-    was lost costs the minutes it takes again (docs/remote.md)."""
+    was lost costs the minutes it takes again (docs/remote.md).
+
+    A "vqpu:*" session is the virtual QPU's shared queue: it takes no `max_minutes`,
+    `idle_minutes` or `tier` (TypeError), starts nothing and sends nothing until a run."""
+    if isinstance(target, str) and target in VQPU_TARGETS:
+        for name, value in (
+            ("max_minutes", max_minutes),
+            ("idle_minutes", idle_minutes),
+            ("tier", tier),
+        ):
+            if value is not None:
+                raise TypeError(
+                    f"session({target!r}) takes no {name}: the virtual QPU is a shared queue, "
+                    "not a box of your own"
+                )
+        if not isinstance(keep, bool):
+            raise FormatError(f"keep must be True or False, not {keep!r}")
+        client = Client(resolve_url(url), resolve_key(api_key))
+        return RemoteSession(client, None, target=target, keep=keep, max_minutes=None)
     if target not in TARGETS:
-        raise FormatError(f"target is 'emu:cpu' or 'emu:gpu', not {target!r}")
+        targets = ", ".join(repr(t) for t in (*TARGETS, *VQPU_TARGETS))
+        raise FormatError(f"target is one of {targets}, not {target!r}")
+    if max_minutes is None:
+        raise TypeError(
+            f"session({target!r}) needs max_minutes= (D45: a box runs for a bound time)"
+        )
     max_minutes = _minutes(max_minutes, "max_minutes")
     body: dict[str, Any] = {"target": target, "max_minutes": max_minutes}
     if idle_minutes is not None:
