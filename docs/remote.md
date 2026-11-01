@@ -46,11 +46,11 @@ Certificates.command" in its folder under `/Applications`: cosmiq's error says s
 
 ```python
 box = cq.remote.session(
-    "emu:cpu",          # or "emu:gpu"
-    max_minutes=60,     # the longest the box may run; your plan's limit caps it
-    idle_minutes=10,    # stop it after this long without a job; your plan's idle stop caps it
-    tier=None,          # a GPU tier; default: your plan's lowest
-    keep=False,         # True: leave the box running when the with block ends
+    "emu:cpu",  # or "emu:gpu"
+    max_minutes=60,  # the longest the box may run; your plan's limit caps it
+    idle_minutes=10,  # stop it after this long without a job; your plan's idle stop caps it
+    tier=None,  # a GPU tier; default: your plan's lowest
+    keep=False,  # True: leave the box running when the with block ends
 )
 ```
 

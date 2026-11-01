@@ -266,6 +266,48 @@ cosmiq.program: function(register, drive_fn, parameters=...)
 cosmiq.project_: function(module, *, after=...)
 cosmiq.pwc: function(edges, values)
 cosmiq.pwl: function(times, values)
+cosmiq.remote.LocalSession: class
+cosmiq.remote.LocalSession.__enter__: method()
+cosmiq.remote.LocalSession.__exit__: method(kind, value, traceback)
+cosmiq.remote.LocalSession.__init__: method(emulator)
+cosmiq.remote.LocalSession.emulator: property
+cosmiq.remote.LocalSession.run: method(schedule, *, observables=..., shots=..., seed=..., emulator=..., noise=..., trajectories=..., dt=..., spec=..., gradient=..., initial=..., keep_state=...)
+cosmiq.remote.LocalSession.submit: method(schedule, *, observables=..., shots=..., seed=..., emulator=..., noise=..., trajectories=..., dt=..., spec=..., gradient=..., initial=..., keep_state=...)
+cosmiq.remote.RemoteError: class
+cosmiq.remote.RemoteError.__init__: method(message, *, code, job_id=..., status=...)
+cosmiq.remote.RemoteJob: class
+cosmiq.remote.RemoteJob.__init__: method(ticket, request)
+cosmiq.remote.RemoteJob.cancel: method()
+cosmiq.remote.RemoteJob.id: property
+cosmiq.remote.RemoteJob.result: method(timeout=...)
+cosmiq.remote.RemoteJob.status: method()
+cosmiq.remote.RemoteSession: class
+cosmiq.remote.RemoteSession.__enter__: method()
+cosmiq.remote.RemoteSession.__exit__: method(kind, value, traceback)
+cosmiq.remote.RemoteSession.__init__: method(client, view, *, target, keep, max_minutes)
+cosmiq.remote.RemoteSession.close: method()
+cosmiq.remote.RemoteSession.emulator: property
+cosmiq.remote.RemoteSession.id: property
+cosmiq.remote.RemoteSession.run: method(schedule, *, observables=..., shots=..., seed=..., emulator=..., noise=..., trajectories=..., dt=..., spec=..., gradient=..., initial=..., keep_state=...)
+cosmiq.remote.RemoteSession.status: method()
+cosmiq.remote.RemoteSession.submit: method(schedule, *, observables=..., shots=..., seed=..., emulator=..., noise=..., trajectories=..., dt=..., spec=..., gradient=..., initial=..., keep_state=...)
+cosmiq.remote.RemoteSession.target: property
+cosmiq.remote.SessionStatus: class
+cosmiq.remote.SessionStatus.__init__: method(id, target, tier, state, marks, max_until, idle_minutes, created_at, ready_at, ended_at, end_reason)
+cosmiq.remote.SessionStatus.created_at: field
+cosmiq.remote.SessionStatus.end_reason: field
+cosmiq.remote.SessionStatus.ended_at: field
+cosmiq.remote.SessionStatus.id: field
+cosmiq.remote.SessionStatus.idle_minutes: field
+cosmiq.remote.SessionStatus.marks: field
+cosmiq.remote.SessionStatus.max_until: field
+cosmiq.remote.SessionStatus.ready_at: field
+cosmiq.remote.SessionStatus.state: field
+cosmiq.remote.SessionStatus.target: field
+cosmiq.remote.SessionStatus.tier: field
+cosmiq.remote.execute: function(job)
+cosmiq.remote.local: function(*, emulator=...)
+cosmiq.remote.session: function(target, *, max_minutes, idle_minutes=..., tier=..., keep=..., api_key=..., url=...)
 cosmiq.results.GROUND: value
 cosmiq.results.LOST: value
 cosmiq.results.RYDBERG: value

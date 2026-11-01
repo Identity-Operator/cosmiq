@@ -245,7 +245,7 @@ class SessionStatus:
     end_reason: str | None
 
     @classmethod
-    def from_view(cls, view: Mapping[str, Any]) -> "SessionStatus":
+    def _from_view(cls, view: Mapping[str, Any]) -> "SessionStatus":
         def text(key: str) -> str | None:
             value = view.get(key)
             return None if value is None else str(value)
@@ -367,16 +367,22 @@ class _Session(ABC):
             detached=False,
         )
         decoded = decode(self._start(request.job, wait=True).outcome(None), request)
-        if request.slots is None:
-            return decoded.result
-        if request.gradient == "jacobian":
-            if decoded.jacobian is None:
-                raise RemoteError("the box sent no Jacobian", code="bad_response")
-            pullback = _bridge.jacobian(request.names, decoded.jacobian)
-        else:
-            pullback = self._vjp(request, decoded)
         result = decoded.result
-        values = _bridge.attach(request.slots, result.expectations, pullback)
+        # On the schedule's torch device, as a local run's values are.
+        device = (
+            schedule.channels["amplitude"].values.device
+            if isinstance(schedule, Schedule)
+            else torch.device("cpu")
+        )
+        values = {name: value.to(device) for name, value in result.expectations.items()}
+        if request.slots is not None:
+            if request.gradient == "jacobian":
+                if decoded.jacobian is None:
+                    raise RemoteError("the box sent no Jacobian", code="bad_response")
+                pullback = _bridge.jacobian(request.names, decoded.jacobian)
+            else:
+                pullback = self._vjp(request, decoded)
+            values = _bridge.attach(request.slots, values, pullback)
         return EmulationResult(
             None,
             values,
@@ -514,8 +520,18 @@ class RemoteSession(_Session):
         self._keep = keep
         self._max_seconds = min(_jobs.MAX_SECONDS, max_minutes * 60)
         self._closed = False
-        self.id = session_id
-        self.target = target
+        self._id = session_id
+        self._target_name: Target = target
+
+    @property
+    def id(self) -> str:
+        """The session's id (a UUID)."""
+        return self._id
+
+    @property
+    def target(self) -> Target:
+        """ "emu:cpu" or "emu:gpu"."""
+        return self._target_name
 
     def _target(self, emulator: Emulator) -> Target:
         return self.target
@@ -535,7 +551,7 @@ class RemoteSession(_Session):
     def status(self) -> SessionStatus:
         """The session as the site sees it now."""
         self._view = self._client.request("GET", f"/v1/sessions/{self.id}").data
-        return SessionStatus.from_view(self._view)
+        return SessionStatus._from_view(self._view)
 
     def close(self) -> None:
         """Stop the session's box (`DELETE /v1/sessions/{id}`). Jobs can't be sent after."""

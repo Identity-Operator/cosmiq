@@ -633,7 +633,7 @@ def test_a_boot_failure_whose_stop_fails_too(
 
 
 def test_session_status_reads_any_view() -> None:
-    status = SessionStatus.from_view(
+    status = SessionStatus._from_view(
         {
             "id": "s",
             "target": "emu:gpu",
@@ -645,7 +645,7 @@ def test_session_status_reads_any_view() -> None:
     assert status.marks == (("a", "t"),)
     assert status.idle_minutes is None
     assert status.tier is None
-    assert SessionStatus.from_view({"marks": None}).marks == ()
+    assert SessionStatus._from_view({"marks": None}).marks == ()
 
 
 def test_job_failures_map_to_the_clients_errors() -> None:

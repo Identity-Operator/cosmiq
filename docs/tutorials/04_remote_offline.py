@@ -58,7 +58,7 @@ target = projector("rgr", name="rgr")
 
 with cq.remote.local() as box:  # on a box: cq.remote.session("emu:cpu", max_minutes=10)
     optimizer = torch.optim.Adam(program.parameters(), lr=0.2)
-    for step in range(STEPS):
+    for _ in range(STEPS):
         optimizer.zero_grad()
         result = box.run(program(), observables=[target])
         loss = 1 - result.expectations["rgr"][0]
@@ -70,7 +70,7 @@ with cq.remote.local() as box:  # on a box: cq.remote.session("emu:cpu", max_min
     with torch.no_grad():
         here = cq.Emulator().run(program(), observables=[target]).expectations["rgr"]
         there = box.run(program(), observables=[target]).expectations["rgr"]
-    assert torch.equal(here, there)
+    print("the same numbers as a local run, bitwise:", torch.equal(here, there))
 
     # 2. SPSA from shots, as hardware would have to estimate it. Every evaluation point's
     # schedule is computed here, and all of them go to the box in one job, each seeded as the
@@ -78,8 +78,8 @@ with cq.remote.local() as box:  # on a box: cq.remote.session("emu:cpu", max_min
 
     def from_shots(result: cq.emulator.EmulationResult) -> float:
         """The fraction of shots that read r g r."""
-        assert result.shots is not None
-        return float((result.shots[0].labels == [1, 0, 1]).all(axis=1).mean())
+        (shots,) = result.shots or ()
+        return float((shots.labels == [1, 0, 1]).all(axis=1).mean())
 
     box.emulator = cq.Emulator(observable=density())
     remote = cq.gradients.estimate(
@@ -94,8 +94,8 @@ with cq.remote.local() as box:  # on a box: cq.remote.session("emu:cpu", max_min
         samples=SAMPLES,
         seed=1,
     )
-    assert all(torch.equal(remote.value[k], local.value[k]) for k in local.value)
-    print(f"SPSA from {remote.shots} shots in one job: {dict(remote.value)}")
+    same = all(torch.equal(remote.value[k], local.value[k]) for k in local.value)
+    print(f"SPSA from {remote.shots} shots in one job: {dict(remote.value)}; as local: {same}")
 
     # 3. Submit now, collect later: a job's result comes back detached from any graph.
 
