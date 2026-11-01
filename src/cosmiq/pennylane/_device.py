@@ -201,7 +201,7 @@ class EmulatorDevice(Device):
     ) -> CompilePipeline:
         config = execution_config or ExecutionConfig()
         program = self._checks(config)
-        program.add_transform(split_to_single_terms)
+        program.add_transform(_split_sampled)
         program.add_transform(broadcast_expand)
         return program
 
@@ -633,8 +633,21 @@ def _first(results: Sequence[Any]) -> Any:
     return results[0]
 
 
+def _split_sampled_tape(tape: Any) -> tuple[Sequence[Any], Any]:
+    """With shots, sums are split into their terms (`split_to_single_terms`): each term is
+    sampled in its own basis. Analytically the executor measures a sum whole, in float64:
+    PennyLane's recombination of the terms casts their coefficients to the interface's
+    default dtype (float32 under torch), which lost about 7 digits on an expval returned
+    alone."""
+    if tape.shots:
+        batch: tuple[Sequence[Any], Any] = split_to_single_terms(tape)
+        return batch
+    return (tape,), _first
+
+
 _validate = transform(_validate_tape)
 _gates_only = transform(_gates_only_tape)
+_split_sampled = transform(_split_sampled_tape)
 
 
 # --- helpers ----------------------------------------------------------------------------------

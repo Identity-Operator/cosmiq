@@ -11,6 +11,7 @@ session, analytic mode.
 - **Refusals:** shots, what the local device refuses, and what a job can't carry.
 """
 
+import dataclasses
 import json
 import logging
 from collections.abc import Callable, Iterator, Sequence
@@ -34,7 +35,7 @@ from pennylane.exceptions import DeviceError  # noqa: E402
 import cosmiq as cq  # noqa: E402
 from cosmiq import ConstraintError, FormatError  # noqa: E402
 from cosmiq.devices import get  # noqa: E402
-from cosmiq.formats import _jobs  # noqa: E402
+from cosmiq.formats import _canonical, _jobs  # noqa: E402
 from cosmiq.pennylane import (  # noqa: E402
     EmulatorDevice,
     RemoteDevice,
@@ -301,11 +302,47 @@ def test_values_are_the_local_devices_bitwise() -> None:
     tape = qml.tape.QuantumScript(ops(*inputs), measured())
     mine = qml.execute([tape], EmulatorDevice(atoms), diff_method=None)[0]
     theirs = qml.execute([tape], RemoteDevice(atoms, session=local()), diff_method=None)[0]
-    for k, (x, y) in enumerate(zip(mine, theirs, strict=True)):
-        if k == 4:  # a sum, measured whole remotely and term by term locally
-            np.testing.assert_allclose(x, y, rtol=0, atol=1e-15)
-        else:
-            assert np.array_equal(x, y)
+    for x, y in zip(mine, theirs, strict=True):
+        assert np.array_equal(x, y)  # a sum too: both devices measure it whole
+
+
+def hamiltonian_qnode(dev: Any) -> Any:
+    @qnode(dev, interface="torch", diff_method="device", device_vjp=True)
+    def circuit(a: Any, theta: Any) -> Any:
+        qml.RX(a, 0)
+        qml.Hadamard(1)
+        block(theta, R2)
+        z0, x1 = qml.PauliZ(0), qml.PauliX(1)
+        return qml.expval(qml.Hamiltonian([0.3, -0.5, 0.2], [z0, x1 @ z0, n(1)]))
+
+    return circuit
+
+
+def test_an_expval_of_a_hamiltonian_alone_is_exact_in_double() -> None:
+    """The audit's M2: the local device recombined a sum's terms with float32 coefficients
+    under torch (6.8e-9 off). Both devices now measure it whole, in float64."""
+    out = []
+    for dev in (EmulatorDevice(2), RemoteDevice(2, session=local())):
+        a = torch.tensor(0.3, dtype=F64, requires_grad=True)
+        theta = torch.tensor(THETA, dtype=F64, requires_grad=True)
+        value = hamiltonian_qnode(dev)(a, theta)
+        value.backward()  # type: ignore[no-untyped-call,unused-ignore]
+        out.append((float(value.detach()), a.grad, theta.grad))
+    terms = qml.tape.QuantumScript(
+        [qml.RX(0.3, 0), qml.Hadamard(1), block(torch.tensor(THETA, dtype=F64), R2)],
+        [
+            qml.expval(qml.PauliZ(0)),
+            qml.expval(qml.PauliX(1) @ qml.PauliZ(0)),
+            qml.expval(n(1)),
+        ],
+    )
+    each = qml.execute([terms], EmulatorDevice(2), diff_method=None)[0]
+    exact = 0.3 * float(each[0]) - 0.5 * float(each[1]) + 0.2 * float(each[2])
+    assert abs(out[0][0] - exact) < TOL
+    assert abs(out[1][0] - exact) < TOL
+    assert abs(out[0][0] - out[1][0]) < TOL
+    torch.testing.assert_close(out[0][1], out[1][1], rtol=0, atol=TOL)
+    torch.testing.assert_close(out[0][2], out[1][2], rtol=0, atol=TOL)
 
 
 def test_the_jacobian_path_without_device_vjp_matches() -> None:
@@ -565,7 +602,28 @@ def test_a_miss_costs_one_job_and_is_logged(caplog: pytest.LogCaptureFixture) ->
     for x, y in zip(mine_[0], theirs[0], strict=True):
         np.testing.assert_allclose(x, y, rtol=0, atol=TOL)
     assert len(theirs[1]) == 0
-    assert len(dev._cache) == 0  # a miss's Jacobian isn't kept
+    assert [entry.consumed for entry in dev._cache.values()] == [True]  # kept, as used
+    again = dev.compute_vjp([tape], [dy])  # a jacobian's next vjp: from the cache
+    assert len(sent) == 1
+    for x, y in zip(again[0], theirs[0], strict=True):
+        np.testing.assert_array_equal(x, y)
+
+
+def test_the_cache_key_holds_the_emulators_options(caplog: pytest.LogCaptureFixture) -> None:
+    """Options changed between a forward pass and its backward pass: the Jacobian taken under
+    the old ones isn't used."""
+    mine = local()
+    sent = spied(mine)
+    dev = RemoteDevice(2, session=mine, emulator=cq.Emulator())
+    a = torch.tensor(0.3, dtype=F64, requires_grad=True)
+    theta = torch.tensor(THETA, dtype=F64, requires_grad=True)
+    value = hamiltonian_qnode(dev)(a, theta)
+    dev.emulator.options = dataclasses.replace(dev.emulator.options, tol=1e-8)
+    caplog.set_level(logging.INFO, logger="cosmiq.remote")
+    value.backward()  # type: ignore[no-untyped-call,unused-ignore]
+    assert len(sent) == 2
+    assert sent[1]["emulator"]["tol"] == 1e-8
+    assert "no cached Jacobian for 1 of 1 tape(s)" in caplog.text
 
 
 def test_the_cache_drops_the_oldest(
@@ -689,16 +747,62 @@ def test_size_limits_are_refused_before_anything_is_sent(monkeypatch: pytest.Mon
     with pytest.raises(DeviceError, match="a circuit of 2 wires is not supported"):
         run(dev, [qml.RX(0.1, 0)], [qml.expval(qml.PauliZ(0))])
     monkeypatch.undo()
-    monkeypatch.setattr(_jobs, "MAX_CIRCUITS", 2)
+    monkeypatch.setattr(_jobs, "MAX_JOB_BYTES", 100)
+    with pytest.raises(DeviceError, match=r"a circuit of \d+ bytes is not supported"):
+        run(dev, [qml.RX(0.1, 0)], [qml.expval(qml.PauliZ(0))])
+    assert sent == []
+
+
+def started(where: Any) -> list[dict[str, Any]]:
+    jobs: list[dict[str, Any]] = []
+    start = where._start
+
+    def spy(job: dict[str, Any], *, wait: bool) -> Any:
+        jobs.append(job)
+        return start(job, wait=wait)
+
+    where._start = spy
+    return jobs
+
+
+def test_more_tapes_than_a_job_holds_go_in_several_jobs(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, where: Any
+) -> None:
+    """Past 64 circuits (or 1 MiB) a call's tapes go in as few jobs as hold them, sent
+    together, with the same numbers."""
+    jobs = started(where)
+    out = []
+    caplog.set_level(logging.INFO, logger="cosmiq.remote")
+    for dev in (EmulatorDevice(2), RemoteDevice(2, session=where)):
+
+        @qnode(dev, interface="torch", diff_method="device", device_vjp=True)
+        def circuit(a: Any, theta: Any) -> Any:
+            qml.RX(a, 0)
+            block(theta, R2)
+            return qml.expval(n(0))
+
+        a = torch.linspace(0.1, 1.0, 5, dtype=F64, requires_grad=True)
+        theta = torch.tensor(THETA, dtype=F64, requires_grad=True)
+        with monkeypatch.context() as patched:
+            patched.setattr(_jobs, "MAX_CIRCUITS", 2)
+            value = circuit(a, theta)
+            value.sum().backward()  # type: ignore[no-untyped-call,unused-ignore]
+        out.append((value.detach(), a.grad, theta.grad))
+    assert [len(job["payload"]["circuits"]) for job in jobs] == [2, 2, 1]
+    assert "5 tapes in one execution: 3 jobs" in caplog.text
+    for x, y in zip(*out, strict=True):
+        torch.testing.assert_close(x, y, rtol=0, atol=TOL)
+    jobs.clear()
     tapes = [
         qml.tape.QuantumScript([qml.RX(0.1 * k, 0)], [qml.expval(qml.PauliZ(0))]) for k in range(3)
     ]
-    with pytest.raises(DeviceError, match="3 circuits in one execution are not supported"):
-        dev.execute(tapes)
-    monkeypatch.setattr(_jobs, "MAX_JOB_BYTES", 100)
-    with pytest.raises(DeviceError, match=r"this execution's job would be .* bytes"):
-        run(dev, [qml.RX(0.1, 0)], [qml.expval(qml.PauliZ(0))])
-    assert sent == []
+    dev = RemoteDevice(2, session=where)
+    one = len(_canonical.encode(dev._job([dev._built(tapes[0], None)], False)).encode())
+    monkeypatch.setattr(_jobs, "MAX_JOB_BYTES", one + 10)  # room for one circuit a job
+    mine = qml.execute(tapes, EmulatorDevice(2), diff_method=None)
+    theirs = qml.execute(tapes, dev, diff_method=None)
+    assert [len(job["payload"]["circuits"]) for job in jobs] == [1, 1, 1]
+    assert [float(x) for x in mine] == [float(y) for y in theirs]
 
 
 def test_blocks_are_targeted_and_checked_here() -> None:
@@ -764,7 +868,7 @@ def test_a_result_that_doesnt_fit_the_job_is_refused() -> None:
     tape.trainable_params = [0]
     config = qml.devices.ExecutionConfig(gradient_method="device")
     cases: list[tuple[Callable[[dict[str, Any]], None], str]] = [
-        (lambda a: a["outputs"].update(circuits=None), "0 circuits came back for 1"),
+        (lambda a: a["outputs"].update(circuits=[]), "0 circuits came back for 1"),
         (
             lambda a: a["outputs"]["circuits"][0]["measurements"].pop(),
             "circuit 0 has 1 measurements, not 2",
@@ -792,6 +896,12 @@ def test_a_result_that_doesnt_fit_the_job_is_refused() -> None:
         with pytest.raises(RemoteError, match=text) as caught:
             dev.execute([tape], config)
         assert caught.value.code == "bad_response"
+
+
+def test_a_result_without_circuits_or_reports_is_refused() -> None:
+    dev = RemoteDevice(1, session=tampered(lambda a: a["outputs"].update(circuits=None)))
+    with pytest.raises(FormatError, match="a schedule's result has a report per row group"):
+        run(dev, [qml.RX(0.3, 0)], [qml.expval(qml.PauliZ(0))])
 
 
 def test_the_boxs_warnings_are_given() -> None:

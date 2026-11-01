@@ -139,8 +139,9 @@ provide a decomposition").
 - **Observables:** PauliX, PauliY, PauliZ, Identity and `Projector`, and products, sums and
   scalar multiples of those. nᵢ = `qml.Projector([1], wires=i)`, and nᵢnⱼ is the product
   `qml.Projector([1], wires=i) @ qml.Projector([1], wires=j)`.
-- **Sums:** an `expval` of a sum is split into its terms (`split_to_single_terms`). A `var`,
-  `probs`, `sample` or `counts` of a sum is refused: measure its terms.
+- **Sums:** an `expval` of a sum is measured whole, in float64. With shots it's split into its
+  terms (`split_to_single_terms`), each sampled in its own basis. A `var`, `probs`, `sample` or
+  `counts` of a sum is refused: measure its terms.
 - **Shots:** measurements that read every wire they share in the same basis share their
   shots, as one execution would; each other group gets shots of its own. Shot vectors work.
 
@@ -254,8 +255,7 @@ tape's values, targeted and checked here as `cosmiq.emulator` does (so a `Constr
 names the parameter behind a broken rule before anything is sent); and its measurements and
 observables. The box checks each block against its device again, rounding nothing, rebuilds
 the circuit and runs it with `cosmiq.emulator`'s own executor. In the same image, the values
-are the local device's bit for bit (an `expval` of a sum to about 1e-16, see below), and the
-gradients agree to about 1e-15.
+are the local device's bit for bit, and the gradients agree to about 1e-15.
 
 **One request per training step.** PennyLane calls the device twice per step, for the forward
 pass and for the backward pass. So the forward job asks the box for the Jacobian too, whenever
@@ -264,22 +264,26 @@ and every slot of every trainable block. The device keeps it, and the backward p
 it on your laptop: a gate angle's column directly, a block's slots through its `drive_fn` by
 autograd, so any torch code in `drive_fn` (and the device's rounding) is differentiated exactly
 as locally. Every tape of one call (a broadcast, several QNodes in one `qml.execute`) goes in
-one job.
+one job; past a job's 64 circuits or 1 MiB, in as few jobs as hold them, all sent before any
+is waited for (each more job is one more round trip, logged at INFO on `cosmiq.remote`).
 
 - A forward pass that takes no gradient (under `torch.no_grad()`, a plain autograd call, the
-  numpy interface) asks for none.
+  numpy interface) asks for none. **A forward pass with gradients on asks for the Jacobian
+  even when no backward pass follows**, which costs the box a second, gradient run and a
+  reverse pass per output: evaluate under `torch.no_grad()` when you don't need gradients
+  (validation, logging, plotting).
 - The box takes one reverse pass per scalar output, so measure an `expval` of a sum rather than
-  each term: `cosmiq.remote` measures a sum whole (one output), where `cosmiq.emulator` splits
-  it into its terms.
+  each term: a sum is measured whole (one output).
 - A Jacobian stays until the device's next forward pass after it was used (autograd's
   `qml.jacobian` asks for one product per output of the same tapes); at most 64 unused ones
-  are kept. A backward pass whose Jacobian isn't held (it was dropped, or the forward pass
-  wasn't this device's) costs one more job, logged at INFO on `cosmiq.remote`.
+  are kept. A backward pass whose Jacobian isn't held (it was dropped, the forward pass wasn't
+  this device's, or the device's emulator options changed since) costs one more job, logged at
+  INFO on `cosmiq.remote`; its Jacobian is kept for the next product.
 
-**Limits** (a job's; each is refused before anything is sent, saying what to cut): 64 tapes
-per call, 10,000 operations and 64 measurements per tape, 30 wires, an observable of at most
-1,024 terms and factors and 16 levels deep, a job of 1 MiB and a result of 8 MiB (the
-Jacobian's size grows with outputs × trainable values). A `Projector` onto a state vector
+**Limits** (each is refused before anything is sent, saying what to cut): 10,000 operations and
+64 measurements per tape, 30 wires, an observable of at most 1,024 terms and factors and 16
+levels deep, a circuit that fits a 1 MiB job, and a result of 8 MiB per job (the Jacobian's
+size grows with outputs × trainable values). A `Projector` onto a state vector
 isn't carried (basis states are), nor are complex scalar factors. Everything `cosmiq.emulator`
 refuses, `cosmiq.remote` refuses alike.
 

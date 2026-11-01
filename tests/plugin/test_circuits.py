@@ -122,17 +122,25 @@ def test_the_jacobians_columns() -> None:
     np.testing.assert_array_equal(values(none)[1], values(answer)[1])
 
 
-def test_gates_take_a_jacobian_from_an_emulator_without_gradients() -> None:
-    """The emulator's gradient='none' matters only for a block: the box takes the gates'."""
-    job = job_for(
-        [qml.RX(0.3, 0)],
-        [qml.expval(qml.PauliZ(0))],
-        jacobian=True,
-        trainable=[0],
-        emulator=cq.Emulator(gradient="none"),
-    )
+def test_an_emulator_without_gradients_and_a_jacobian() -> None:
+    """The audit's M1: with gradient='none', a trainable gate before a block is refused, as
+    the local device refuses it (it would come back 0, never right); after the last block, a
+    gate's column is exact."""
+    none = cq.Emulator(gradient="none")
+    measured = [qml.expval(qml.PauliZ(0))]
+    job = job_for([qml.RX(0.3, 0)], measured, jacobian=True, trainable=[0], emulator=none)
     answer = execute(job)
     assert float(jacobians(answer)[0][0]) == pytest.approx(-np.sin(0.3), abs=1e-14)
+    before = job_for(
+        [qml.RX(0.3, 0), block()], measured, jacobian=True, trainable=[0], emulator=none
+    )
+    code, message = error(execute(before))
+    assert code == "invalid_job"
+    assert "exact gradients through RydbergEvolution are not supported with an" in message
+    after = [block(), qml.RX(0.3, 0)]
+    answer = execute(job_for(after, measured, jacobian=True, trainable=[1], emulator=none))
+    auto = execute(job_for(after, measured, jacobian=True, trainable=[1]))
+    np.testing.assert_allclose(jacobians(answer)[0], jacobians(auto)[0], rtol=0, atol=1e-12)
 
 
 def test_the_values_are_the_local_devices() -> None:

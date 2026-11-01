@@ -17,7 +17,7 @@ Identity = { }
 GlobalPhase = { properties = ["differentiable"] }
 RydbergEvolution = { properties = ["differentiable"] }
 
-# n_i = qml.Projector([1], wires=i). Sums of observables are split into their terms.
+# n_i = qml.Projector([1], wires=i). With shots, sums of observables are split into their terms.
 [operators.observables]
 PauliX = { }
 PauliY = { }

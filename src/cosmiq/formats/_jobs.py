@@ -408,6 +408,10 @@ class CircuitModel(BaseModel):
             elif any(w >= n for w in op.wires):
                 raise ValueError(f"ops[{k}]: a wire is outside the circuit's {n}")
         for k, mp in enumerate(self.measurements):
+            if isinstance(mp.observable, PauliModel) and not mp.observable.wires:
+                raise ValueError(  # PennyLane measures no Identity without wires
+                    f"measurements[{k}]: a measured Identity names its wires"
+                )
             named = list(mp.wires or []) if isinstance(mp, ProbsModel) else []
             if mp.observable is not None:
                 named += [w for leaf in leaves(mp.observable) for w in leaf.wires]
@@ -450,12 +454,12 @@ def _tree(root: Any, where: str) -> None:
             )
         if not isinstance(node, Mapping):
             continue
-        children: Any = []
+        children: list[Any] = []
         if isinstance(node.get("sprod"), Mapping):
-            children = [node["sprod"].get("base")]
+            children.append(node["sprod"].get("base"))
         for key in ("prod", "sum"):
             if isinstance(node.get(key), list):
-                children = node[key]
+                children.extend(node[key])
         stack.extend((child, depth + 1) for child in children)
 
 
@@ -469,7 +473,8 @@ class PayloadModel(BaseModel):
 
     @model_validator(mode="after")
     def _one(self) -> "PayloadModel":
-        if (self.schedule is None) == (self.circuits is None):
+        both = {"schedule", "circuits"} <= self.model_fields_set  # even one of them null
+        if both or (self.schedule is None) == (self.circuits is None):
             raise ValueError("the payload is a schedule or circuits: one of the two")
         return self
 
@@ -684,6 +689,32 @@ def _check_circuits(job: JobDocument) -> None:
     blocks = sum(isinstance(op, BlockModel) for circuit in circuits for op in circuit.ops)
     if blocks > MAX_BLOCKS:
         raise ValueError(f"a job holds at most {MAX_BLOCKS} blocks over its circuits, not {blocks}")
+    if isinstance(job.gradient, JacobianRequest) and job.emulator.gradient == "none":
+        for k, circuit in enumerate(circuits):
+            _detached(circuit, k)
+
+
+def _detached(circuit: CircuitModel, k: int) -> None:
+    """With `emulator.gradient: "none"` a block keeps no gradient, so a trainable parameter in
+    or before a block would get a derivative of 0 (the local device refuses it: `_validate`,
+    `_block`). Gate angles after the last block need no emulator gradient."""
+    last = -1  # the last block's parameter index
+    index = 0
+    for op in circuit.ops:
+        if isinstance(op, BlockModel):
+            last = index
+            index += 1
+        else:
+            index += len(op.params)
+    trainable = range(index) if circuit.trainable is None else circuit.trainable
+    behind = [i for i in trainable if i <= last]
+    if behind:
+        raise ValueError(
+            "exact gradients through RydbergEvolution are not supported with an "
+            "Emulator(gradient='none'): it keeps no gradient, so they would all be 0 (circuits"
+            f"[{k}]'s trainable parameter {behind[0]} is in or before a block); fix: an Emulator "
+            "with gradient 'auto', 'adjoint' or 'checkpoint'"
+        )
 
 
 def _check_gradient(job: JobDocument, names: list[str]) -> None:
@@ -846,6 +877,12 @@ class ResultDocument(BaseModel):
     reports: list[ReportModel] = Field(max_length=MAX_BLOCKS)
     run_seconds: float = Field(ge=0)
     warnings: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _reported(self) -> "ResultDocument":
+        if self.outputs.circuits is None and not self.reports:
+            raise ValueError("a schedule's result has a report per row group: at least one")
+        return self
 
 
 # --- loading -------------------------------------------------------------------------------

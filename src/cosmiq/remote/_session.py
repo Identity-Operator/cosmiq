@@ -546,6 +546,13 @@ class _Session(ABC):
         digest). Raises as `run` does when it fails."""
         return self._start(job, wait=True).outcome(None)
 
+    def _send_all(self, jobs: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+        """`_send` for several jobs: all are sent before any is waited for."""
+        if len(jobs) == 1:
+            return [self._send(jobs[0])]
+        tickets = [self._start(job, wait=False) for job in jobs]
+        return [ticket.outcome(None) for ticket in tickets]
+
     def _evaluate(self, jobs: list[tuple[Request, dict[str, Any]]]) -> list[list[EmulationResult]]:
         """Send several jobs at once, then wait for each: one EmulationResult per row group
         of each (remote `estimate`)."""

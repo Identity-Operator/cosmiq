@@ -66,7 +66,7 @@ def circuit(**changes: Any) -> dict[str, Any]:
                     ]
                 },
             },
-            {"kind": "var", "observable": {"name": "Identity", "wires": []}},
+            {"kind": "var", "observable": {"name": "Identity", "wires": [0]}},
             {"kind": "probs", "wires": [1, 0]},
             {"kind": "probs", "observable": {"name": "PauliY", "wires": [0]}},
         ],
@@ -240,6 +240,9 @@ def test_an_observable_tree_is_bounded_before_it_is_parsed() -> None:
         {"payload": "x"},
     ):
         _jobs.observable_shape(odd)
+    # Every child is walked: a node's sprod beside its sum, and its prod.
+    hidden = {"sum": [deep(1)], "prod": [deep(1)], "sprod": {"scalar": 1.0, "base": deep(16)}}
+    refused(with_measurement(expval(hidden)), "at most 16 levels deep")
 
 
 def test_trainable_is_checked() -> None:
@@ -269,9 +272,61 @@ def test_a_circuits_job_is_analytic_and_noise_free(monkeypatch: pytest.MonkeyPat
     both = copy.deepcopy(base)
     both["payload"]["schedule"] = BLOCK
     refused(both, "one of the two")
+    both["payload"]["schedule"] = None  # as the site: both keys is one too many, null or not
+    refused(both, "one of the two")
+    refused({**base, "payload": {"circuits": None}}, "one of the two")
     refused({**base, "payload": {"circuits": []}}, "at least 1 item")
     monkeypatch.setattr(_jobs, "MAX_BLOCKS", 1)
     refused(circuits_job(circuit(), circuit()), "at most 1 blocks over its circuits, not 2")
+
+
+def test_a_measured_identity_names_its_wires() -> None:
+    _jobs.job(with_measurement(expval({"sum": [{"name": "Identity", "wires": []}]})))
+    for kind in ("expval", "var"):
+        wireless = {"kind": kind, "observable": {"name": "Identity", "wires": []}}
+        refused(with_measurement(wireless), "a measured Identity names its wires")
+    probs = {"kind": "probs", "observable": {"name": "Identity", "wires": []}}
+    refused(with_measurement(probs), "a measured Identity names its wires")
+
+
+AFTER = {"gate": "RY", "wires": [0], "params": [0.2]}
+"""A gate after the block: parameter 6 of `circuit()`'s ops plus it."""
+
+
+def test_no_jacobian_through_a_block_without_the_emulators_gradient() -> None:
+    """With emulator.gradient 'none' a block keeps no gradient: a trainable parameter in or
+    before a block is refused (the local device refuses it too), one after the last isn't."""
+    ops = [*circuit()["ops"], AFTER]
+    plain = circuits_job(circuit(ops=ops, trainable=[6]))
+    plain["emulator"]["gradient"] = "none"
+    _jobs.job(plain)  # a gate angle after the last block
+    text = "exact gradients through RydbergEvolution are not supported with an Emulator"
+    for trainable in ([0], [5], [0, 6], None):
+        job = circuits_job(circuit(ops=ops, trainable=trainable))
+        job["emulator"]["gradient"] = "none"
+        refused(job, text)
+    answer = execute(job)
+    assert code(answer) == "invalid_job"
+    assert (
+        "circuits[0]'s trainable parameter 0 is in or before a block" in answer["error"]["message"]
+    )
+    gates = circuits_job(circuit(ops=[ops[0]], trainable=[0]))
+    gates["emulator"]["gradient"] = "none"
+    _jobs.job(gates)
+    no_jacobian = circuits_job(circuit(ops=ops, trainable=None))
+    no_jacobian.update(gradient=None)
+    no_jacobian["emulator"]["gradient"] = "none"
+    _jobs.job(no_jacobian)
+
+
+def test_a_schedules_result_has_a_report() -> None:
+    from ._helpers import result as schedule_result
+
+    answer = schedule_result()
+    _jobs.result(answer)
+    answer["reports"] = []
+    with pytest.raises(FormatError, match="a schedule's result has a report per row group"):
+        _jobs.result(answer)
 
 
 def test_the_results_circuit_fields() -> None:
@@ -352,6 +407,24 @@ def test_execute_hands_a_circuits_job_to_its_runner(monkeypatch: pytest.MonkeyPa
     ((checked, digest),) = calls
     assert isinstance(checked, _jobs.JobDocument)
     assert digest == answer["job_digest"]
+
+
+def test_several_jobs_are_sent_before_any_is_waited_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = fake_runner(monkeypatch, RESULT)
+    session = local()
+    started: list[bool] = []
+    start = session._start
+
+    def spy(job: dict[str, Any], *, wait: bool) -> Any:
+        started.append(wait)
+        return start(job, wait=wait)
+
+    session._start = spy  # type: ignore[method-assign]
+    answers = session._send_all([circuits_job(), circuits_job(circuit(trainable=None))])
+    assert started == [False, False]
+    assert [a["job_digest"] for a in answers] == [digest for _, digest in calls]
+    assert len(session._send_all([circuits_job()])) == 1
+    assert started[-1] is True
 
 
 def test_a_circuits_result_above_the_cap(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -61,6 +61,7 @@ from cosmiq.pennylane._device import (
     _targeted,
 )
 from cosmiq.pennylane._operation import RydbergEvolution
+from cosmiq.remote._build import emulator_options
 from cosmiq.remote._errors import RemoteError
 from cosmiq.remote._session import _Session
 
@@ -82,8 +83,11 @@ class _Built:
     """A tape as a job's circuit, and what reading its Jacobian takes."""
 
     circuit: dict[str, Any]
+    size: int
+    """The circuit's canonical JSON, in bytes."""
     key: str
-    """The sha256 of the circuit's canonical JSON: the cache's key."""
+    """The cache's key: the sha256 of the circuit's canonical JSON, with the emulator's
+    options and the device spec it runs with."""
     shapes: list[tuple[int, ...]]
     """Each measurement's value shape."""
     trainable: list[int]
@@ -141,6 +145,7 @@ class RemoteDevice(EmulatorDevice):
         )
         self._session = session
         self._sent_spec = None if isinstance(target, str) else self.target
+        self._spec_digest = _canonical.sha256(self.target.model_dump(mode="json"))
         self._cache: collections.OrderedDict[str, _Entry] = collections.OrderedDict()
 
     @property
@@ -240,29 +245,57 @@ class RemoteDevice(EmulatorDevice):
     def _run(
         self, built: Sequence[_Built], jacobian: bool
     ) -> tuple[list[list[npt.NDArray[np.float64]]], list[list[npt.NDArray[np.float64]]] | None]:
-        """One job of these circuits: each measurement's value, and with `jacobian`, each
-        circuit's Jacobian per measurement ([*value_shape, P])."""
-        if len(built) > _jobs.MAX_CIRCUITS:
-            raise DeviceError(
-                f"{len(built)} circuits in one execution are not supported on {NAME}: a job "
-                f"holds at most {_jobs.MAX_CIRCUITS}; fix: fewer tapes per call (a smaller "
-                "parameter broadcast, or fewer QNodes in one qml.execute)"
-            )
-        job = self._session._circuits_job(
+        """These circuits' values, and with `jacobian` each circuit's Jacobian per measurement
+        ([*value_shape, P]), from one job: or, past a job's 64 circuits or 1 MiB, from as few
+        jobs as hold them, all sent before any is waited for."""
+        parts = self._packed(built, jacobian)
+        answers = self._session._send_all([self._job(part, jacobian) for part in parts])
+        values: list[list[npt.NDArray[np.float64]]] = []
+        derivatives: list[list[npt.NDArray[np.float64]]] = []
+        for part, answer in zip(parts, answers, strict=True):
+            found, jacobians = _decoded(answer, part, jacobian)
+            values += found
+            derivatives += jacobians or []
+        return values, derivatives if jacobian else None
+
+    def _job(self, built: Sequence[_Built], jacobian: bool) -> dict[str, Any]:
+        job: dict[str, Any] = self._session._circuits_job(
             [one.circuit for one in built],
             emulator=self._emulator,
             spec=self._sent_spec,
             jacobian=jacobian,
             frontend=f"pennylane/{qml.__version__}",
         )
-        size = len(_canonical.encode(job).encode("utf-8"))
-        if size > _jobs.MAX_JOB_BYTES:
-            raise DeviceError(
-                f"this execution's job would be {size} bytes, which is not supported on {NAME}: "
-                f"a job is at most {_jobs.MAX_JOB_BYTES} bytes; fix: fewer tapes per call, or "
-                "blocks with fewer breakpoints"
+        return job
+
+    def _packed(self, built: Sequence[_Built], jacobian: bool) -> list[list[_Built]]:
+        """The circuits in order, in as few jobs as fit: at most 64 circuits and 1 MiB each."""
+        envelope = len(_canonical.encode(self._job([], jacobian)).encode("utf-8"))
+        parts: list[list[_Built]] = [[]]
+        size = envelope
+        for one in built:
+            if envelope + one.size > _jobs.MAX_JOB_BYTES:
+                raise DeviceError(
+                    f"a circuit of {one.size} bytes is not supported on {NAME}: a job is at most "
+                    f"{_jobs.MAX_JOB_BYTES} bytes; fix: a shorter circuit, or blocks with fewer "
+                    "breakpoints"
+                )
+            full = len(parts[-1]) == _jobs.MAX_CIRCUITS
+            if parts[-1] and (full or size + one.size + 1 > _jobs.MAX_JOB_BYTES):
+                parts.append([])
+                size = envelope
+            parts[-1].append(one)
+            size += one.size + 1  # and a comma
+        if len(parts) > 1:
+            log.info(
+                "%d tapes in one execution: %d jobs (a job holds at most %d circuits and %d "
+                "bytes), sent together",
+                len(built),
+                len(parts),
+                _jobs.MAX_CIRCUITS,
+                _jobs.MAX_JOB_BYTES,
             )
-        return _decoded(self._session._send(job), built, jacobian)
+        return parts
 
     def _built(self, tape: Any, trainable: list[int] | None, *, attach: bool = False) -> _Built:
         """The tape as a circuit (contracts §10), with `trainable` when a Jacobian is asked
@@ -322,10 +355,17 @@ class RemoteDevice(EmulatorDevice):
             size = int(blocks[i][1].numel()) if i in blocks else 1
             spans[i] = (width, width + size)
             width += size
-        key = hashlib.sha256(_canonical.encode(circuit).encode("utf-8")).hexdigest()
+        text = _canonical.encode(circuit)
+        settings = {
+            "emulator": emulator_options(self._emulator, self._session._target(self._emulator)),
+            "spec": self._spec_digest,
+        }
+        keyed = text + _canonical.encode(settings)
+        key = hashlib.sha256(keyed.encode("utf-8")).hexdigest()
         shapes = [_shape(mp, order) for mp in tape.measurements]
         slots_of = {i: blocks[i] for i in trained}
-        return _Built(circuit, key, shapes, sorted(chosen), spans, width, slots_of)
+        size = len(text.encode("utf-8"))
+        return _Built(circuit, size, key, shapes, sorted(chosen), spans, width, slots_of)
 
     def _schedule(self, op: RydbergEvolution, values: torch.Tensor) -> Schedule:
         """A block's schedule at these values, targeted and checked as the local device's
@@ -371,11 +411,14 @@ class RemoteDevice(EmulatorDevice):
             _, derivatives = self._run([built for _, built in missed], True)
             for (i, built), jacobian in zip(missed, derivatives or [], strict=True):
                 found[i] = (built, jacobian)
+                self._store(built.key, jacobian, consumed=True)  # for the next vjp of a jacobian
         return found
 
-    def _store(self, key: str, jacobian: list[npt.NDArray[np.float64]]) -> None:
+    def _store(
+        self, key: str, jacobian: list[npt.NDArray[np.float64]], *, consumed: bool = False
+    ) -> None:
         self._cache.pop(key, None)
-        self._cache[key] = _Entry(jacobian)
+        self._cache[key] = _Entry(jacobian, consumed)
         while len(self._cache) > CACHED_TAPES:
             dropped, _ = self._cache.popitem(last=False)
             log.debug("cache full: dropped the Jacobian of tape %s", dropped[:12])

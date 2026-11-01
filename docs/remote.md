@@ -222,9 +222,12 @@ as `schemas/job-1.json` and `schemas/result-1.json`.
   cosmiq.schedule/1>, "wires", "dt"}`), up to 64 measurements (`expval` and `var` of an
   observable tree, `probs` of wires or of an observable), and `trainable`, the parameters a
   Jacobian is taken for. It's analytic and noise-free: no groups, shots, observables or `run`
-  options, and its gradient is `{"kind": "jacobian"}` (no vjp). Its result has
-  `outputs.circuits` (each measurement's value) and `derivatives.circuits` (each
-  measurement's Jacobian, `[*value_shape, P]`), and one report per block run.
+  options, and its gradient is `{"kind": "jacobian"}` (no vjp); with
+  `emulator.gradient: "none"`, a trainable parameter in or before a block is refused
+  (`invalid_job`: the block would keep no gradient). Its result has `outputs.circuits` (each
+  measurement's value) and `derivatives.circuits` (each measurement's Jacobian,
+  `[*value_shape, P]`), and one report per block run. A schedule's result has at least one
+  report.
 - **`cosmiq.result/1`** ignores unknown fields, so an older client reads a newer box's result.
   Large outputs are `ndarray` objects, `{"dtype": "f8" | "u1", "shape": [...], "b64": ...}`, the
   base64 of the raw little-endian C-order buffer: NaN survives, which JSON numbers can't hold.
