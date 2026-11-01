@@ -1,0 +1,28 @@
+---
+prelude: >
+  Version 0.1.0.dev4: the build vendored into the boxes with the remote PennyLane device, so a
+  box on an older build is told apart from one that runs circuits.
+features:
+  - |
+    ``cosmiq.remote`` sends the tapes of one call that don't fit one job (more than 64, or
+    more than 1 MiB) in as few jobs as hold them, all sent before any is waited for, instead
+    of refusing them.
+upgrade:
+  - |
+    A ``cosmiq.job/1`` of circuits asking for a Jacobian with ``emulator.gradient: "none"`` is
+    refused (``invalid_job``) when a trainable parameter is in or before a block, as the local
+    device refuses it; a measured ``Identity`` names its wires; a payload naming both a
+    schedule and circuits is refused even when one of them is null. A schedule's
+    ``cosmiq.result/1`` has at least one report again.
+fixes:
+  - |
+    ``cosmiq.emulator`` measures an ``expval`` of a sum or a ``Hamiltonian`` whole in analytic
+    mode, in float64. Before, its terms were measured apart and recombined by PennyLane with
+    float32 coefficients under torch, so an ``expval(H)`` returned alone was off by about 1e-8.
+    With shots, sums are still split into their terms.
+  - |
+    ``cosmiq.remote`` keeps the Jacobian a cache miss fetched, so autograd's ``qml.jacobian``
+    after a miss sends one job, not one per output; and its cache key includes the emulator's
+    options and the device spec, so a Jacobian taken under other options isn't reused.
+  - |
+    The job format's check of an observable tree walks every child of a node.
