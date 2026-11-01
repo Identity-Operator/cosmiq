@@ -204,7 +204,7 @@ device versions it ran.
 
 ```python
 with cq.remote.session("vqpu:cosmiq-ref-1") as qpu:  # no max_minutes: it starts nothing
-    shots = qpu.run(program(), shots=500).shots     # one Shots per row, seed None
+    shots = qpu.run(program(), shots=500).shots  # one Shots per row, seed None
     grad = cq.gradients.estimate(program, loss, method="spsa", emulator=qpu, shots=500)
 ```
 
