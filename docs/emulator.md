@@ -224,17 +224,20 @@ plus three mechanisms that act during the sequence. The virtual QPU always runs 
 
   Each trajectory evolves under H_eff = H − (i/2)·Σᵢ (1/T1 + 2·rate)·nᵢ, the damping a
   magnitude on `split`'s diagonal step, and is renormalised at the end of every cell. Its jump
-  clock, in float64, adds Σᵢ (1/T1 + 2·rate)·⟨nᵢ⟩·dt every cell, with ⟨nᵢ⟩ taken at the cell's
-  start; when it passes a threshold E = −ln(u), a jump is applied **at the end of that cell**
-  (the channel and atom drawn ∝ their rate times ⟨nᵢ⟩ then), the state is renormalised, and a
-  new threshold is drawn. **That's first order in the cell:** a jump lands on average about one
-  cell late (half a cell from the start-of-cell rate, half from waiting for the cell's end). At
-  deliberately large rates (a dephasing rate of 1/µs on a resonant 2π·1 MHz drive) that
-  measured about 0.003 in a density on the 4 ns clock, and it shrinks with the cell; at
-  cosmiq-ref-1's own rates (T1 = 80 µs, 0.05/µs) it's about 20 times smaller. **At most one
-  jump per cell and trajectory:** a second one in the same cell is missed with probability
-  below (N·(1/T1 + 2·rate)·dt)²/2 per cell, about 4·10⁻⁵ for 20 atoms of cosmiq-ref-1 on its
-  4 ns clock.
+  clock, in float64, adds each cell's own norm decay, −ln(‖ψ̃_end‖²/‖ψ̃_start‖²) (the exact
+  integral of Σᵢ (1/T1 + 2·rate)·⟨nᵢ⟩ over the cell); when it passes a threshold E = −ln(u), a
+  jump is applied **at the end of that cell** (the channel and atom drawn ∝ their rate times ⟨nᵢ⟩
+  then), the state is renormalised, and a new threshold is drawn. **That's first order in the
+  cell:** a jump lands on average about half a cell late. Computed exactly for one atom on the
+  4 ns clock (`tests/reference/_scheme.py`, no sampling noise), the bias in a density is +0.0014
+  at a dephasing rate of 0.5/µs and +0.0025 at 1/µs (a resonant 2π·1 MHz drive over 0.8 µs,
+  where T2's effect is 0.045 and 0.082), −0.0013 for relaxation alone at T1 = 0.8 µs, and
+  +0.0005 at cosmiq-ref-1's own rates on a detuned drive (2π·2.5 MHz, Δ = 2π·2 MHz, 4 µs; T2's
+  effect 0.037). It halves with the cell. **At most one jump per cell and trajectory:** the
+  clock's overshoot past E is dropped and it restarts at the end of the cell, so a further jump
+  due in the same cell isn't lost but delayed; that lowers the jump rate λ by about λ·dt/2,
+  relative (first order too: at most about 0.5%, with all 20 atoms of cosmiq-ref-1 in r, on its
+  4 ns clock).
 - **The ramp filter.** The global amplitude passes through a first-order low-pass,
   dΩ̃/dt = (Ω − Ω̃)/τ with Ω̃(0) = 0, each cell taking the filtered value's exact average over
   the cell; the phase, the detuning and the local detuning aren't filtered. τ comes from the

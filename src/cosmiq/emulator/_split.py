@@ -760,32 +760,35 @@ def integrate_cells(
     phases: Phases,
     n_sub: int,
     scheme: Scheme,
-    boundary: Callable[[int, torch.Tensor], None] | None,
+    boundary: Callable[[int, torch.Tensor, torch.Tensor | None], None] | None,
     *,
     renormalise: bool,
 ) -> torch.Tensor:
     """ψ(T) from ψ₀ [B, D], without autograd, a cell at a time (an open-system `Problem`,
-    `_contracts`): `boundary(k, state)` at every cell boundary k = 0..n_t, after each cell's
-    renormalisation to ψ₀'s norms when `renormalise` (damped phases)."""
+    `_contracts`): `boundary(k, state, decay)` at every cell boundary k = 0..n_t. With
+    `renormalise` (damped phases), each cell's rows are renormalised to ψ₀'s norms, and `decay`
+    is the cell's -ln(‖ψ̃_end‖²/‖ψ̃_start‖²) per row, float64, before that (None at k = 0, and
+    without damping)."""
     steps = Steps(backend, u, phases, n_sub, psi0.dtype, scheme)
     norms = row_norms(psi0)
     with torch.no_grad():
         runner = backend.runner(psi0.clone())
         if boundary is not None:
-            boundary(0, runner.state)
+            boundary(0, runner.state, None)
         for cell in range(steps.n_cells):
             steps.cell(runner, cell)
-            if renormalise:
-                _rescale(runner.state, norms)
+            decay = _rescale(runner.state, norms) if renormalise else None
             if boundary is not None:
-                boundary(cell + 1, runner.state)
+                boundary(cell + 1, runner.state, decay)
         return finish(runner.state, norms)
 
 
-def _rescale(x: torch.Tensor, norms: torch.Tensor) -> None:
+def _rescale(x: torch.Tensor, norms: torch.Tensor) -> torch.Tensor:
     """x [R, D] scaled in place, row by row, to `norms` (float64, rows of norm 0 left alone):
     `renormalize`, with the sum of squares in float64 a piece of columns at a time (an open
-    problem's per-cell renormalisation)."""
+    problem's per-cell renormalisation). Returns each row's norm decay since it last had
+    `norms`, -ln(‖x‖²/norm²), float64, at least 0 (complex64's rounding can't make it
+    negative)."""
     squares = torch.zeros(x.shape[0], dtype=torch.float64, device=x.device)
     step = column_step(x.shape[0])
     for start in range(0, x.shape[-1], step):
@@ -794,6 +797,8 @@ def _rescale(x: torch.Tensor, norms: torch.Tensor) -> None:
     now = squares.sqrt()
     scale = torch.where(now > 0, norms / torch.where(now > 0, now, 1.0), 1.0)
     x.mul_(scale.to(x.dtype)[:, None])
+    decay: torch.Tensor = (2.0 * torch.log(scale)).clamp(min=0.0)
+    return decay
 
 
 def finish(state: torch.Tensor, norms: torch.Tensor) -> torch.Tensor:

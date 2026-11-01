@@ -160,6 +160,25 @@ def test_scaled_scales_rates_and_the_ramp_time_constant() -> None:
     assert no_ramp._ramp is None
 
 
+def test_a_scaled_ramp_keeps_its_shortfall_fraction() -> None:
+    """Physics audit F5: the filter of a scaled model is (A, f·τ), whatever its corrections
+    round to; rebuilt from its values, it's the same while two corrections fall short of 1."""
+    future = NoiseModel.from_spec(FUTURE, hardware=True)
+    part, tau = future._ramp or (0.0, 0.0)
+    for factor in (0.5, 0.25):
+        values = future.scaled(factor).values
+        rebuilt = NoiseModel(values, calibration_id="re", hardware=True)._ramp or (0.0, 0.0)
+        assert rebuilt[0] == pytest.approx(part, rel=1e-6)
+        assert rebuilt[1] == pytest.approx(tau * factor, rel=1e-3)  # long corrections' rounding
+    small = future.scaled(0.05)
+    assert small.values["ramp.rabi_correction_200ns"] == 1.0  # rounded: no τ left in it
+    assert small._ramp == (part, tau * 0.05)
+    assert small.without("spam")._ramp == (part, tau * 0.05)
+    assert small.without("spam").scaled(2)._ramp == pytest.approx((part, tau * 0.1))
+    refit = future.without("ramp.rabi_correction_200ns")._ramp or (0.0, 0.0)
+    assert refit[0] == pytest.approx(part, abs=1e-3)  # a changed set of corrections is refitted
+
+
 def test_the_ramp_fit() -> None:
     ref = {k: v.value for k, v in REF.calibration.values.items() if k.startswith("ramp.")}
     part, tau = ramp_fit(ref)
@@ -351,11 +370,12 @@ def test_damping_is_a_magnitude_on_the_phase() -> None:
 def test_a_boundary_callback_sees_every_cell_and_the_damping_decays_the_norm() -> None:
     """One atom held in r (Ω = 0, from initial=|r⟩) under damping Γ: without renormalisation
     the norm would be exp(-Γt/2); the engine renormalises at every cell, so the callback sees
-    norm 1 at every boundary, k = 0..n_t."""
-    seen: list[tuple[int, float]] = []
+    norm 1 at every boundary, k = 0..n_t, and each cell's norm decay, Γ·dt."""
+    seen: list[tuple[int, float, float | None]] = []
 
-    def boundary(k: int, state: torch.Tensor) -> None:
-        seen.append((k, float(torch.linalg.vector_norm(state[0]))))
+    def boundary(k: int, state: torch.Tensor, decay: torch.Tensor | None) -> None:
+        lost = None if decay is None else float(decay[0])
+        seen.append((k, float(torch.linalg.vector_norm(state[0])), lost))
 
     cells = 5
     problem = Problem(
@@ -370,14 +390,18 @@ def test_a_boundary_callback_sees_every_cell_and_the_damping_decays_the_norm() -
         boundary=boundary,
     )
     state = _engine.evolve(problem, EngineOptions(n_sub=1, order=2)).state
-    assert [k for k, _ in seen] == list(range(cells + 1))
-    assert all(n == pytest.approx(1.0, abs=1e-15) for _, n in seen)
+    assert [k for k, _, _ in seen] == list(range(cells + 1))
+    assert all(n == pytest.approx(1.0, abs=1e-15) for _, n, _ in seen)
+    assert seen[0][2] is None
+    assert all(d == pytest.approx(2.0 * 0.1, rel=1e-12) for _, _, d in seen[1:])
     assert state[0, 1].abs().item() == pytest.approx(1.0)
     # Damping alone (no callback) and a callback alone (no damping) run too.
     lone = dataclasses.replace(problem, boundary=None)
     assert _engine.evolve(lone, EngineOptions(n_sub=1, order=2)).state.shape == (1, 2)
     calls: list[int] = []
-    callback = dataclasses.replace(problem, damping=None, boundary=lambda k, s: calls.append(k))
+    callback = dataclasses.replace(
+        problem, damping=None, boundary=lambda k, s, d: calls.append(k if d is None else -1)
+    )
     assert problem.initial is not None
     assert torch.equal(
         _engine.evolve(callback, EngineOptions(n_sub=1, order=2)).state, problem.initial
@@ -388,10 +412,14 @@ def test_a_boundary_callback_sees_every_cell_and_the_damping_decays_the_norm() -
 
 
 def test_the_per_cell_rescale_keeps_zero_rows() -> None:
-    x = torch.tensor([[3.0, 4.0], [0.0, 0.0]], dtype=torch.complex64)
-    _split._rescale(x, torch.ones(2, dtype=F64))
+    x = torch.tensor([[3.0, 4.0], [0.0, 0.0], [0.6, 0.8]], dtype=torch.complex64)
+    decay = _split._rescale(x, torch.ones(3, dtype=F64))
     assert x[0].abs().tolist() == pytest.approx([0.6, 0.8])
     assert x[1].abs().tolist() == [0.0, 0.0]
+    assert decay[0] == 0.0  # grew (no damping does that): clamped, the clock never goes back
+    assert decay[1] == 0.0
+    y = torch.tensor([[0.3, 0.4]], dtype=torch.complex128)
+    assert float(_split._rescale(y, torch.ones(1, dtype=F64))[0]) == pytest.approx(-math.log(0.25))
 
 
 # --- the jumps stream, seeds and chunking -----------------------------------------------------
@@ -401,7 +429,6 @@ def trajectories(rows: range, k: int, root: int, **options: Any) -> _hardware.Tr
     settings: dict[str, Any] = {
         "atoms": 2,
         "cells": 10,
-        "dt": 0.01,
         "rates": _hardware.Rates(1.0, 2.0),
         "lost": None,
         "device": torch.device("cpu"),
@@ -424,10 +451,9 @@ def test_the_jumps_stream_has_its_pinned_layout() -> None:
     # Force a jump in row 0 (in r: the state |rr⟩), then check its draws.
     state = torch.zeros(3, 4, dtype=torch.complex128)
     state[:, 3] = 1.0
-    jumps.boundary(0, state)
-    assert jumps.rate.tolist() == pytest.approx([6.0, 6.0, 6.0])  # 2 atoms x (1 + 2)
-    jumps.clock[0] = 1e9
-    jumps.boundary(1, state)
+    jumps.boundary(0, state, None)
+    assert jumps.clock.tolist() == [0.0, 0.0, 0.0]
+    jumps.boundary(1, state, torch.tensor([1e9, 0.0, 0.0], dtype=F64))  # row 0's clock passes
     stream = uniforms(child_seed(root, 0, 1, "jumps"), 2 * atoms + 3)
     assert jumps.threshold[0] == -math.log(float(stream[2 * atoms + 2]))
     channel = float(stream[2 * atoms + 1])
@@ -447,10 +473,9 @@ def test_a_row_with_nothing_in_r_postpones_its_jump() -> None:
     jumps = trajectories(range(2), 1, 3)
     state = torch.zeros(2, 4, dtype=torch.complex128)
     state[:, 0] = 1.0
-    jumps.boundary(0, state)
-    jumps.clock[:] = 1e9
+    jumps.boundary(0, state, None)
     before = jumps.threshold.clone()
-    jumps.boundary(1, state)
+    jumps.boundary(1, state, torch.full((2,), 1e9, dtype=F64))
     assert torch.equal(jumps.threshold, before)  # nothing drawn
     assert jumps.relaxations == jumps.dephasings == 0
     assert torch.equal(state[:, 0].real, torch.ones(2, dtype=F64))
@@ -476,7 +501,6 @@ def test_t2_off_moves_no_other_draw() -> None:
     without = trajectories(range(6), 3, 5, atoms=3, lost=lost, rates=None)
     assert torch.equal(with_t2.loss_cell, without.loss_cell)
     assert torch.equal(with_t2.measure, without.measure)
-    assert without.diagonal is None
     assert torch.equal(without.damping(torch.device("cpu")), torch.zeros(3, dtype=F64))
 
 
@@ -685,7 +709,6 @@ def _held_in_r(rates: _hardware.Rates, rows: int, cells: int, dt: float) -> _har
         31,
         atoms=1,
         cells=cells,
-        dt=dt,
         rates=rates,
         lost=None,
         device=torch.device("cpu"),
@@ -706,7 +729,8 @@ def _held_in_r(rates: _hardware.Rates, rows: int, cells: int, dt: float) -> _har
 
 
 def test_dephasing_jump_counts_are_within_their_bounds() -> None:
-    """An atom in r stays in r through dephasing jumps, so its clock gains a = 2Γ₂·dt every cell
+    """An atom in r stays in r through dephasing jumps, so its clock (the norm's decay) gains
+    exactly a = 2Γ₂·dt every cell
     against Exp(1) thresholds: each cell jumps with probability 1 - e^{-a}, independently, so
     the count is Binomial(K·n_t, 1 - e^{-a}), Poisson(2Γ₂·T·K) to first order."""
     gamma, rows, cells, dt = 1.5, 4000, 100, 0.004
@@ -725,18 +749,6 @@ def test_relaxation_jumps_once_with_the_decay_probability() -> None:
     p = 1 - math.exp(-gamma * dt * cells)  # in g after the jump: never again
     assert jumps.dephasings == 0
     assert abs(jumps.relaxations - rows * p) <= 4 * math.sqrt(rows * p * (1 - p))
-
-
-def test_the_clock_rate_reduces_a_piece_at_a_time() -> None:
-    generator = torch.Generator().manual_seed(3)
-    state = torch.randn(64, 1 << 13, generator=generator, dtype=torch.complex128)
-    d = occupation_diagonal(torch.full((13,), 0.5, dtype=F64))
-    p = state.abs() ** 2
-    expected = (p * d).sum(1) / p.sum(1)
-    torch.testing.assert_close(_hardware._clock_rates(state, d), expected)
-    torch.testing.assert_close(
-        _hardware._clock_rates(state.to(torch.complex64), d), expected, rtol=1e-5, atol=0
-    )
 
 
 def test_rates_and_mid_loss_need_hardware() -> None:

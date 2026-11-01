@@ -11,6 +11,7 @@ series of the Lindbladian to machine precision: substeps h with h·‖L‖ ≤ 0
 """
 
 import math
+from collections.abc import Sequence
 
 import numpy as np
 import numpy.typing as npt
@@ -96,7 +97,7 @@ class Lindblad:
 
 
 def evolve(
-    cells: list[tuple[npt.ArrayLike, npt.ArrayLike, float]],
+    cells: Sequence[tuple[npt.ArrayLike, npt.ArrayLike, float]],
     dt: float,
     positions: npt.ArrayLike,
     c6: float,
@@ -127,3 +128,27 @@ def densities(rho: Complex) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.flo
     n = bits.T @ p
     pairs = (bits.T * p) @ bits
     return n, pairs
+
+
+def ramp_filtered(
+    omega: npt.ArrayLike, dt: float, corrections: dict[float, float], substeps: int = 200
+) -> npt.NDArray[np.float64]:
+    """The ramp filter of contracts §A3 (§A9) on per-cell amplitudes, by quadrature: τ from the
+    corrections {t µs: c} (τₖ = -t/ln(1 - c), their mean, the shortfall fraction A = 1 when
+    they agree within 2%), the low-pass y' = (Ω - y)/τ stepped exactly over `substeps` pieces
+    of each cell, and each cell's value (1 - A)·Ω + A·(the trapezoid average of y over it)."""
+    taus = [-t / math.log(1 - c) for t, c in corrections.items()]
+    if max(taus) > 1.02 * min(taus):
+        raise ValueError("these corrections need a shortfall fraction: not this reference's")
+    tau = sum(taus) / len(taus)
+    h = dt / substeps
+    decay = math.exp(-h / tau)
+    y, out = 0.0, []
+    for level in np.asarray(omega, dtype=np.float64):
+        points = [y]
+        for _ in range(substeps):
+            y = level + (y - level) * decay
+            points.append(y)
+        average = (sum(points) - (points[0] + points[-1]) / 2) / substeps
+        out.append(average)
+    return np.array(out)

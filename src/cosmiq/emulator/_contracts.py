@@ -28,8 +28,11 @@ turns the noise model into, so the engine still knows no calibration, channel or
   exp(-½·Σᵢ damping[i]·sᵢ·c·τ) for a phase stage of weight c, and renormalises every row to its
   initial norm at the end of every cell.
 - **A per-cell callback** (`Problem.boundary`): called at every cell boundary k = 0..n_t (k = 0
-  before the first cell, k = n_t after the last) with the state [B, D], in
-  `CONVENTIONS.state_order`, normalised when there's damping. It may change rows in place
+  before the first cell, k = n_t after the last) as `boundary(k, state, decay)`, with the state
+  [B, D], in `CONVENTIONS.state_order`, normalised when there's damping. `decay` is each row's
+  norm decay over the cell just ended, -ln(‖ψ̃_end‖²/‖ψ̃_start‖²) in float64, taken before the
+  renormalisation (the integral of the damping's expectation over the cell: a jump clock's
+  exact step); None at k = 0 and without damping. The callback may change rows in place
   (quantum jumps, projective measurements), leaving each row with its initial norm: the next
   cell starts from what it leaves.
 - **Per-row drive masks starting at a cell** are `omega` = 0 from that cell on, for that row and
@@ -83,7 +86,9 @@ class Problem:
     """[B, D] complex, normalised per row, or None for |g…g⟩. May require grad (Stage 3)."""
     damping: torch.Tensor | None = None
     """[N] float64, 1/µs, ≥ 0: each atom's damping rate (the module docstring), or None."""
-    boundary: Callable[[int, torch.Tensor], None] | None = field(default=None, compare=False)
+    boundary: Callable[[int, torch.Tensor, torch.Tensor | None], None] | None = field(
+        default=None, compare=False
+    )
     """The per-cell callback (the module docstring), or None."""
 
     def __post_init__(self) -> None:
@@ -141,7 +146,7 @@ class Problem:
                 raise FormatError("damping must be finite and >= 0")
             devices.add(damping.device)
         if self.boundary is not None and not callable(self.boundary):
-            raise FormatError("boundary must be a callable (cell, state) -> None")
+            raise FormatError("boundary must be a callable (cell, state, decay) -> None")
         if len(devices) != 1:
             raise FormatError(
                 f"every tensor must be on one device, got {sorted(map(str, devices))}"

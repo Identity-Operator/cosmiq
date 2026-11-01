@@ -259,9 +259,28 @@ class NoiseModel:
         values = {k: v for k, v in self._values.items() if not _selected(k, chosen)}
         unused = dict(self._unused)
         unused.update({k: "left out by without()" for k in self._values if k not in values})
+        if self._ramp is not None and all(k in values for k in self._values if k in RAMP_TIMES):
+            # Every correction kept: the model keeps its fitted filter, not a refit of values
+            # that may have rounded to 1 (a scaled() model's at small factors).
+            return self._with_ramp(values, unused, self._ramp)
         return NoiseModel(
             values, calibration_id=self._calibration_id, unused=unused, hardware=self._hardware
         )
+
+    def _with_ramp(
+        self, values: dict[str, Value], unused: dict[str, str], ramp: tuple[float, float]
+    ) -> "NoiseModel":
+        """A model of `values` whose ramp filter is `ramp` (A, τ), not refitted from its
+        corrections."""
+        model = NoiseModel(
+            {k: v for k, v in values.items() if k not in RAMP_TIMES},
+            calibration_id=self._calibration_id,
+            unused=unused,
+            hardware=self._hardware,
+        )
+        model._values = MappingProxyType(dict(values))
+        model._ramp = ramp
+        return model
 
     def scaled(self, factor: float) -> "NoiseModel":
         """Every noise strength times `factor` (0 turns it off, 0.5 halves it): the sigmas
@@ -288,14 +307,10 @@ class NoiseModel:
                 values[key] = 1.0  # set below, from the scaled filter
             else:
                 values[key] = value * factor
-        scaled = NoiseModel(
-            {k: v for k, v in values.items() if k not in RAMP_TIMES},
-            calibration_id=self._calibration_id,
-            unused=unused,
-            hardware=self._hardware,
-        )
         if self._ramp is None:
-            return scaled
+            return NoiseModel(
+                values, calibration_id=self._calibration_id, unused=unused, hardware=self._hardware
+            )
         # From the fitted filter, not key by key: each correction stays exact however small
         # its shortfall gets, and the filter is (shortfall, tau x factor).
         shortfall, tau = self._ramp[0], self._ramp[1] * factor
@@ -304,9 +319,7 @@ class NoiseModel:
                 values[key] = (
                     1.0 if tau == 0 else 1.0 - shortfall * math.exp(-RAMP_TIMES[key] / tau)
                 )
-        scaled._values = MappingProxyType(values)
-        scaled._ramp = (shortfall, tau)
-        return scaled
+        return self._with_ramp(values, unused, (shortfall, tau))
 
     def value(self, key: str) -> Value:
         """The value of `key`, or 0.0 when the model doesn't have it."""
@@ -365,7 +378,12 @@ def ramp_fit(corrections: Mapping[str, float]) -> tuple[float, float]:
     is fitted on the two shortest ramps (cosmiq-ref-1-future's "half the shortfall": A = 0.5),
     and τₖ = -tₖ/ln((1 - cₖ)/A) must agree instead. A correction of exactly 1 says no more than
     "no shortfall left" and joins neither rule, but the corrections must not fall with longer
-    ramps. Raises FormatError when they don't fit one filter."""
+    ramps. Raises FormatError when they don't fit one filter.
+
+    Corrections rounded to 1 carry no τ, so a model rebuilt from a `scaled(f)` model's values
+    recovers its (A, τ) only while at least two corrections still fall short of 1 (f above
+    about 0.1 for cosmiq-ref-1-future); `scaled()` and `without()` themselves keep the fitted
+    filter, never a refit."""
     pairs = sorted((RAMP_TIMES[key], 1.0 - value) for key, value in corrections.items())
     shown = ", ".join(f"{t * 1000:g} ns: {1 - s:g}" for t, s in pairs)
     if any(later > earlier for (_, earlier), (_, later) in itertools.pairwise(pairs)):

@@ -399,7 +399,7 @@ class Emulator(torch.nn.Module):
             root=0 if root is None else root,
         )
         cells = _Cells.build(samples, draws, register.positions, device, initial)
-        hardware = _Hardware.of(model, draws, shots, k, cells, step, n_cells=samples.t.shape[0])
+        hardware = _Hardware.of(model, draws, shots, k, cells, n_cells=samples.t.shape[0])
         if hardware.ramp is not None:
             cells = dataclasses.replace(
                 cells, omega=_hardware.ramp_filter(cells.omega, step, *hardware.ramp)
@@ -714,7 +714,6 @@ class _Hardware:
     ramp: tuple[float, float] | None
     lost: torch.Tensor | None
     cells: int
-    dt: float
     relaxations: int = 0
     dephasings: int = 0
 
@@ -726,7 +725,6 @@ class _Hardware:
         shots: int | None,
         k: int,
         cells: "_Cells",
-        dt: float,
         *,
         n_cells: int,
     ) -> "_Hardware":
@@ -741,7 +739,7 @@ class _Hardware:
             if shots is not None:  # each trajectory's shots, as `_run` samples them
                 counts = [shots // k + (1 if r % k < shots % k else 0) for r in range(len(counts))]
             lost = _hardware.lost_atoms(draws.seeds, counts, cells.present, probability)
-        return cls(rates, ramp, lost, n_cells, dt)
+        return cls(rates, ramp, lost, n_cells)
 
     def presence(self, present: torch.Tensor) -> torch.Tensor:
         """[R, N]: where an atom is read, present and not lost during the sequence."""
@@ -760,7 +758,6 @@ class _Hardware:
             root,
             atoms=atoms,
             cells=self.cells,
-            dt=self.dt,
             rates=self.rates,
             lost=None if self.lost is None else self.lost[r0:r1],
             device=device,
@@ -777,8 +774,9 @@ class _Hardware:
             out.append(
                 "noise='hardware': T2 by quantum jumps (relaxation sqrt(1/T1)·|g><r|, dephasing "
                 "sqrt(2·dephasing_rate)·n), first order in the cell (a jump lands at the end of "
-                "the cell where its clock passes the threshold); the engine's error estimate is "
-                "the noiseless discretisation's, and the jumps' part is statistical (over the "
+                "the cell where its clock, the norm's decay, passes the threshold); the "
+                "engine's error estimate is the noiseless discretisation's, and the jumps' part "
+                "is statistical (over the "
                 f"trajectories): {self.relaxations} relaxation and {self.dephasings} dephasing "
                 f"jumps over {total} trajectories"
             )

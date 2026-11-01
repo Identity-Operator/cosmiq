@@ -6,19 +6,30 @@ precision), at rates scaled up so the effect is large.
   with K trajectories such that 4·SE <= GATE, the standard error computed from the
   trajectories themselves (the report's). Every test asserts both.
 - **Relaxation alone, dephasing alone, and both,** at N = 1, 2 and 3 (interacting atoms 8 µm
-  apart), on cosmiq-ref-1's 4 ns clock, from |g…g⟩ under a constant drive Ω = 2π·1 MHz.
+  apart), on cosmiq-ref-1's 4 ns clock, from |g…g⟩ under a constant drive Ω = 2π·1 MHz; and
+  one case with a detuning sweep, a phase step, an unequal local detuning and the ramp filter
+  on (the filter checked by `_lindblad.ramp_filtered`, a quadrature of its own).
 - **A power test:** a deliberately 2x-wrong pair of rates fails the same gate.
 
 The trajectories run Strang at one substep a cell (`n_sub=1`, `order=2`): the cell model's
-split error is then about 1e-5 here (`test_the_splitting_is_far_below_the_gate`), and the run
-costs one u-build instead of the error control's three. The jump scheme itself is first order
-in the cell (a jump lands at the end of the cell in which its clock passes, ~dt late on
-average): with a dephasing rate of 1/µs it was measured at about +0.003 in a density, half of
-that at 0.5/µs, and it shrinks with dt. The independent check against QuTiP is in
+split error is then at most about 1e-5 here (`test_the_splitting_is_far_below_the_gate`), and
+the run costs one u-build instead of the error control's three.
+
+**The bias budget.** The jump scheme is first order in the cell: a jump lands at the end of
+the cell in which its clock (each cell's norm decay, contracts §A9) passes its threshold, about
+dt/2 late. Its exact expectation for one atom (`reference._scheme`, no sampling noise) puts that
+bias, on the 4 ns clock, at -0.0013 (relaxation alone, T1 = 0.8 µs), +0.0014 (dephasing alone,
+0.5/µs) and +0.0003 (both) in a density: at most 0.0014 of the gate's 0.005, against effects of
+the rates of 0.045 to 0.11. That leaves at least 0.0036 for the statistics, whose 4·SE here is
+0.0034 to 0.0043, so a fixed seed fails by chance with a probability of order 1e-4. The bias
+halves with dt (`test_the_schemes_bias_is_first_order_in_the_cell`): +0.0025 at a dephasing
+rate of 1/µs; +0.0005 at cosmiq-ref-1's own rates on a detuned 2π·2.5 MHz drive over 4 µs, about
+1.5% of T2's effect there. The independent check against QuTiP is in
 `tests_upstream/test_hardware_qutip.py`.
 """
 
 import dataclasses
+import itertools
 import math
 from typing import Any
 
@@ -28,7 +39,7 @@ import pytest
 import cosmiq as cq
 from cosmiq.devices import get
 from cosmiq.emulator import Emulator, NoiseModel, correlation, density
-from reference import _lindblad
+from reference import _lindblad, _scheme
 
 GATE = 0.005
 REF = get("cosmiq-ref-1")
@@ -158,3 +169,128 @@ def test_the_reference_is_the_master_equation() -> None:
     )
     assert np.trace(rho4).real == pytest.approx(1.0, abs=1e-12)
     assert float(np.min(np.linalg.eigvalsh(rho4))) > -1e-12
+
+
+# --- the scheme's bias -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("omega", "delta", "relaxation", "dephasing", "duration"),
+    [
+        (OMEGA, 0.0, 0.0, 0.5, 0.8),  # the gate's dephasing case
+        (OMEGA, 0.0, 0.0, 1.0, 0.8),
+        (OMEGA, 0.0, 1 / 0.8, 0.0, 0.8),  # the gate's relaxation case
+        (2 * math.pi * 2.5, 2 * math.pi * 2.0, 1 / 80, 0.05, 4.0),  # cosmiq-ref-1's rates
+    ],
+)
+def test_the_schemes_bias_is_first_order_in_the_cell(
+    omega: float, delta: float, relaxation: float, dephasing: float, duration: float
+) -> None:
+    """The scheme's exact expectation (one atom, no sampling noise) against Lindblad on the
+    same cells: the bias halves with the cell, and stays within the budget above."""
+    biases, old = [], 0.0
+    for dt in (0.004, 0.002, 0.001):
+        cells = [([omega], [delta], 0.0)] * round(duration / dt)
+        rho = _lindblad.evolve(cells, dt, [(0.0, 0.0)], C6, relaxation, dephasing)
+        exact = float(_lindblad.densities(rho)[0][0])
+        scheme = _scheme.expected_density(omega, delta, relaxation, dephasing, duration, dt)
+        biases.append(scheme - exact)
+        if dt == 0.004:  # 5a's first clock, the start-of-cell rate x dt, was worse
+            start = _scheme.expected_density(
+                omega, delta, relaxation, dephasing, duration, dt, "start"
+            )
+            old = start - exact
+    assert abs(biases[0]) <= 0.0026
+    assert abs(old) > 1.4 * abs(biases[0])
+    for coarse, fine in itertools.pairwise(biases):
+        assert fine / coarse == pytest.approx(0.5, abs=0.03)  # first order: dt/2, bias/2
+
+
+def test_the_trajectories_are_the_scheme() -> None:
+    """The emulator's trajectories average to the scheme's exact expectation, bias included
+    (dephasing at 1/µs, where the bias is +0.0025): within 4 standard errors."""
+    duration, dephasing = 0.8, 1.0
+    result = strang().run(
+        schedule([(0.0, 0.0)], duration),
+        spec=REF,
+        noise=NoiseModel({"coherence.dephasing_rate": dephasing}, hardware=True),
+        observables=[density()],
+        trajectories=40_000,
+        seed=7,
+    )
+    got = float(result.expectations["density"][0, 0])
+    error = float(result.report.standard_error["density"][0, 0])
+    expected = _scheme.expected_density(OMEGA, 0.0, 0.0, dephasing, duration, DT)
+    assert abs(got - expected) <= 4 * error, (got, expected, error)
+
+
+# --- the drive's other terms, with the ramp filter --------------------------------------------
+
+
+def test_detuning_phase_local_detuning_and_the_ramp_filter_agree_with_lindblad() -> None:
+    """Three atoms 8 µm apart; Ω ramped to 2π·1.5 MHz through the ramp filter (cosmiq-ref-1's
+    corrections), Δ swept from -2π·1 to +2π·1.5 MHz, a phase step 0 -> 1 rad halfway, a local
+    detuning δ = -4 rad/µs on weights (1, 0.5, 0); T1 = 1.5 µs, dephasing 0.5/µs."""
+    duration, omega, atoms = 0.6, 2 * math.pi * 1.5, [(0.0, 0.0), (8.0, 0.0), (16.0, 0.0)]
+    drive = cq.GlobalDrive(
+        amplitude=cq.pwl([0.0, 0.1, 0.5, duration], [0.0, omega, omega, 0.0]),
+        detuning=cq.pwl([0.0, duration], [-2 * math.pi * 1.0, 2 * math.pi * 1.5]),
+        phase=cq.pwc([0.0, duration / 2, duration], [0.0, 1.0]),
+    )
+    local = cq.LocalDetuning([1.0, 0.5, 0.0], cq.pwl([0.0, 0.1, duration], [0.0, -4.0, -4.0]))
+    built = cq.Schedule.from_drive(cq.Register(atoms), cq.Drive(drive, local))
+    ramps = {k: v.value for k, v in REF.calibration.values.items() if k.startswith("ramp.")}
+    values = {"coherence.t1_rydberg": 1.5, "coherence.dephasing_rate": 0.5, **ramps}
+    result = strang().run(
+        built,
+        spec=REF,
+        noise=NoiseModel(values, hardware=True),
+        observables=[density(), correlation()],
+        trajectories=K,
+        seed=13,
+    )
+    samples = built.sample(DT)
+    assert samples.local_detuning is not None
+    times = {0.052: ramps["ramp.rabi_correction_52ns"], 0.1: ramps["ramp.rabi_correction_100ns"]}
+    times[0.2] = ramps["ramp.rabi_correction_200ns"]
+    amplitude = _lindblad.ramp_filtered(samples.amplitude[0].numpy(), DT, times)
+    weights = np.array([1.0, 0.5, 0.0])
+    cells = [
+        (
+            [float(amplitude[k])] * 3,
+            list(float(samples.detuning[0, k]) + weights * float(samples.local_detuning[0, k])),
+            float(samples.phase[0, k]),
+        )
+        for k in range(len(amplitude))
+    ]
+
+    def reference(relaxation: float, dephasing: float) -> tuple[Any, Any]:
+        n, pairs = _lindblad.densities(
+            _lindblad.evolve(cells, DT, atoms, C6, relaxation, dephasing)
+        )
+        return n, pairs
+
+    n, pairs = reference(1 / 1.5, 0.5)
+    noiseless, _ = reference(0.0, 0.0)
+    assert np.abs(n - noiseless).max() > 10 * GATE  # the rates' effect, for scale
+    plain = strang().run(
+        built, spec=REF, observables=[density()], noise=NoiseModel(ramps, hardware=True)
+    )
+    assert np.abs(plain.expectations["density"][0].numpy() - noiseless).max() < 1e-4  # split
+    upper = np.triu_indices(3, 1)
+    diff = np.abs(
+        np.concatenate(
+            [
+                result.expectations["density"][0].numpy() - n,
+                result.expectations["correlation"][0].numpy()[upper] - pairs[upper],
+            ]
+        )
+    )
+    four_se = 4 * np.concatenate(
+        [
+            result.report.standard_error["density"][0].numpy(),
+            result.report.standard_error["correlation"][0].numpy()[upper],
+        ]
+    )
+    assert four_se.max() <= GATE
+    assert diff.max() <= GATE, (diff, four_se)

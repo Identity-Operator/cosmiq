@@ -6,14 +6,16 @@ ramp filter and mid-sequence loss turned into what the engine takes (`Problem.da
 L₂ = √(2Γ₂)·nᵢ (Γ₂ = `coherence.dephasing_rate`, 1/T2: the g-r coherence decays at Γ₂,
 Pulser's convention), so Σ L†L = Σᵢ (Γ₁ + 2Γ₂)·nᵢ,
 diagonal. Each trajectory evolves under H_eff = H - (i/2)·Σᵢ (Γ₁ + 2Γ₂)·nᵢ (the engine's damping)
-and is renormalised at the end of every cell. Its jump clock, in float64, adds
-Σᵢ (Γ₁ + 2Γ₂)·⟨nᵢ⟩·dt per cell, ⟨nᵢ⟩ from the normalised state at the cell's start. When it
+and is renormalised at the end of every cell. Its jump clock, in float64, adds the cell's own norm
+decay, -ln(‖ψ̃_end‖²/‖ψ̃_start‖²) (contracts §A9: the integral of Σᵢ (Γ₁ + 2Γ₂)·⟨nᵢ⟩ over the
+cell, which the engine measures as it renormalises). When it
 reaches the threshold E = -ln(u), a jump is applied at the end of that cell: (channel, atom) with
 probabilities ∝ (Γ₁·⟨nᵢ⟩, 2Γ₂·⟨nᵢ⟩) at that moment, from a second uniform; then the state is
 renormalised, the clock set to 0 and a new E drawn. That's first order in the cell: a jump lands
-at the end of the cell in which the clock passes E (on average dt/2 late). At most one jump per
-cell and trajectory: a second one in the same cell is missed with probability below
-(N·(Γ₁ + 2Γ₂)·dt)²/2 per cell, since the jump rate is at most N·(Γ₁ + 2Γ₂).
+at the end of the cell in which the clock passes E (on average about dt/2 late). At most one
+jump per cell and trajectory: the clock's overshoot past E is dropped and it restarts at the end
+of the cell, so a further jump due in the same cell isn't lost but delayed, which lowers the
+jump rate λ by about λ·dt/2 relative (first order too).
 
 **The ramp filter** (`ramp_filter`): the global amplitude through a first-order low-pass, at
 cell resolution.
@@ -35,9 +37,7 @@ from dataclasses import dataclass
 
 import torch
 
-from cosmiq.emulator._hamiltonian import occupation_diagonal
 from cosmiq.emulator._noise import NoiseModel, child_seed, uniforms
-from cosmiq.emulator._precision import column_step
 
 F64 = torch.float64
 JUMPS_LAYOUT = (
@@ -125,12 +125,11 @@ class Trajectories:
         *,
         atoms: int,
         cells: int,
-        dt: float,
         rates: Rates | None,
         lost: torch.Tensor | None,
         device: torch.device,
     ) -> None:
-        self.atoms, self.cells, self.dt, self.rates = atoms, cells, dt, rates
+        self.atoms, self.cells, self.rates = atoms, cells, rates
         self.generators = []
         heads = []
         for r in rows:
@@ -144,12 +143,10 @@ class Trajectories:
         self.measure = head[:, atoms : 2 * atoms]
         self.threshold = -torch.log(head[:, 2 * atoms])
         self.clock = torch.zeros(len(self.generators), dtype=F64)
-        self.rate = torch.zeros(len(self.generators), dtype=F64)
         self.lost = (
             torch.zeros(len(self.generators), atoms, dtype=torch.bool) if lost is None else lost
         )
         self.relaxations = self.dephasings = 0
-        self.diagonal = None if rates is None else occupation_diagonal(self.damping(device))
 
     def damping(self, device: torch.device) -> torch.Tensor:
         """[N]: each atom's damping rate Γ₁ + 2Γ₂ (`Problem.damping`)."""
@@ -164,11 +161,11 @@ class Trajectories:
         mask = (cells > self.loss_cell[:, None, :]) & self.lost[:, None, :]
         return omega.masked_fill(mask.to(omega.device), 0.0)
 
-    def boundary(self, k: int, state: torch.Tensor) -> None:
-        """At the boundary before cell k (k = n_t: the end): the jumps due at the end of cell
-        k - 1, then its losses, then the clock's rate for cell k."""
-        if k > 0 and self.rates is not None:
-            self.clock += self.rate * self.dt
+    def boundary(self, k: int, state: torch.Tensor, decay: torch.Tensor | None) -> None:
+        """At the boundary before cell k (k = n_t: the end): the clock gains cell k - 1's norm
+        decay (`decay`, from the engine), then the jumps due at its end, then its losses."""
+        if decay is not None and self.rates is not None:
+            self.clock += decay.cpu()
             due = (self.clock >= self.threshold).nonzero().flatten()
             if len(due):
                 self._jumps(due, state, self.rates)
@@ -176,8 +173,6 @@ class Trajectories:
             due = ((self.loss_cell == k - 1) & self.lost).nonzero()
             for i in sorted(set(due[:, 1].tolist())):  # atom by atom, in order
                 self._measure(due[due[:, 1] == i, 0], i, state)
-        if self.diagonal is not None and k < self.cells:
-            self.rate = _clock_rates(state, self.diagonal).cpu()
 
     def _jumps(self, due: torch.Tensor, state: torch.Tensor, rates: Rates) -> None:
         """One jump in each row of `due` (CPU int64): (channel, atom) ∝ (Γ₁·⟨nᵢ⟩, 2Γ₂·⟨nᵢ⟩)
@@ -244,17 +239,3 @@ def _normalise(rows: torch.Tensor) -> None:
     """Each row of [M, D] to norm 1, in place."""
     norms = torch.linalg.vector_norm(rows.to(torch.complex128), dim=1)
     rows /= norms.to(rows.dtype)[:, None]
-
-
-def _clock_rates(state: torch.Tensor, diagonal: torch.Tensor) -> torch.Tensor:
-    """[R] float64: Σₓ |ψ(x)|²·d(x) / Σₓ |ψ(x)|² per row, a piece of columns at a time."""
-    rows, size = state.shape
-    total = torch.zeros(rows, dtype=F64, device=state.device)
-    weighted = torch.zeros(rows, dtype=F64, device=state.device)
-    step = column_step(rows)
-    for start in range(0, size, step):
-        part = state[:, start : start + step]
-        p = part.real.to(F64) ** 2 + part.imag.to(F64) ** 2
-        total += p.sum(1)
-        weighted += p @ diagonal[start : start + step]
-    return weighted / total
