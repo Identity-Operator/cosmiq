@@ -343,6 +343,17 @@ def test_vjp_times_the_jacobian_is_autograd_through_the_program() -> None:
         assert float(client[i]) == pytest.approx(float(by_name[name]), rel=1e-9, abs=1e-12)
 
 
+def test_vjp_differentiates_under_no_grad_too() -> None:
+    # A box answers a vjp job from inside the caller's backward pass (cq.remote.local()),
+    # where grad is off: the slots must still reach the outputs.
+    data = program()().to_data()
+    cotangent = {"density": [[1.0, -0.5]]}
+    expected = DENSE.vjp(data, [density()], cotangent)
+    assert bool(expected.abs().sum() > 0)
+    with torch.no_grad():
+        torch.testing.assert_close(DENSE.vjp(data, [density()], cotangent), expected)
+
+
 def test_vjp_takes_several_observables_and_noise() -> None:
     data = program()().to_data()
     noise = NoiseModel({"spam.false_positive": 0.02, "spam.false_negative": 0.05})

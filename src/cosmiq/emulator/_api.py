@@ -302,8 +302,10 @@ class Emulator(torch.nn.Module):
                 f"cotangents must have one entry per observable, {sorted(names)}; got "
                 f"{sorted(map(str, cotangents))}"
             )
-        schedule, slots = _leaf_slots(data)
+        # The leaf slots go into the schedule inside enable_grad too, so that a call under
+        # torch.no_grad() (or from a backward pass) still differentiates.
         with torch.enable_grad():  # type: ignore[no-untyped-call,unused-ignore]  # typed in torch >= 2.5 stubs
+            schedule, slots = _leaf_slots(data)
             result = self.run(
                 schedule,
                 observables=observables,

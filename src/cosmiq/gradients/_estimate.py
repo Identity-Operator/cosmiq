@@ -7,6 +7,14 @@ Every method runs `emulator.run(program(*inputs), ...)` and hands the result to 
 - with the emulator's `observable` (when it has one), so `result.expectations[name]` holds it;
 - in shot mode when `shots=` is given (`result.shots`), and always in samples-only mode;
 - keeping the state when the run is noiseless (`result.state`, `result.probabilities()`).
+
+`emulator` may also be a `cq.remote` session (Stage 4): the runs go to its box, with its
+`emulator`'s options, and keep no state. The exact methods take one job (the Jacobian of the
+slots comes back with the values, and the chain rule to θ runs here). SPSA and finite
+differences collect every evaluation point first (the points depend only on θ, the step and
+the seed, never on a value), evaluate drive() here at each, and send them as one job, one row
+group per point, seeded as the local estimator seeds each run: so the estimate equals the local
+one bitwise, in the same image and precision (docs/remote.md).
 """
 
 import copy
@@ -16,7 +24,7 @@ import numbers
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import torch
 
@@ -36,6 +44,10 @@ from cosmiq.gradients._estimators import (
     central,
     perturb,
 )
+
+if TYPE_CHECKING:
+    from cosmiq.remote import LocalSession, RemoteSession
+    from cosmiq.remote._session import _Session
 
 Method = Literal["auto", "adjoint", "checkpoint", "spsa", "finite-diff"]
 _METHODS = ("auto", "adjoint", "checkpoint", "spsa", "finite-diff")
@@ -73,7 +85,7 @@ def estimate(
     *,
     inputs: Sequence[Any] = (),
     method: Method = "auto",
-    emulator: Emulator | None = None,
+    emulator: "Emulator | RemoteSession | LocalSession | None" = None,
     shots: int | None = None,
     samples: int | None = None,
     step: float | None = None,
@@ -103,6 +115,9 @@ def estimate(
       emulator's observable or the shots.
     - `seed`: the root of every seed: the directions and each run's draws, which are all
       different, as the hardware's would be. None draws one from torch's generator.
+    - `emulator` may be a `cq.remote` session: the runs go to its box with its `emulator`'s
+      options (see the module docstring); `loss_fn` then reads the observable or the shots,
+      since remote runs keep no state.
     """
     if not isinstance(program, AnalogProgram):
         raise TypeError(f"estimate needs an AnalogProgram, not {type(program).__name__}")
@@ -110,10 +125,15 @@ def estimate(
         raise TypeError(f"loss_fn must be callable, not {type(loss_fn).__name__}")
     if method not in _METHODS:
         raise FormatError(f"method must be one of {', '.join(_METHODS)}; got {method!r}")
-    if emulator is None:
+    session = _session(emulator)
+    if session is not None:
+        emulator = session.emulator
+    elif emulator is None:
         emulator = Emulator()
     elif not isinstance(emulator, Emulator):
-        raise TypeError(f"emulator must be a cq.Emulator, not {type(emulator).__name__}")
+        raise TypeError(
+            f"emulator must be a cq.Emulator or a cq.remote session, not {type(emulator).__name__}"
+        )
     shots = None if shots is None else _count(shots, "shots")
     samples = None if samples is None else _count(samples, "samples")
     step = None if step is None else _step(step)
@@ -127,6 +147,12 @@ def estimate(
     chosen = "spsa" if method == "auto" and emulator.samples_only else method
     if emulator.samples_only and shots is None:
         raise FormatError("samples-only mode returns shots only; fix: pass shots=")
+    if session is not None and shots is None and emulator.observable is None:
+        raise FormatError(
+            "remote runs keep no state, so loss_fn would have nothing to read; fix: give the "
+            "session's emulator an observable, session.emulator = cq.Emulator(observable="
+            "density()), or pass shots="
+        )
     if not _quiet(noise) and shots is None and emulator.observable is None:
         raise FormatError(
             "with noise=, the run keeps no state, so loss_fn would have nothing to read; fix: "
@@ -134,11 +160,42 @@ def estimate(
         )
     if chosen in _EXACT:
         return _exact(
-            program, loss_fn, inputs, chosen, emulator, named, shots, samples, step, noise, seed
+            program,
+            loss_fn,
+            inputs,
+            chosen,
+            emulator,
+            named,
+            shots,
+            samples,
+            step,
+            noise,
+            seed,
+            session,
         )
     return _sampled(
-        program, loss_fn, inputs, chosen, emulator, named, shots, samples, step, noise, seed
+        program,
+        loss_fn,
+        inputs,
+        chosen,
+        emulator,
+        named,
+        shots,
+        samples,
+        step,
+        noise,
+        seed,
+        session,
     )
+
+
+def _session(emulator: object) -> "_Session | None":
+    """The cq.remote session `emulator` is, or None."""
+    if emulator is None or isinstance(emulator, Emulator):
+        return None
+    from cosmiq.remote._session import _Session  # cq.remote imports this module's package
+
+    return emulator if isinstance(emulator, _Session) else None
 
 
 def _exact(
@@ -153,6 +210,7 @@ def _exact(
     step: float | None,
     noise: Noise,
     seed: int | None,
+    session: "_Session | None",
 ) -> GradientEstimate:
     if emulator.samples_only:
         raise FormatError(
@@ -170,7 +228,13 @@ def _exact(
     runner = copy.copy(emulator)  # the caller's emulator keeps its own options
     runner.options = dataclasses.replace(emulator.options, gradient=gradient)
     with torch.enable_grad():  # type: ignore[no-untyped-call,unused-ignore]  # typed in torch >= 2.5 stubs
-        result = _run(runner, program(*inputs), shots=None, noise=noise, seed=seed)
+        if session is None:
+            result = _run(runner, program(*inputs), shots=None, noise=noise, seed=seed)
+        else:  # the Jacobian of the slots comes back with the values
+            observables = None if runner.observable is None else [runner.observable]
+            result = session.run(
+                program(*inputs), observables=observables, noise=noise, seed=seed, emulator=runner
+            )
         loss = _scalar(loss_fn(result))
         if not loss.requires_grad:
             raise FormatError(
@@ -200,6 +264,7 @@ def _sampled(
     step: float | None,
     noise: Noise,
     seed: int | None,
+    session: "_Session | None",
 ) -> GradientEstimate:
     spsa = method == "spsa"
     size = step if step is not None else (SPSA_STEP if spsa else FD_STEP)
@@ -209,34 +274,42 @@ def _sampled(
     root = _root(seed)
     tally = _Tally()
 
-    def fn(point: torch.Tensor) -> torch.Tensor:
+    def schedule_at(point: torch.Tensor) -> Any:
         tensors: dict[str, torch.Tensor] = {}
         start = 0
         for name, p in named:
             part = point[start : start + p.numel()]
             tensors[name] = part.reshape(p.shape).to(dtype=p.dtype, device=p.device)
             start += p.numel()
-        run_seed = child_seed(root, "run", tally.runs)
         with torch.no_grad():
-            schedule = torch.func.functional_call(program, tensors, inputs)  # type: ignore[attr-defined,unused-ignore]  # exported in torch >= 2.5 stubs
-            result = _run(emulator, schedule, shots=shots, noise=noise, seed=run_seed)
+            return torch.func.functional_call(program, tensors, inputs)  # type: ignore[attr-defined,unused-ignore]  # exported in torch >= 2.5 stubs
+
+    def finish(result: EmulationResult) -> torch.Tensor:
+        with torch.no_grad():
             loss = _scalar(loss_fn(result)).detach()
         tally.add(result)
         return loss.to(torch.float64)
 
-    if spsa:
-        count = SPSA_SAMPLES if samples is None else samples
-        flat, error, _ = perturb(
-            fn,
-            theta,
-            samples=count,
-            step=size,
-            seed=child_seed(root, "spsa"),
-            low=low,
-            high=high,
-            names=names,
-        )
-    else:
+    def fn(point: torch.Tensor) -> torch.Tensor:
+        run_seed = child_seed(root, "run", tally.runs)
+        with torch.no_grad():
+            result = _run(emulator, schedule_at(point), shots=shots, noise=noise, seed=run_seed)
+        return finish(result)
+
+    def estimator(fn: Callable[[torch.Tensor], torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
+        if spsa:
+            count = SPSA_SAMPLES if samples is None else samples
+            flat, error, _ = perturb(
+                fn,
+                theta,
+                samples=count,
+                step=size,
+                seed=child_seed(root, "spsa"),
+                low=low,
+                high=high,
+                names=names,
+            )
+            return flat, error
         repeats = 1 if samples is None else samples
         rows = torch.stack(
             [
@@ -251,6 +324,34 @@ def _sampled(
             error = rows.std(0) / math.sqrt(repeats)
         else:
             error = torch.full_like(flat, math.nan)
+        return flat, error
+
+    if session is None:
+        flat, error = estimator(fn)
+    else:
+        # The points depend only on θ, the step and the seed, never on fn's values: a first
+        # pass records them, the box evaluates them all in one job, and a second pass runs the
+        # estimator again on those values, in the same order.
+        points: list[torch.Tensor] = []
+
+        def record(point: torch.Tensor) -> torch.Tensor:
+            points.append(point)
+            return torch.zeros((), dtype=torch.float64)
+
+        estimator(record)
+        from cosmiq.remote._estimate import evaluate
+
+        results = iter(
+            evaluate(
+                session,
+                [schedule_at(point).to_data() for point in points],
+                [child_seed(root, "run", k) for k in range(len(points))],
+                emulator=emulator,
+                shots=shots,
+                noise=noise,
+            )
+        )
+        flat, error = estimator(lambda point: finish(next(results)))
     return GradientEstimate(
         MappingProxyType(_split(flat, named)),
         MappingProxyType(_split(error, named)),

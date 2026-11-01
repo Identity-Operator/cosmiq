@@ -18,6 +18,7 @@ _LAZY = (
     "export",
     "formats",
     "gradients",
+    "remote",
     "results",
     "units",
     "conventions",
@@ -34,6 +35,7 @@ if TYPE_CHECKING:  # so type checkers see the real modules behind `cq.formats` a
     from cosmiq import export as export
     from cosmiq import formats as formats
     from cosmiq import gradients as gradients
+    from cosmiq import remote as remote
     from cosmiq import results as results
     from cosmiq import units as units
     from cosmiq.emulator import Emulator as Emulator

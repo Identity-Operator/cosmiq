@@ -371,7 +371,7 @@ def test_the_selector_is_reachable_from_the_top_level() -> None:
         ({"program": "p"}, TypeError, "estimate needs an AnalogProgram, not str"),
         ({"loss_fn": 3}, TypeError, "loss_fn must be callable, not int"),
         ({"method": "shift"}, FormatError, "method must be one of auto, adjoint, checkpoint, "),
-        ({"emulator": "cpu"}, TypeError, "emulator must be a cq.Emulator, not str"),
+        ({"emulator": "cpu"}, TypeError, "a cq.Emulator or a cq.remote session, not str"),
         ({"shots": 0}, FormatError, "shots must be a whole number >= 1, not 0"),
         ({"samples": -1}, FormatError, "samples must be a whole number >= 1"),
         ({"step": 0.0}, FormatError, "step must be positive"),
