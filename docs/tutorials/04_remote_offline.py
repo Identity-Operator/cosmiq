@@ -64,7 +64,7 @@ with cq.remote.local() as box:  # on a box: cq.remote.session("emu:cpu", max_min
         loss = 1 - result.expectations["rgr"][0]
         loss.backward()
         optimizer.step()
-    print(f"P(rgr) after {STEPS} steps: {1 - float(loss):.3f}")
+    print(f"P(rgr) after {STEPS} steps: {1 - float(loss.detach()):.3f}")
 
     # The same numbers as a local run, bitwise.
     with torch.no_grad():
