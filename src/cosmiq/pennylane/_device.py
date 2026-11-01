@@ -105,6 +105,8 @@ class EmulatorDevice(Device):
     """
 
     config_filepath = str(Path(__file__).with_name("emulator.toml"))
+    _settings = "wires, target, seed and emulator"
+    """What the constructor takes, for the error that refuses device options."""
 
     def __init__(
         self,
@@ -166,13 +168,13 @@ class EmulatorDevice(Device):
         interface = getattr(config.interface, "value", config.interface)
         if interface not in INTERFACES:
             raise DeviceError(
-                f"the {interface!r} interface is not supported on {NAME}: it works with torch "
+                f"the {interface!r} interface is not supported on {self.name}: it works with torch "
                 "and autograd (PennyLane's numpy); fix: interface='torch' or 'autograd'"
             )
         if config.device_options:
             raise DeviceError(
-                f"device options {sorted(config.device_options)} are not supported on {NAME}; "
-                "it takes wires, target, seed and emulator on its constructor"
+                f"device options {sorted(config.device_options)} are not supported on "
+                f"{self.name}; it takes {self._settings} on its constructor"
             )
         updated: dict[str, Any] = {"convert_to_numpy": True}
         method = config.gradient_method
@@ -180,7 +182,7 @@ class EmulatorDevice(Device):
             unknown = sorted(set(config.gradient_keyword_arguments) - set(GRADIENT_KWARGS))
             if unknown:
                 raise DeviceError(
-                    f"gradient_kwargs {unknown} are not supported on {NAME}; with shots its "
+                    f"gradient_kwargs {unknown} are not supported on {self.name}; with shots its "
                     f"SPSA takes {' and '.join(GRADIENT_KWARGS)} (cosmiq.gradients.spsa), and "
                     "the device's seed= seeds it"
                 )
@@ -198,9 +200,20 @@ class EmulatorDevice(Device):
         self, execution_config: ExecutionConfig | None = None
     ) -> CompilePipeline:
         config = execution_config or ExecutionConfig()
+        program = self._checks(config)
+        program.add_transform(split_to_single_terms)
+        program.add_transform(broadcast_expand)
+        return program
+
+    def _checks(
+        self, config: ExecutionConfig, program: CompilePipeline | None = None
+    ) -> CompilePipeline:
+        """The pipeline's checks and decomposition, which every cosmiq device shares (added to
+        `program`, if given): its wires, `_validate`, the decomposition into the gates, and
+        `_gates_only`."""
         capabilities = self.capabilities
-        program = CompilePipeline()
-        program.add_transform(validate_device_wires, self.wires, name=NAME)
+        program = CompilePipeline() if program is None else program
+        program.add_transform(validate_device_wires, self.wires, name=self.name)
         program.add_transform(
             _validate,
             wires=self.wires,
@@ -208,16 +221,17 @@ class EmulatorDevice(Device):
             device_vjp=bool(config.use_device_jacobian_product),
             observables=observable_stopping_condition_factory(capabilities),
             detached=self._emulator.options.gradient == "none",
+            name=self.name,
         )
         program.add_transform(
             decompose,
             stopping_condition=lambda op: _stops(op, capabilities),
             skip_initial_state_prep=False,
-            name=NAME,
+            name=self.name,
         )
-        program.add_transform(_gates_only, supported=capabilities.supports_operation)
-        program.add_transform(split_to_single_terms)
-        program.add_transform(broadcast_expand)
+        program.add_transform(
+            _gates_only, supported=capabilities.supports_operation, name=self.name
+        )
         return program
 
     # --- execution ------------------------------------------------------------------------
@@ -363,12 +377,12 @@ class EmulatorDevice(Device):
         trainable = list(tape.trainable_params)
         if any(i >= count for i in trainable):
             raise DeviceError(
-                f"trainable observable parameters are not supported on {NAME}; fix: make the "
+                f"trainable observable parameters are not supported on {self.name}; fix: make the "
                 "observable's data constant (a plain list or numpy array)"
             )
         if trainable and any(type(mp).__name__ not in _executor.EXACT for mp in tape.measurements):
             raise DeviceError(
-                f"gradients of qml.sample and qml.counts are not supported on {NAME}; fix: "
+                f"gradients of qml.sample and qml.counts are not supported on {self.name}; fix: "
                 "differentiate expval, var or probs"
             )
         return trainable
@@ -455,7 +469,14 @@ class EmulatorDevice(Device):
 
 
 def _validate_tape(
-    tape: Any, *, wires: Any, gradient: Any, device_vjp: bool, observables: Any, detached: bool
+    tape: Any,
+    *,
+    wires: Any,
+    gradient: Any,
+    device_vjp: bool,
+    observables: Any,
+    detached: bool,
+    name: str = NAME,
 ) -> tuple[Sequence[Any], Any]:
     """Refuse what the device can't run, before anything is decomposed (plan M6): mid-circuit
     measurements, noise, unsupported measurements and observables, blocks on the wrong
@@ -468,12 +489,12 @@ def _validate_tape(
         differentiated |= any(_differentiated(d, gradient, traced) for d in op.data)
         if isinstance(op, qml.ops.MidMeasure | qml.ops.PauliMeasure | qml.ops.Conditional):
             raise DeviceError(
-                f"mid-circuit measurements are not supported on {NAME}: an analog device reads "
+                f"mid-circuit measurements are not supported on {name}: an analog device reads "
                 "every atom once, at the end; fix: measure at the end of the circuit"
             )
         if isinstance(op, qml.operation.Channel):
             raise DeviceError(
-                f"{op.name} is a noise channel, and noise is not supported on {NAME}: v0.1 is "
+                f"{op.name} is a noise channel, and noise is not supported on {name}: v0.1 is "
                 "noise-free; fix: drop the channel"
             )
         if isinstance(op, RydbergEvolution):
@@ -488,7 +509,7 @@ def _validate_tape(
             "Emulator with gradient 'auto', 'adjoint' or 'checkpoint' (or shots, for SPSA)"
         )
     for mp in tape.measurements:
-        _check_measurement(mp, bool(tape.shots), observables)
+        check_measurement(mp, bool(tape.shots), observables, name)
     return (tape,), _first
 
 
@@ -553,17 +574,19 @@ def _check_gradient(gradient: Any, device_vjp: bool) -> None:
         )
 
 
-def _check_measurement(mp: Any, shots: bool, observables: Any) -> None:
+def check_measurement(mp: Any, shots: bool, observables: Any, name: str = NAME) -> None:
+    """Refuse a measurement the device can't make, or an observable it can't measure (also
+    a box's check of a remote circuit's measurements, `_circuits`)."""
     kind = type(mp).__name__
     allowed = _executor.SAMPLED if shots else _executor.EXACT
     if kind not in allowed:
         if kind in _executor.SAMPLED:
             raise DeviceError(
-                f"{mp} is not supported without shots on {NAME}; fix: give the QNode shots "
+                f"{mp} is not supported without shots on {name}; fix: give the QNode shots "
                 "(qml.set_shots), or measure expval, var or probs"
             )
         raise DeviceError(
-            f"measurement {mp} is not supported on {NAME}; it measures expval, var, probs, "
+            f"measurement {mp} is not supported on {name}; it measures expval, var, probs, "
             "sample and counts"
         )
     obs = mp.obs
@@ -571,7 +594,7 @@ def _check_measurement(mp: Any, shots: bool, observables: Any) -> None:
         return
     if not observables(obs):
         raise DeviceError(
-            f"observable {obs!r} is not supported on {NAME}; it measures PauliX, PauliY, "
+            f"observable {obs!r} is not supported on {name}; it measures PauliX, PauliY, "
             "PauliZ, Identity and Projector, and their products and sums (nᵢ = "
             "qml.Projector([1], wires=i))"
         )
@@ -581,7 +604,7 @@ def _check_measurement(mp: Any, shots: bool, observables: Any) -> None:
         if isinstance(obs, qml.ops.Sum):
             short = {"VarianceMP": "var", "ProbabilityMP": "probs"}.get(kind, kind[:-2].lower())
             raise DeviceError(
-                f"{short} of a sum of observables is not supported on {NAME}; fix: measure each "
+                f"{short} of a sum of observables is not supported on {name}; fix: measure each "
                 "term, or the sum's expval"
             )
 
@@ -594,11 +617,11 @@ def _stops(op: Any, capabilities: Any) -> bool:
     )
 
 
-def _gates_only_tape(tape: Any, *, supported: Any) -> tuple[Sequence[Any], Any]:
+def _gates_only_tape(tape: Any, *, supported: Any, name: str = NAME) -> tuple[Sequence[Any], Any]:
     for op in tape.operations:
         if not supported(op.name):
             raise DeviceError(
-                f"{op.name} on wires {op.wires.tolist()} is not supported on {NAME}: it runs "
+                f"{op.name} on wires {op.wires.tolist()} is not supported on {name}: it runs "
                 f"the single-qubit gates {', '.join(_executor.GATES)} and RydbergEvolution; "
                 "atoms interact only through a block's drive, so multi-qubit gates are not "
                 "supported"

@@ -5,7 +5,10 @@ from |g…g⟩, so the whole tape is one torch graph.
   matrices (or a phase), built in torch from their angles, so autograd gives their
   gradients in closed form. They are emulator-only: cosmiq-ref-1 has no local Rabi drive.
 - **RydbergEvolution** blocks call back into the device, which targets the block's schedule
-  and runs it with `Emulator.run(..., initial=psi, keep_state=True)`.
+  and runs it with `Emulator.run(..., initial=psi, keep_state=True)`. Every operation that
+  isn't one of the gates is a block, handed to the device's runner: the compile pipeline lets
+  nothing else through, and a box running a remote circuit (`_circuits`) holds its blocks as
+  slots, without the user's drive_fn.
 - **Measurements:** exact ones (expval, var, probs) are computed from the state in torch,
   float64, differentiable; sampled ones draw bitstrings in each group's eigenbasis and hand
   them to PennyLane's own `process_samples`.
@@ -23,8 +26,6 @@ import numpy.typing as npt
 import pennylane as qml
 import torch
 
-from cosmiq.pennylane._operation import RydbergEvolution
-
 C128 = torch.complex128
 F64 = torch.float64
 
@@ -35,8 +36,9 @@ EXACT = ("ExpectationMP", "VarianceMP", "ProbabilityMP")
 """Measurements with an exact value (analytic mode, and the gradient's outputs)."""
 SAMPLED = ("ExpectationMP", "VarianceMP", "ProbabilityMP", "SampleMP", "CountsMP")
 
-BlockRunner = Callable[[RydbergEvolution, torch.Tensor, torch.Tensor], torch.Tensor]
-"""`run(op, state [1, D], values [1, P]) -> state [1, D]`: the device's way to run a block."""
+BlockRunner = Callable[[Any, torch.Tensor, torch.Tensor], torch.Tensor]
+"""`run(op, state [1, D], values [1, P]) -> state [1, D]`: the device's way to run a block (a
+RydbergEvolution on the device, a slots block on a box)."""
 
 
 # --- gates ------------------------------------------------------------------------------------
@@ -120,14 +122,14 @@ def evolve(
 ) -> torch.Tensor:
     """The tape's final state, [1, 2^N] complex, from |g…g⟩. `values` holds one tensor per
     operation parameter, in tape order, each with a row first ([1] for an angle, [1, P] for a
-    block's values)."""
+    block's values). An operation that isn't one of GATES is a block, run by `block`."""
     state = torch.zeros(1, 1 << len(order), dtype=C128, device=device)
     state[:, 0] = 1.0
     k = 0
     for op in tape.operations:
         args = values[k : k + len(op.data)]
         k += len(op.data)
-        if isinstance(op, RydbergEvolution):
+        if op.name not in GATES:
             state = block(op, state, args[0])
         elif op.name == "GlobalPhase":
             state = state * torch.exp(-1j * args[0]).to(state)[:, None]

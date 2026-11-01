@@ -42,6 +42,7 @@ pennylane = [
 
 [project.entry-points."pennylane.plugins"]
 "cosmiq.emulator" = "cosmiq.pennylane:EmulatorDevice"
+"cosmiq.remote" = "cosmiq.pennylane:RemoteDevice"
 
 [project.urls]
 Homepage = "https://identityoperator.com"
