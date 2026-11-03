@@ -389,15 +389,16 @@ def _backend(
             f"backend auto: {estimator.name} (damping and a per-cell callback run on torch)"
         )
         return estimator
+    explicit = options.backend == "triton"
     use, why = _triton.gate(
         problem.omega.device,
         dtype,
         problem.n_atoms,
         problem.batch_size,
         layers * problem.n_cells,
-        explicit=options.backend == "triton",
+        explicit=explicit,
     )
-    backend = _triton.TritonBackend(problem.n_atoms) if use else estimator
+    backend = _triton.TritonBackend(problem.n_atoms, explicit=explicit) if use else estimator
     notes.append(f"backend {options.backend}: {backend.name}" + ("" if use else f" ({why})"))
     return backend
 

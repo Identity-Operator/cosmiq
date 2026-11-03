@@ -186,6 +186,10 @@ class _Fused(_split.KronBackend):
 
     name = "triton"
 
+    def __init__(self, atoms: int, *, explicit: bool = False) -> None:
+        super().__init__(atoms)
+        self.explicit = explicit
+
 
 @pytest.mark.parametrize("grad", [False, True])
 def test_a_gated_triton_backend_runs_the_main_pass(

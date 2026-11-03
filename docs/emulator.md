@@ -302,6 +302,10 @@ gradient. The virtual QPU builds on it, with `noise="hardware"`.
   κ, a run reports a missed `tol` sooner; under `precision="auto"` on CUDA it moves sooner to
   complex128, or to `krylov` in complex64 from 20 atoms, and `method="auto"` may move to `krylov`
   sooner. In complex128 the term is negligible whatever κ is.
+- A gradient run on `backend="triton"` also runs the backward sweep's reductions in Triton,
+  after a one-time self-test: float64 in complex128; in complex64, float32 runs added in
+  float64, as `torch-kron` does. Under `backend="auto"` they stay `torch-kron`'s until a GPU
+  session measures them faster.
 - The batch (rows × trajectories) is cut into chunks that fit the memory budget
   (`max_memory=`, in bytes; by default 80% of the free GPU memory, or half the RAM). A gradient
   run in more than one chunk checkpoints each one, so it never holds every chunk at once.

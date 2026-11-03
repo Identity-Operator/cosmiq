@@ -1,7 +1,7 @@
-"""The fused split pass in Triton (WP5, agent A): only the code that can't run without
-Triton. Imported only by `_triton.kernels()`, after `_triton.available()` said Triton ≥ 3 is
-there; TRITON_INTERPRET=1, when set by then, runs it on the CPU. `_triton.launches` plans the
-passes.
+"""The fused split pass and the backward's reductions in Triton (WP5, agent A; Stage 6a, agent
+B): only the code that can't run without Triton. Imported only by `_triton.kernels()`, after
+`_triton.available()` said Triton ≥ 3 is there; TRITON_INTERPRET=1, when set by then, runs it
+on the CPU. `_triton.launches` plans the passes, `_triton.reduce_launch` the reductions.
 
 From bench/linux/speed/sv_triton.py (ours), with its bug fixed: Triton turns a constexpr
 expression assigned to a local name into a tensor, so the prototype's `T = 1 << (K + C)`
@@ -141,3 +141,137 @@ def fused_step(
             SHARED=shared,
             num_warps=launch.warps,
         )
+
+
+# --- the backward sweep's reductions (contracts §A3) ------------------------------------------
+#
+# A group's views of the pair are [B, Y, K] complex, so a spectator row y is 2K contiguous
+# floats (re, im interleaved). One real GEMM over a tile of rows, R = Λᵀ·Ψ̄ on those float rows,
+# holds all four real products: R[2j + a, 2k + c] = Σ_y λ[y, j]_a·ψ̄[y, k]_c (a, c: re 0, im 1),
+# so G[j, k] = (R00 - R11) + i·(R01 + R10): tl.dot over tiles of BLOCK rows in float32 (ieee, no
+# TF32), an outer product a row in float64. One program sums one run of rows; its partial goes to
+# its own slot of `part` [B, runs, K, K], and torch sums the runs (`_triton._TritonReduction`).
+# DIRECT (a single run): `part` is the complex128 accumulator [B, K, K], and the program adds to it.
+
+
+def _reduce_runs(  # type: ignore[no-untyped-def]
+    psi_ptr,
+    lam_ptr,
+    part_ptr,
+    rows,
+    run,
+    runs,
+    K: constexpr,  # noqa: N803
+    KP: constexpr,  # noqa: N803
+    BLOCK: constexpr,  # noqa: N803
+    WIDE: constexpr,  # noqa: N803
+    DIRECT: constexpr,  # noqa: N803
+) -> None:
+    r = tl.program_id(0).to(tl.int64)
+    b = tl.program_id(1).to(tl.int64)
+    first = r * run
+    end = first + run
+    col = tl.arange(0, 2 * KP).to(tl.int64)
+    keep = col < 2 * K
+    if WIDE:
+        # Triton 3.4 has no float64 tl.dot, and on an RTX 3090 the float64 rate bounds either
+        # form: an outer product a spectator row, each loaded in the layout it's used in.
+        acc = tl.zeros((2 * KP, 2 * KP), dtype=tl.float64)
+        for y in range(first, end):
+            at = (b * rows + y) * (2 * K)
+            lam_col = tl.load(lam_ptr + at + col[:, None], mask=keep[:, None], other=0.0)
+            psi_row = tl.load(psi_ptr + at + col[None, :], mask=keep[None, :], other=0.0)
+            acc += lam_col * psi_row
+    else:
+        acc = tl.zeros((2 * KP, 2 * KP), dtype=tl.float32)
+        for y0 in range(0, run, BLOCK):
+            y = first + y0 + tl.arange(0, BLOCK).to(tl.int64)
+            offs = ((b * rows + y) * (2 * K))[:, None] + col[None, :]
+            mask = (y < end)[:, None] & keep[None, :]
+            psi = tl.load(psi_ptr + offs, mask=mask, other=0.0)
+            lam = tl.load(lam_ptr + offs, mask=mask, other=0.0)
+            acc = tl.dot(tl.trans(lam), psi, acc, input_precision="ieee")
+    # [j, a, k, c] -> [j, k, a, c]: split c (the last), then a.
+    quad = tl.permute(tl.reshape(acc, (KP, 2, KP, 2)), (0, 2, 1, 3))
+    c0, c1 = tl.split(quad)
+    r00, r10 = tl.split(c0)
+    r01, r11 = tl.split(c1)
+    j = tl.arange(0, KP).to(tl.int64)
+    entry = (j * K)[:, None] + j[None, :]
+    slot = ((b * runs + r) * (K * K) + entry) * 2
+    inside = (j < K)[:, None] & (j < K)[None, :]
+    re = r00 - r11
+    im = r01 + r10
+    if DIRECT:
+        re = re.to(tl.float64) + tl.load(part_ptr + slot, mask=inside, other=0.0)
+        im = im.to(tl.float64) + tl.load(part_ptr + slot + 1, mask=inside, other=0.0)
+    tl.store(part_ptr + slot, re, mask=inside)
+    tl.store(part_ptr + slot + 1, im, mask=inside)
+
+
+reduce_runs: Any = triton.jit(_reduce_runs)
+
+
+def reduction(psi_bar: torch.Tensor, lam: torch.Tensor, part: torch.Tensor, launch: Any) -> None:
+    """`_triton._TritonReduction`'s launch: part[b, r] ← Σ_{y in run r} λ[b, y]ᵀ·ψ̄[b, y] for
+    the group's [B, Y, K] views (contiguous, one complex dtype) into part [B, runs, K, K]; with
+    `launch.direct` (one run), part[b] += that sum instead, part being the complex128 [B, K, K]
+    accumulator."""
+    reduce_runs[launch.grid](
+        torch.view_as_real(psi_bar),
+        torch.view_as_real(lam),
+        torch.view_as_real(part),
+        launch.rows,
+        launch.run,
+        launch.grid[0],
+        K=launch.width,
+        KP=launch.padded,
+        BLOCK=launch.block,
+        WIDE=launch.wide,
+        DIRECT=launch.direct,
+        num_warps=launch.warps,
+    )
+
+
+def _group_traces(  # type: ignore[no-untyped-def]
+    g_ptr,
+    out_ptr,
+    atoms,
+    start,
+    K: constexpr,  # noqa: N803
+    BITS: constexpr,  # noqa: N803
+) -> None:
+    row = tl.program_id(0).to(tl.int64)
+    i = tl.arange(0, K)
+    above = i[:, None]
+    below = i[None, :]
+    offs = (row * (K * K) + above * K + below) * 2
+    gr = tl.load(g_ptr + offs)
+    gi = tl.load(g_ptr + offs + 1)
+    other = above ^ below
+    for t in tl.static_range(BITS):
+        # Atom t of the group is bit BITS - 1 - t: the group's first atom is its top bit.
+        bit = BITS - 1 - t
+        same = (other | (1 << bit)) == (1 << bit)
+        row_bit = (above >> bit) & 1
+        col_bit = (below >> bit) & 1
+        for a in tl.static_range(2):
+            for c in tl.static_range(2):
+                take = same & (row_bit == a) & (col_bit == c)
+                re = tl.sum(tl.sum(tl.where(take, gr, 0.0), axis=1), axis=0)
+                im = tl.sum(tl.sum(tl.where(take, gi, 0.0), axis=1), axis=0)
+                at = ((row * atoms + start + t) * 4 + a * 2 + c) * 2
+                tl.store(out_ptr + at, re)
+                tl.store(out_ptr + at + 1, im)
+
+
+group_traces: Any = triton.jit(_group_traces)
+
+
+def traces(groups: list[torch.Tensor], plan: list[tuple[int, int]], out: torch.Tensor) -> None:
+    """`_triton.TritonBackend.traces`'s launches: out [R, N, 2, 2] ← each group's per-atom
+    partial traces of its G_g [R, K, K] (complex128, contiguous), one program per row."""
+    rows, atoms = out.shape[0], out.shape[1]
+    real = torch.view_as_real(out)
+    for (start, k), g in zip(plan, groups, strict=True):
+        group_traces[(rows,)](torch.view_as_real(g), real, atoms, start, K=1 << k, BITS=k)
