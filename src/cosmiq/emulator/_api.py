@@ -32,7 +32,7 @@ from cosmiq._schedule import Samples, Schedule
 from cosmiq._wire import CHANNEL_ORDER, ScheduleData
 from cosmiq.devices._registry import cached
 from cosmiq.devices._spec import DeviceSpec
-from cosmiq.emulator import _engine, _hardware, _memory, _noise, _sampling
+from cosmiq.emulator import _density, _engine, _hardware, _memory, _noise, _sampling
 from cosmiq.emulator._contracts import (
     Backend,
     EngineInfo,
@@ -61,7 +61,7 @@ NORM_TOLERANCE = 1e-5
 """How far from 1 a row of `initial=` may be: loose enough for a complex64 state that went
 through a few gates, tight enough to catch one that was never normalised."""
 
-_METHODS = ("auto", "split", "krylov", "dense")
+_METHODS = ("auto", "split", "krylov", "dense", "density_matrix")
 _BACKENDS = ("auto", "torch-ref", "torch-kron", "triton")
 _PRECISIONS = ("auto", "single", "double")
 _GRADIENTS = ("auto", "adjoint", "checkpoint", "none")
@@ -182,6 +182,7 @@ class Emulator(torch.nn.Module):
         ):
             raise FormatError(f"max_memory is a number of bytes >= 1, not {max_memory!r}")
         self.options = EngineOptions(method, backend, precision, gradient, tol, max_memory)
+        _density.check_options(self.options)
         self.samples_only = samples_only
         self.observable = observable
 
@@ -227,7 +228,8 @@ class Emulator(torch.nn.Module):
           trajectory.
         - `seed`: the root of every draw; None draws one from torch's generator, and the
           report records it.
-        - `keep_state`: keep ψ(T) in the result (noiseless runs only).
+        - `keep_state`: keep ψ(T) in the result (noiseless runs only; not under
+          `method="density_matrix"`).
         - `initial`: start from this state instead of |g…g⟩ (noiseless runs only): complex,
           [2^N] for every row or [B, 2^N], in `CONVENTIONS.state_order`, each row of norm 1.
           Gradients flow back to it, so runs and gates chain into one torch graph.
@@ -248,9 +250,15 @@ class Emulator(torch.nn.Module):
         step = spec.timing.clock_period if dt is None else _positive(dt, "dt")
         model = _model(noise, spec)
         detach = self.samples_only or self.options.gradient == "none"
+        density = self.options.method == "density_matrix"
+        if density and keep_state:
+            raise FormatError(
+                "keep_state is refused under method='density_matrix', which evolves rho, not ψ;"
+                " fix: ask for observables (probabilities() reads diag(rho))"
+            )
         if model.hardware:
             _hardware_method(self.options)
-            if not detach and _requires_grad(schedule, model, initial):
+            if not density and not detach and _requires_grad(schedule, model, initial):
                 raise FormatError(FORWARD_ONLY)
         if keep_state and not model.is_empty:
             raise FormatError(
@@ -298,12 +306,19 @@ class Emulator(torch.nn.Module):
             raise FormatError("samples-only mode exposes no gradient, so no vjp")
         if self.options.gradient == "none":
             raise FormatError("this Emulator has gradient='none', so no vjp; fix: drop it")
-        if (isinstance(noise, str) and noise == "hardware") or (
-            isinstance(noise, NoiseModel) and noise.hardware
+        density = self.options.method == "density_matrix"
+        if not density and (
+            (isinstance(noise, str) and noise == "hardware")
+            or (isinstance(noise, NoiseModel) and noise.hardware)
         ):
             raise FormatError(FORWARD_ONLY)
         if not isinstance(data, ScheduleData):
             raise TypeError(f"vjp needs a ScheduleData (formats.loads), not {type(data).__name__}")
+        if density and len(data.labels) > _density.GRADIENT_ATOMS:
+            raise FormatError(
+                f"method='density_matrix' takes gradients for at most {_density.GRADIENT_ATOMS}"
+                f" atoms, so no vjp for this document's {len(data.labels)}"
+            )
         observables = _observables(observables)
         if not observables:
             raise FormatError("vjp needs at least one observable to take the gradient of")
@@ -382,8 +397,10 @@ class Emulator(torch.nn.Module):
         n_atoms, batch = len(register), schedule.batch_size
         has_local = samples.local_detuning is not None
         notes: list[str] = []
+        density = self.options.method == "density_matrix"
 
-        stochastic = model.stochastic(has_local)
+        # Under density_matrix T2 is exact: only T0, T1 and the losses draw rows.
+        stochastic = model._drawn(has_local, exact_t2=density)
         k = _trajectories(stochastic, shots, trajectories, notes)
         drawn = stochastic or shots is not None
         root = seed
@@ -399,11 +416,12 @@ class Emulator(torch.nn.Module):
             root=0 if root is None else root,
         )
         cells = _Cells.build(samples, draws, register.positions, device, initial)
-        hardware = _Hardware.of(model, draws, shots, k, cells, n_cells=samples.t.shape[0])
+        hardware = _Hardware.of(
+            model, draws, shots, k, cells, n_cells=samples.t.shape[0], density=density
+        )
         if hardware.ramp is not None:
-            cells = dataclasses.replace(
-                cells, omega=_hardware.ramp_filter(cells.omega, step, *hardware.ramp)
-            )
+            filtered = _hardware.ramp_filter(cells.omega, step, *hardware.ramp, detach=not density)
+            cells = dataclasses.replace(cells, omega=filtered)
         if initial is not None:
             notes.append("the run started from the given state (initial=), not |g…g⟩")
         evaluators = [(o.name, o.bind(n_atoms, batch, device)) for o in observables]
@@ -448,7 +466,7 @@ class Emulator(torch.nn.Module):
 
             def piece(r0: int, r1: int, index: int = index) -> tuple[Any, ...]:
                 jumps = hardware.chunk(r0, r1, k, 0 if root is None else root, n_atoms, device)
-                problem = cells.problem(r0, r1, step, spec.species.c6, jumps)
+                problem = cells.problem(r0, r1, step, spec.species.c6, jumps, density=density)
                 # A checkpoint's backward recomputes this chunk, but the engine's backward
                 # fills in the first forward's EngineInfo (its node's), so that one is kept.
                 # The recompute takes that forward's steps (`_engine.repeat`), so it can't
@@ -462,7 +480,7 @@ class Emulator(torch.nn.Module):
                 state = evolution.state
                 if not evaluators and shots is None:
                     return (state, None, ())
-                p = _squared(state)
+                p = _density.populations(state) if density else _squared(state)
                 present = None if not varies else presence[r0:r1]
                 reading = Readout(p, n_atoms, present, *readout)
                 values = tuple(evaluate(reading) for _, evaluate in evaluators)
@@ -670,9 +688,12 @@ class _Cells:
         dt: float,
         c6: float,
         jumps: _hardware.Trajectories | None = None,
+        *,
+        density: bool = False,
     ) -> Problem:
         """Rows [r0, r1)'s Problem; with `jumps` (noise="hardware"), its damping, callback and
-        drive masks too."""
+        drive masks too, or under `density` its channels (`Problem.channels`) and drive
+        masks."""
         rows = self.rows[r0:r1]
         count = self.positions.shape[1]
         omega = self.omega.index_select(0, rows)[:, :, None]
@@ -681,11 +702,14 @@ class _Cells:
             driven = self.driven[r0:r1]
             factor = driven if factor is None else factor * driven
         omega = omega.expand(-1, -1, count) if factor is None else omega * factor[:, None, :]
-        damping = boundary = None
+        damping = boundary = channels = None
         if jumps is not None:
             omega = jumps.masked(omega)
-            boundary = jumps.boundary
-            damping = None if jumps.rates is None else jumps.damping(omega.device)
+            if density:
+                channels = jumps.channels(omega.device)
+            else:
+                boundary = jumps.boundary
+                damping = None if jumps.rates is None else jumps.damping(omega.device)
         detuning = self.detuning.index_select(0, rows)[:, :, None]
         if self.local is not None and self.weights is not None:
             felt = self.weights[None] if self.felt is None else self.felt[r0:r1]
@@ -702,18 +726,22 @@ class _Cells:
             initial=None if self.initial is None else self.initial.index_select(0, rows),
             damping=damping,
             boundary=boundary,
+            channels=channels,
         )
 
 
 @dataclass
 class _Hardware:
     """What `noise="hardware"` adds to a run (`_hardware`): T2's rates, the ramp filter (A, τ),
-    and the atoms lost during the sequence, [R, N] (None without loss); the jump counts."""
+    and the atoms lost during the sequence, [R, N] (None without loss); the jump counts.
+    `density`: under `method="density_matrix"`, T2 and the losses' measurements are exact
+    channels, and the lost atoms are drawn as in expectation mode (one shot a trajectory)."""
 
     rates: _hardware.Rates | None
     ramp: tuple[float, float] | None
     lost: torch.Tensor | None
     cells: int
+    density: bool = False
     relaxations: int = 0
     dephasings: int = 0
 
@@ -727,6 +755,7 @@ class _Hardware:
         cells: "_Cells",
         *,
         n_cells: int,
+        density: bool = False,
     ) -> "_Hardware":
         rates = _hardware.rates(model)
         ramp = model._ramp if model.hardware else None
@@ -736,10 +765,12 @@ class _Hardware:
         probability = _hardware.mid_loss(model)
         if probability > 0:
             counts = [1] * len(draws.seeds)
-            if shots is not None:  # each trajectory's shots, as `_run` samples them
+            # Each trajectory's shots, as `_run` samples them; density_matrix draws the lost
+            # atoms as expectation mode does, whatever the shots (contracts §A1).
+            if shots is not None and not density:
                 counts = [shots // k + (1 if r % k < shots % k else 0) for r in range(len(counts))]
             lost = _hardware.lost_atoms(draws.seeds, counts, cells.present, probability)
-        return cls(rates, ramp, lost, n_cells)
+        return cls(rates, ramp, lost, n_cells, density)
 
     def presence(self, present: torch.Tensor) -> torch.Tensor:
         """[R, N]: where an atom is read, present and not lost during the sequence."""
@@ -770,7 +801,13 @@ class _Hardware:
 
     def notes(self, total: int) -> list[str]:
         out = []
-        if self.rates is not None:
+        if self.rates is not None and self.density:
+            out.append(
+                "noise='hardware' under method='density_matrix': T2 exact, as channels on rho "
+                "(relaxation at 1/T1 to g, the g-r coherence's pure dephasing at the dephasing "
+                "rate), no quantum jumps; the error estimate includes them"
+            )
+        elif self.rates is not None:
             out.append(
                 "noise='hardware': T2 by quantum jumps (relaxation sqrt(1/T1)·|g><r|, dephasing "
                 "sqrt(2·dephasing_rate)·n), first order in the cell (a jump lands at the end of "
@@ -788,11 +825,17 @@ class _Hardware:
                 "averaged over each cell (noise='hardware')"
             )
         if self.lost is not None:
+            measured = (
+                "measured exactly (the channel |g><g|, |g><r|: its populations into g, its "
+                "coherences gone)"
+                if self.density
+                else "measured"
+            )
             out.append(
                 "loss.sequence_probability (noise='hardware'): during the sequence, at a uniform "
-                "time; the atom is measured, put in g and its drive switched off, then reads as "
-                f"lost and expectations leave it out ({int(self.lost.sum())} atom(s) lost over "
-                f"{total} trajectories)"
+                f"time; the atom is {measured}, put in g and its drive switched off, then reads "
+                f"as lost and expectations leave it out ({int(self.lost.sum())} atom(s) lost "
+                f"over {total} trajectories)"
             )
         return out
 

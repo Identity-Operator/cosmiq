@@ -343,6 +343,15 @@ class NoiseModel:
             keys.append("loss.sequence_probability")
         return self._tabled(has_local) or any(self.active(key) for key in keys)
 
+    def _drawn(self, has_local: bool, *, exact_t2: bool) -> bool:
+        """`stochastic`, when T2 is exact (`method="density_matrix"`, contracts §A1): only the
+        draws that pick classical rows, T0 and T1 (`_tabled`) and the atoms lost during the
+        sequence (T0's loss draw, `hardware`), not T2, which has no jumps to draw."""
+        if not exact_t2:
+            return self.stochastic(has_local)
+        loss = self._hardware and self.active("loss.sequence_probability")
+        return self._tabled(has_local) or loss
+
     def _tabled(self, has_local: bool) -> bool:
         """True when a trajectory's "noise" stream is drawn: a T0 or T1 mechanism is on."""
         keys = [

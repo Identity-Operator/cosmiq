@@ -44,6 +44,21 @@ A problem with damping or a callback runs on `split` only (`method="auto"` resol
 that require grad (forward only until Stage 6). `split`'s error control runs on the problem
 without damping or callback and fixes n_sub; the run itself is a separate one at that n_sub,
 and `EngineInfo.error_estimate` is the noiseless discretisation's.
+
+**The extension for `method="density_matrix"`** (Stage 6a, contracts §A1): `Problem.channels`,
+the same noise as exact channels on rho instead of jumps on ψ.
+
+- **Each atom's single-atom channel,** relaxation L₁ = √Γ₁·|g⟩⟨r|ᵢ and pure dephasing at Γ_φ
+  (L₂ = √(2Γ_φ)·nᵢ): over a time t, rho_rr → e^{-Γ₁t}·rho_rr,
+  rho_gg → rho_gg + (1 - e^{-Γ₁t})·rho_rr and
+  the coherences rho_gr, rho_rg → e^{-(Γ₁/2 + Γ_φ)t}·rho_gr, acting through every cell.
+- **Loss during the sequence,** per row and atom: at the end of cell `loss_cell[b, i]`, after the
+  cell's last step, atom i gets the channel K₀ = |g⟩⟨g|, K₁ = |g⟩⟨r| (its populations merge into
+  g, its coherences go to 0), atoms in increasing order. The front end masks its drive from the
+  next cell on, as for 5a's losses.
+
+Only `density_matrix` takes `channels`; it refuses damping and a callback, which are
+the state vector's forms of the same noise.
 """
 
 import math
@@ -55,10 +70,24 @@ import torch
 
 from cosmiq._errors import FormatError
 
-Method = Literal["auto", "split", "krylov", "dense"]
+Method = Literal["auto", "split", "krylov", "dense", "density_matrix"]
 Backend = Literal["auto", "torch-ref", "torch-kron", "triton"]
 Precision = Literal["auto", "single", "double"]
 Gradient = Literal["auto", "adjoint", "checkpoint", "none"]
+
+
+@dataclass(frozen=True, eq=False)
+class Channels:
+    """`method="density_matrix"`'s channels (the module docstring), validated with the
+    `Problem` that holds them."""
+
+    relaxation: torch.Tensor
+    """[N] float64, 1/µs, ≥ 0: Γ₁ = 1/T1 per atom."""
+    dephasing: torch.Tensor
+    """[N] float64, 1/µs, ≥ 0: Γ_φ per atom, the g-r coherence's pure dephasing rate."""
+    loss_cell: torch.Tensor | None = None
+    """[B, N] int64: the cell at whose end atom i of row b is lost, or -1 where it isn't; None
+    when nothing is lost."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -90,6 +119,8 @@ class Problem:
         default=None, compare=False
     )
     """The per-cell callback (the module docstring), or None."""
+    channels: Channels | None = None
+    """`density_matrix`'s channels and losses (the module docstring), or None."""
 
     def __post_init__(self) -> None:
         if not (isinstance(self.dt, float) and math.isfinite(self.dt) and self.dt > 0):
@@ -147,6 +178,8 @@ class Problem:
             devices.add(damping.device)
         if self.boundary is not None and not callable(self.boundary):
             raise FormatError("boundary must be a callable (cell, state, decay) -> None")
+        if self.channels is not None:
+            devices |= _check_channels(self.channels, batch, cells, atoms)
         if len(devices) != 1:
             raise FormatError(
                 f"every tensor must be on one device, got {sorted(map(str, devices))}"
@@ -180,20 +213,52 @@ class Problem:
         return self.damping is not None or self.boundary is not None
 
 
+def _check_channels(channels: object, batch: int, cells: int, atoms: int) -> set[torch.device]:
+    """FormatError on broken `Problem.channels`; their tensors' devices."""
+    if not isinstance(channels, Channels):
+        raise FormatError(f"channels must be a Channels, not {type(channels).__name__}")
+    devices = set()
+    for name, rates in (("relaxation", channels.relaxation), ("dephasing", channels.dephasing)):
+        if not isinstance(rates, torch.Tensor) or rates.dtype != torch.float64:
+            raise FormatError(f"channels.{name} must be a float64 tensor")
+        if tuple(rates.shape) != (atoms,):
+            raise FormatError(f"channels.{name} must be [{atoms}], got {tuple(rates.shape)}")
+        if rates.requires_grad:
+            raise FormatError(f"channels.{name} is fixed numbers; it can't require grad")
+        if not bool(torch.isfinite(rates).all()) or bool((rates < 0).any()):
+            raise FormatError(f"channels.{name} must be finite and >= 0")
+        devices.add(rates.device)
+    lost = channels.loss_cell
+    if lost is not None:
+        if not isinstance(lost, torch.Tensor) or lost.dtype != torch.int64:
+            raise FormatError("channels.loss_cell must be an int64 tensor")
+        if tuple(lost.shape) != (batch, atoms):
+            raise FormatError(
+                f"channels.loss_cell must be {(batch, atoms)}, got {tuple(lost.shape)}"
+            )
+        if bool(((lost < -1) | (lost >= cells)).any()):
+            raise FormatError(f"channels.loss_cell must be -1 or a cell in [0, {cells})")
+        devices.add(lost.device)
+    return devices
+
+
 @dataclass(frozen=True)
 class EngineOptions:
     """How to evolve. The engine resolves every "auto" and reports what it chose."""
 
     method: Method = "auto"
     """"auto": `split` whenever a gradient may be needed (D36); otherwise `split` unless the
-    error control needs more than the device class's `n_sub_max` substeps, then `krylov`."""
+    error control needs more than the device class's `n_sub_max` substeps, then `krylov`.
+    "density_matrix" evolves rho, with `Problem.channels` (`_density`): N ≤ 12, gradients
+    N ≤ 10, complex128, Strang only, on torch-kron or torch-ref."""
     backend: Backend = "auto"
     """For `split`. "auto": `torch-kron`, or `triton` when it has proved itself (plan §4.5)."""
     precision: Precision = "auto"
     """"auto": double on the CPU; single storage with float64 phases and reductions on CUDA."""
     gradient: Gradient = "auto"
     """"auto": the reversible adjoint, falling back to checkpointing (at most 64 saved states)
-    when the certificate fails. "none" refuses inputs that require grad."""
+    when the certificate fails; under `density_matrix`, autograd checkpointed per cell. "none"
+    refuses inputs that require grad."""
     tol: float | None = None
     """The error target, for `split` the Richardson estimate ‖ψ_n/2 - ψ_n‖₂/(2^p - 1) of the
     kept run (with a margin) plus its rounding term. None: 1e-6 in double, 1e-4 in single."""
@@ -246,7 +311,8 @@ class EngineInfo:
     certificate: float | None = None
     """‖ψ₀^rebuilt - ψ₀‖₂ from the adjoint's backward sweep."""
     gradient_mode: str | None = None
-    """"adjoint" or "checkpoint", once a backward pass has run."""
+    """"adjoint" or "checkpoint" ("autograd" for `density_matrix`), once a backward pass has
+    run."""
     order: int | None = None
     """The split order (2 for Strang, 4 for the fourth-order scheme), None otherwise."""
     probes: tuple[Probe, ...] = ()
@@ -258,7 +324,9 @@ class EngineInfo:
 @dataclass(eq=False)
 class Evolution:
     """The engine's answer. `state` is ψ(T), [B, D], complex64 or complex128, differentiable
-    with respect to the problem's `omega`, `phase`, `detuning` and `initial`."""
+    with respect to the problem's `omega`, `phase`, `detuning` and `initial`; under
+    `density_matrix`, rho(T) row-major, [B, D²] complex128 (`_density.populations` reads its
+    diagonal)."""
 
     state: torch.Tensor
     info: EngineInfo = field(repr=False)

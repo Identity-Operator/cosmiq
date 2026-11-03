@@ -10,7 +10,7 @@ from typing import Literal, cast
 import torch
 
 from cosmiq._errors import FormatError
-from cosmiq.emulator import _memory, _split, _triton
+from cosmiq.emulator import _density, _memory, _split, _triton
 from cosmiq.emulator._adjoint import Run, SplitFunction
 from cosmiq.emulator._contracts import (
     Backend,
@@ -48,7 +48,7 @@ costs as much as 100-1700 split substeps, while split needed only 18-96, so spli
 throughout and Krylov is kept for extreme interactions. CUDA: set by the GPU session."""
 
 C128 = torch.complex128
-_METHODS = ("auto", "split", "krylov", "dense")
+_METHODS = ("auto", "split", "krylov", "dense", "density_matrix")
 _BACKENDS = ("auto", "torch-ref", "torch-kron", "triton")
 _PRECISIONS = ("auto", "single", "double")
 _GRADIENTS = ("auto", "adjoint", "checkpoint", "none")
@@ -67,13 +67,21 @@ def evolve(problem: Problem, options: EngineOptions | None = None) -> Evolution:
       inputs that require grad, `dense` above 12 atoms, `krylov` with inputs that require
       grad, `device="mps"`), and MemoryError, naming the estimate, when the batch can't fit
       `max_memory`.
+    - `method="density_matrix"` evolves rho (`_density`), with `Problem.channels`; every other
+      method refuses channels.
     """
     options = EngineOptions() if options is None else options
     _check_options(options)
     start = time.perf_counter()
     device = problem.omega.device
-    dtype = storage_dtype(options.precision, device)
     grad = _needs_grad(problem)
+    if options.method == "density_matrix":
+        return _evolve_density(problem, options, grad, start)
+    if problem.channels is not None:
+        raise FormatError(
+            f"Problem.channels are method='density_matrix''s, not {options.method!r}'s"
+        )
+    dtype = storage_dtype(options.precision, device)
     if problem.open:
         _check_open(options, grad)
     if grad and options.gradient == "none":
@@ -115,7 +123,12 @@ def repeat(options: EngineOptions, info: EngineInfo) -> EngineOptions:
     (and so no tol): a split run's backend, precision, n_sub and order (other runs' options are
     returned as they are). The front end's checkpointed chunks recompute their forward with
     them in the backward pass, so that the recompute can't settle on another n_sub or order
-    where the arithmetic isn't bitwise reproducible (CUDA), and the gradient is the state's."""
+    where the arithmetic isn't bitwise reproducible (CUDA), and the gradient is the state's.
+    A `density_matrix` run's are its backend and n_sub (complex128 and Strang always)."""
+    if info.method == "density_matrix" and info.n_sub is not None:
+        return replace(
+            options, backend=cast(Backend, info.backend), tol=None, n_sub=info.n_sub, order=2
+        )
     if info.method != "split" or info.n_sub is None or info.order not in (2, 4):
         return options
     return replace(
@@ -152,7 +165,7 @@ def memory_estimate(
     _check_options(options)
     dtype = storage_dtype(options.precision, device)
     method = options.method
-    if method == "dense":
+    if method in ("dense", "density_matrix"):
         dtype = torch.complex128
     elif method == "auto":
         method = "split"
@@ -171,6 +184,93 @@ def memory_estimate(
         phase_arrays=max(len(s.phase_weights) for s in schemes),
         rotation_weights=max(len(s.rotation_weights) for s in schemes),
     )
+
+
+def _evolve_density(
+    problem: Problem, options: EngineOptions, grad: bool, start: float
+) -> Evolution:
+    """`method="density_matrix"`: rho(T) at the n_sub split's error control picks on the full
+    problem (channels and losses included), or at `options.n_sub`; with a gradient, a run of
+    its own at that n_sub under autograd (`_density`)."""
+    if grad and options.gradient == "none":
+        raise FormatError("gradient='none', but some of the problem's inputs require grad")
+    _density.check_problem(problem, grad)
+    device = problem.omega.device
+    storage_dtype(options.precision, device)  # refuses "mps"
+    tol = default_tol(C128) if options.tol is None else options.tol
+    if not tol >= finest_tol(C128):
+        raise FormatError(f"tol must be at least {finest_tol(C128):.1e} in complex128, got {tol!r}")
+    budget = _Memory.of(options, device)
+    name = "torch-ref" if options.backend == "torch-ref" else "torch-kron"
+    atoms, cells = problem.n_atoms, problem.n_cells
+    notes = [
+        f"method density_matrix: rho as a state of 2N = {2 * atoms} atoms on {name}, complex128;"
+        " per substep D(τ/2)·Strang(τ)·D(τ/2), D the exact single-atom channels"
+    ]
+    if options.precision == "auto":
+        notes.append("precision auto: complex128 (density_matrix runs in complex128 only)")
+    _reset_peak(device)
+    _fits(problem, "density_matrix", name, C128, grad, budget.limit)
+    density = _density.Density(problem, name)
+    error, seconds, runs, re_estimated = None, 0.0, [], False
+    if options.n_sub is not None:
+        n_sub = options.n_sub
+        notes.append(f"order 2 (Strang) and n_sub {n_sub} given: no error control")
+        state = None
+    else:
+        bound = _split.drive_bound(
+            problem.omega.detach(),
+            problem.detuning.detach(),
+            local_field(problem.positions, problem.c6),
+        )
+        strang = _split.STRANG
+        least = _split.least_n(strang, problem.dt, bound)
+        guess = _split.guess(strang, dt=problem.dt, cells=cells, atoms=atoms, bound=bound, tol=tol)
+
+        def run(n: int) -> torch.Tensor:
+            began = time.perf_counter()
+            state = density.run(n)
+            _sync(device)
+            runs.append(Probe(n, strang.name, name, "complex128", time.perf_counter() - began))
+            return state
+
+        choice = _split.control(
+            run=run,
+            order=2,
+            tol=tol,
+            rounding=_split.rounding_rate(2 * atoms, cells, C128, strang, backend=name),
+            start=max(least, guess),
+            least=least,
+            smallest=grad,
+        )
+        n_sub, error, re_estimated = choice.n_sub, choice.error, True
+        notes.append(_runs(runs))
+        coarse, fine = choice.pair
+        notes.append(
+            f"n_sub {n_sub}: of the probe pair at {coarse} and {fine}, Richardson on the"
+            " Hilbert-Schmidt norm of rho, channels and losses included"
+        )
+        if not choice.meets:
+            notes.append(_above(C128, n_sub * cells, "steps", choice.error, tol))
+        kept = next(r for r in reversed(runs) if r.n == n_sub)
+        # A gradient run's kept probe isn't the result: its run of its own is, under autograd.
+        seconds = choice.seconds - (0.0 if grad else kept.seconds)
+        state = None if grad else choice.state
+        del choice  # a gradient run's probe, before its run of its own
+    if grad:
+        _fits(problem, "density_matrix", name, C128, grad, budget.limit, n_sub=n_sub)
+        notes.append(f"gradient: autograd at n_sub {n_sub}, checkpointed per cell")
+        state = density.tracked(n_sub)
+    elif state is None:
+        state = density.run(n_sub)
+    info = _info("density_matrix", name, C128, start, device, notes)
+    info.n_sub, info.order = n_sub, 2
+    info.error_estimate, info.re_estimated, info.estimate_seconds = error, re_estimated, seconds
+    info.probes = tuple(runs)
+    if grad:
+        state = _density.mark(state, info)
+    info.wall_seconds, info.peak_memory = time.perf_counter() - start, _peak(device)
+    return Evolution(state, info)
 
 
 def _split_or_krylov(
@@ -591,6 +691,7 @@ def _need(
     dtype: torch.dtype,
     grad: bool,
     scheme: _split.Scheme = _split.STRANG,
+    n_sub: int | None = None,
 ) -> int:
     return _memory.estimate(
         problem.n_atoms,
@@ -601,6 +702,7 @@ def _need(
         backend=backend,
         dtype=dtype,
         n_cells=problem.n_cells,
+        n_steps=n_sub,
         phase_arrays=len(scheme.phase_weights),
         rotation_weights=len(scheme.rotation_weights),
     )
@@ -614,8 +716,11 @@ def _fits(
     grad: bool,
     budget: int,
     scheme: _split.Scheme = _split.STRANG,
+    n_sub: int | None = None,
 ) -> None:
-    need = _need(problem, method, backend, dtype, grad, scheme)
+    """MemoryError when `_need` is above `budget`. `n_sub`: density_matrix's substeps, when
+    known (its gradient's per-cell recompute)."""
+    need = _need(problem, method, backend, dtype, grad, scheme, n_sub)
     if need > budget:
         raise MemoryError(_too_big(need, budget, problem, method, dtype))
 
@@ -677,7 +782,7 @@ def _check_options(options: EngineOptions) -> None:
             raise FormatError(f"n_sub must be a positive int, got {n_sub!r}")
         if order not in (2, 4):
             raise FormatError(f"order must be 2 or 4, got {order!r}")
-        if options.method not in ("auto", "split"):
+        if options.method not in ("auto", "split", "density_matrix"):
             raise FormatError(
                 f"n_sub and order are split's, got method={options.method!r}; fix: use"
                 " method='split'"
@@ -687,6 +792,7 @@ def _check_options(options: EngineOptions) -> None:
                 f"n_sub fixes split's steps, so no error control meets a tol, got"
                 f" tol={options.tol!r}; fix: drop tol, or n_sub and order for the error control"
             )
+    _density.check_options(options)
 
 
 def _check_open(options: EngineOptions, grad: bool) -> None:

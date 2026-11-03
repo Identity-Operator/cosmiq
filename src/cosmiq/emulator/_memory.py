@@ -14,7 +14,7 @@ import sys
 
 import torch
 
-from cosmiq.emulator import _split
+from cosmiq.emulator import _kron, _split
 from cosmiq.emulator._precision import CHUNK
 
 OVERHEAD = 64 << 20
@@ -35,6 +35,13 @@ INPUT_BYTES = 16, 32
 PIECE_BYTES = 320, 512
 """Bytes per entry of a piece of uᵢ's closed form (`_split.U_PIECE`): its temporaries (≤ 250
 measured) and, with a gradient, its recomputed graph and that graph's backward (≤ 420)."""
+DENSITY_ARRAYS = 4
+"""`density_matrix`: [D²] complex128 arrays per row its forward holds (contracts §A1): rho, the
+runner's two work buffers, and the phases' share (the error control's kept probe, or its
+difference with the next)."""
+DENSITY_SUBSTEPS = 8
+"""`density_matrix` with a gradient: the substeps a cell its estimate assumes when n_sub isn't
+known yet (the front end's chunking); the engine checks the run's own n_sub."""
 
 
 def default_max_memory(device: torch.device) -> int:
@@ -87,9 +94,19 @@ def estimate(
       a piece of uᵢ, a chunk of a widened reduction or of the phases being built.
 
     `n_cells` (dense with grad, the per-cell arrays) and `n_steps` (checkpointing; unknown
-    counts as `slots` marks) refine it when they're known; `phase_arrays` and
+    counts as `slots` marks; `density_matrix`'s n_sub, `density`) refine it when they're
+    known; `phase_arrays` and
     `rotation_weights` are the split scheme's distinct phases (2 for Strang, each [P, D]) and
     rotation weights (1 for Strang)."""
+    if method == "density_matrix":
+        return OVERHEAD + density(
+            n_atoms,
+            batch,
+            requires_grad=requires_grad,
+            backend=backend,
+            n_cells=n_cells,
+            n_sub=n_steps,
+        )
     size = 1 << n_atoms
     item = torch.empty((), dtype=dtype).element_size()
     rows = 1 if shared_positions else batch
@@ -130,6 +147,55 @@ def estimate(
     if checkpoint:
         backward += (2 + checkpoint_states(n_steps, slots)) * state + buffers(False)
     return OVERHEAD + max(forward, backward) + per_cell
+
+
+def density(
+    n_atoms: int,
+    batch: int,
+    *,
+    requires_grad: bool,
+    backend: str,
+    n_cells: int | None = None,
+    n_sub: int | None = None,
+) -> int:
+    """`density_matrix`'s peak bytes beyond OVERHEAD (`_density`), with M = 16·D² a row's rho:
+
+    - the forward and its error control: `DENSITY_ARRAYS`·M per row, one row's phase (M) and
+      the float64 V(a) - V(b) it's built from (M/2), the channels' two float64 tables (M), and
+      a block of the 2N-atom operands;
+    - with a gradient, the run under autograd: every cell's input rho, which the per-cell
+      checkpoint keeps (n_t + 1 a row), and the backward's recompute of one cell, whose
+      rotation layers keep their inputs (a GEMM group's, or on `torch-ref` an atom's, of 2N
+      atoms) in each of its n_sub substeps (`DENSITY_SUBSTEPS` when n_sub isn't known), with
+      `DENSITY_ARRAYS` more for its cotangents and temporaries;
+    - the per-cell arrays: uᵢ and conj(uᵢ) for 2N atoms ([B, n_t, 2N, 2, 2]), and a piece of
+      uᵢ's closed form."""
+    matrix = 16 << (2 * n_atoms)
+    grad = int(requires_grad)
+    operands: _split.Backend = (
+        _split.RefBackend(2 * n_atoms)
+        if backend == "torch-ref"
+        else _split.KronBackend(2 * n_atoms)
+    )
+    cells = _split.block_cells(operands, batch)
+    if n_cells is not None:
+        cells = min(cells, n_cells)
+    blocks = operands.buffer_bytes(batch, torch.complex128, 1, cells, backward=False)
+    entries = max(_split.U_PIECE, batch * n_atoms)
+    if n_cells is not None:
+        entries = min(entries, batch * n_atoms * n_cells)
+    piece = PIECE_BYTES[grad] * entries
+    inputs = (n_cells or 0) * batch * n_atoms * INPUT_BYTES[grad]
+    per_cell = (n_cells or 0) * batch * 2 * n_atoms * U_BYTES[grad] + inputs
+    forward = batch * DENSITY_ARRAYS * matrix + 2 * matrix + matrix // 2 + blocks
+    if not requires_grad:
+        return forward + per_cell + piece
+    layers = 2 * n_atoms if backend == "torch-ref" else len(_kron.groups(2 * n_atoms))
+    substeps = DENSITY_SUBSTEPS if n_sub is None else n_sub
+    kept = ((n_cells or 1) + 1) * batch * matrix
+    recompute = (substeps * layers + DENSITY_ARRAYS) * batch * matrix
+    backward = kept + recompute + 2 * matrix + blocks
+    return max(forward, backward) + per_cell + piece
 
 
 def checkpoint_plan(n_steps: int, slots: int = CHECKPOINT_SLOTS) -> tuple[int, int]:

@@ -37,6 +37,7 @@ from dataclasses import dataclass
 
 import torch
 
+from cosmiq.emulator._contracts import Channels
 from cosmiq.emulator._noise import NoiseModel, child_seed, uniforms
 
 F64 = torch.float64
@@ -79,23 +80,26 @@ def mid_loss(model: NoiseModel) -> float:
     return float(model.value("loss.sequence_probability"))
 
 
-def ramp_filter(omega: torch.Tensor, dt: float, shortfall: float, tau: float) -> torch.Tensor:
+def ramp_filter(
+    omega: torch.Tensor, dt: float, shortfall: float, tau: float, *, detach: bool = True
+) -> torch.Tensor:
     """Ω [B, n_t] (rad/µs per cell) through the ramp filter: Ω̃ = (1 - A)·Ω + A·y, with y the
     first-order low-pass dy/dt = (Ω - y)/τ, y(0) = 0, of the piecewise-constant Ω; each cell's
-    value is the exact cell average. A = 1 for cosmiq-ref-1 (`_noise.ramp_fit`). Detached:
-    `hardware` is forward only."""
+    value is the exact cell average. A = 1 for cosmiq-ref-1 (`_noise.ramp_fit`). It keeps Ω's
+    graph (Stage 6: `density_matrix` and `gradient="trajectory"` differentiate through it), and
+    detaches it only with `detach` (split's forward-only `hardware` runs, as in 5a)."""
     if tau <= 0:
         return omega
-    x = omega.detach()
+    x = omega.detach() if detach else omega
     decay = math.exp(-dt / tau)
     weight = shortfall * tau / dt * (1.0 - decay)  # the cell average of A·(y - Ω)·e^{-t/τ}
     y = torch.zeros_like(x[:, 0])
-    out = torch.empty_like(x)
+    out = []
     for cell in range(x.shape[1]):
         level = x[:, cell]
-        out[:, cell] = level + weight * (y - level)
+        out.append(level + weight * (y - level))
         y = level + (y - level) * decay
-    return out
+    return torch.stack(out, 1)
 
 
 def lost_atoms(
@@ -152,6 +156,22 @@ class Trajectories:
         """[N]: each atom's damping rate Γ₁ + 2Γ₂ (`Problem.damping`)."""
         total = 0.0 if self.rates is None else self.rates.total
         return torch.full((self.atoms,), total, dtype=F64, device=device)
+
+    def channels(self, device: torch.device) -> Channels:
+        """`method="density_matrix"`'s form of the same noise (`Problem.channels`, contracts
+        §A1): T2's rates as exact channels, Γ₁ and the pure dephasing Γ_φ = Γ₂ (half the
+        L₂†L₂ rate), and each lost atom's loss cell, from the same head of the jumps stream (no
+        jump is drawn)."""
+        relaxation = 0.0 if self.rates is None else self.rates.relaxation
+        dephasing = 0.0 if self.rates is None else self.rates.dephasing / 2
+        loss = None
+        if bool(self.lost.any()):
+            loss = torch.where(self.lost, self.loss_cell, -1).to(device)
+        return Channels(
+            torch.full((self.atoms,), relaxation, dtype=F64, device=device),
+            torch.full((self.atoms,), dephasing, dtype=F64, device=device),
+            loss,
+        )
 
     def masked(self, omega: torch.Tensor) -> torch.Tensor:
         """Ω [R, n_t, N] with each lost atom's drive 0 from the cell after its loss cell."""

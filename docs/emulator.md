@@ -257,7 +257,8 @@ plus three mechanisms that act during the sequence. The virtual QPU always runs 
 **Forward only, on `split`.** An input that requires grad raises FormatError ("noise='hardware'
 (T2, ramps, mid-sequence loss) is forward-only until Stage 6; for gradients use
 noise='device'"), and so does `Emulator.vjp`; samples-only and `gradient="none"` runs, and runs
-under `torch.no_grad()`, are fine. `method="auto"` resolves to `split`, and `"krylov"` and
+under `torch.no_grad()`, are fine. `method="density_matrix"` (below) takes gradients under
+`"hardware"`, up to 10 atoms. `method="auto"` resolves to `split`, and `"krylov"` and
 `"dense"` raise: the evolution isn't Hermitian. It never runs on Triton. Its error control runs
 on the problem without damping or jumps and fixes n_sub; the run itself is a separate one at
 that n_sub (no reuse of the kept probe: 1.5-1.6x a `"device"` run's time, measured at
@@ -276,7 +277,44 @@ dephasing rate (T1 becomes T1/f) and the ramp filter's τ; `scaled(0)` switches 
 raising. T2 and loss during the sequence count as drawn per trajectory (`stochastic`).
 
 **Not modelled:** transfer to nearby Rydberg states by black-body radiation (push-out reads
-those atoms as 1) and decay to dark states; leakage, and T2 gradients (Stage 6).
+those atoms as 1) and decay to dark states; leakage.
+
+### `method="density_matrix"`: the exact noise, up to 12 atoms
+
+`cq.Emulator(method="density_matrix")` evolves the density matrix ρ instead of a state vector,
+so T2 needs no trajectories: it's the Lindblad equation of the cell model, solved to the
+integrator's `tol`. It takes every noise model, `"hardware"` included.
+
+- **Limits.** Up to 12 atoms forward (ρ is 268 MB a row there) and 10 with a gradient; above
+  either, FormatError names the limit. complex128 only: `precision="single"` is refused, and
+  `"auto"` is complex128 on CUDA too. CPU or CUDA, on `torch-kron` or `torch-ref`
+  (`backend="triton"` is refused). `keep_state=True` is refused (there's no ψ); `initial=` takes
+  a state vector, which starts ρ = |ψ⟩⟨ψ| (noiseless runs, as for every method).
+- **The scheme.** ρ is held as a state of 2N "atoms" (its ket and bra bits), so a rotation layer
+  is (⊗uᵢ) ⊗ (⊗ūᵢ) and the interaction phase is e^{−icτ·(V(a) − V(b))}, on `split`'s own
+  kernels. Each substep is D(τ/2)·Strang(τ)·D(τ/2), with D(t) the exact single-atom channels:
+  ρ_rr → e^{−t/T1}·ρ_rr into ρ_gg, and the coherences ρ_gr → e^{−(1/(2T1) + rate)·t}·ρ_gr
+  (`coherence.dephasing_rate`, the same convention as the jumps). It's second order; order 4
+  is refused (`n_sub=` with `order=2` fixes the substeps).
+- **The error control** is split's, run on the full problem, the channels included: Richardson
+  on the Hilbert–Schmidt norm ‖ρ_c − ρ_n‖, with a rounding term for 2N atoms. Against a dense
+  Lindblad solver at N ≤ 4, `tol=1e-11` gives ρ within 1e-10.
+- **Rows.** T2 alone draws nothing: one row per batch row (K = 1), and `trajectories=` is
+  ignored. T0 and T1 (vacancies, preparation errors, the Rabi and detuning jitter, position
+  jitter) are drawn per row as for the state vector, K = 100 by default; so are the atoms lost
+  during the sequence. Observables and shots read diag(ρ) as they'd read |ψ|².
+- **Loss during the sequence** keeps `"hardware"`'s semantics with an exact measurement: the
+  same atoms and loss times as in expectation mode (one shot a trajectory, whatever `shots=`),
+  and at the end of its loss cell the atom gets the channel |g⟩⟨g|, |g⟩⟨r| (its populations
+  merge into g and its coherences vanish); its drive is off from the next cell, and it reads as
+  lost.
+- **Gradients** (up to 10 atoms) come from autograd through the integrator, each cell under
+  `torch.utils.checkpoint`: Ω, φ, Δ and ψ₀, as for the state vector, and through the ramp
+  filter. The report's `gradient_mode` reads `"autograd"` after `backward()`; `gradient="none"`
+  works, and `"adjoint"` and `"checkpoint"` are refused. Memory grows with the cells: autograd
+  keeps every cell's input ρ (16 MB a row at 10 atoms).
+- **Not in the job format:** the virtual QPU and `cosmiq.job/1` refuse
+  `method="density_matrix"`.
 
 ## Shots
 
@@ -308,6 +346,7 @@ gradient. The virtual QPU builds on it, with `noise="hardware"`.
 
 ## What it doesn't do yet
 
-- the blockade subspace, Krylov gradients, and gradients through T2 (`noise="hardware"` is
-  forward only): Stage 6;
+- the blockade subspace, Krylov gradients, and gradients through T2 on `split`
+  (`noise="hardware"` is forward only there; `method="density_matrix"` takes them up to 10
+  atoms): Stage 6;
 - non-diagonal observables, trainable positions, several GPUs, MPS.
