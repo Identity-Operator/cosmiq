@@ -40,7 +40,7 @@ cosmiq.Drive.__init__: method(global_drive, local_detuning=...)
 cosmiq.Drive.global_drive: field
 cosmiq.Drive.local_detuning: field=...
 cosmiq.Emulator: class
-cosmiq.Emulator.__init__: method(device=..., precision=..., method=..., backend=..., gradient=..., tol=..., samples_only=..., observable=..., max_memory=...)
+cosmiq.Emulator.__init__: method(device=..., precision=..., method=..., backend=..., gradient=..., tol=..., samples_only=..., observable=..., max_memory=..., space=..., blockade=...)
 cosmiq.Emulator.forward: method(schedule)
 cosmiq.Emulator.run: method(schedule, *, observables=..., shots=..., noise=..., trajectories=..., seed=..., spec=..., dt=..., keep_state=..., initial=...)
 cosmiq.Emulator.vjp: method(data, observables, cotangents, *, noise=..., trajectories=..., seed=..., spec=..., dt=...)
@@ -203,7 +203,7 @@ cosmiq.emulator.EmulationResult: class
 cosmiq.emulator.EmulationResult.__init__: method(state, expectations, shots, report, *, probabilities=..., samples_only=...)
 cosmiq.emulator.EmulationResult.probabilities: method(*, allow_large=...)
 cosmiq.emulator.Emulator: class
-cosmiq.emulator.Emulator.__init__: method(device=..., precision=..., method=..., backend=..., gradient=..., tol=..., samples_only=..., observable=..., max_memory=...)
+cosmiq.emulator.Emulator.__init__: method(device=..., precision=..., method=..., backend=..., gradient=..., tol=..., samples_only=..., observable=..., max_memory=..., space=..., blockade=...)
 cosmiq.emulator.Emulator.forward: method(schedule)
 cosmiq.emulator.Emulator.run: method(schedule, *, observables=..., shots=..., noise=..., trajectories=..., seed=..., spec=..., dt=..., keep_state=..., initial=...)
 cosmiq.emulator.Emulator.vjp: method(data, observables, cotangents, *, noise=..., trajectories=..., seed=..., spec=..., dt=...)

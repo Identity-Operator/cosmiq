@@ -1,0 +1,20 @@
+---
+features:
+  - |
+    ``Emulator(space="blockade")``, the blockade fast mode (Stage 6b, contracts §B): local SW3 at
+    r_c = 2 in the blockade subspace, one Chebyshev expansion per 20 ns cell, read in the lab
+    frame through the first-order e^{-S1}. It runs only on the cells round 5 tested and passed
+    (D64): chains of 8-28 atoms, the triangular patches 3x3 to 5x7 and the square lattices 3x4 to
+    4x6 at 4.8 µm, and ``blockade="kings"`` on 3x3 to 4x6 at (4.8 µm, Ω 3.4), (5.2, 2.2) and
+    (5.6, 1.4); round 1's sweep, the constant drive, the kings programs, one phase step at 2 µs
+    and round 4's gradient layout, each at its tested sizes, precisions and observables (the
+    table in docs/emulator.md). Everything else is refused with a CapabilityError naming the
+    limit. No error estimate is computed or shown. Every run passes the regime check (κ = 10) and,
+    with a phase step, the 1e-4 jump rule. Gradients of final densities with respect to the
+    gradient layout's six knots come from autograd, checkpointed cell by cell. complex64 runs on
+    CUDA only, at chain 24-28 and tri 24-35. T3 readout errors are the only noise.
+other:
+  - |
+    The feature programs of round 5 (class c) aren't open through the API: they carried φ ramps
+    and per-atom Ω weights, which a cosmiq program can't express (its phase is piecewise-constant,
+    R16), so a local detuning is refused in ``space="blockade"``.

@@ -351,6 +351,154 @@ gradient".
 - **Memory** grows with the cells: the replay keeps every cell's input states (K rows).
 - **Not in the job format** either.
 
+## `space="blockade"`: the blockade fast mode (Stage 6b)
+
+`cq.Emulator(space="blockade")` evolves only the configurations no blockade forbids, with the
+blockade's effect folded into an effective Hamiltonian, so it reaches registers the full space
+can't (chains of 28, triangular patches of 35). It runs **only where round 5 of the feasibility
+study tested it and it passed**; every other request is refused with a CapabilityError naming
+the limit. It shows **no error estimate**: round 5 found that the self-check estimate isn't a
+bound (P4), so none is computed or claimed (D64). `blockade="kings"` blockades the diagonals of
+a square lattice too.
+
+```
+emu = cq.Emulator(space="blockade")
+reg = cq.Register.triangular(5, 7, 4.8)      # 35 atoms
+result = emu.run(cq.Schedule.from_drive(reg, cq.Drive(drive)), spec=device, observables=[density()])
+```
+
+- **The model** (contracts §B1): local SW3 at r_c = 2, the third-order Schrieffer-Wolff
+  Hamiltonian on the blockade subspace with configuration-dependent denominators, keeping the
+  third-order terms whose two flips are within two lattice spacings. Each 20 ns cell is one
+  Chebyshev expansion to |J_k| < 1e-13 at its midpoint's Ω and Δ. The result is read in the lab
+  frame (the first-order e^{−S1}), on the subspace and the configurations one blockade
+  violation away. V uses the register's actual positions; the blockade graph uses the matched
+  shape's.
+- **The checks on every run:** the regime check, G/(Ω·w) >= κ = 10 on every blockade edge in
+  every driven cell (G = V − max(Δ + local detuning) of the pair); and a phase step's leakage,
+  (Ω·w/2G)²·4 sin²(δφ/2) <= 1e-4 on every edge (the jump rule).
+- **Gradients** come from autograd, each cell under `torch.utils.checkpoint` (`gradient_mode`
+  reads `"checkpoint"`); only class f's knots, only final densities.
+- **Precision:** complex128 on the CPU or CUDA; `precision="single"` (complex64) on CUDA, at
+  the cells listed below.
+- **What it refuses besides the table:** `keep_state`, `initial=`, `diagonal()`, any `dt=`
+  other than 0.02, `method=`, `backend=`, `tol=` and `max_memory=` other than their defaults,
+  `samples_only=True`, gradients other than `"auto"`, `"checkpoint"` or `"none"`, and a device
+  whose C6 isn't 5420158.53 rad·µm⁶/µs.
+- **The program classes as cosmiq programs.** a: `pwl([0, 0.5, 3.5, 4], [0, Ω, Ω, 0])` with
+  Ω = 15.079644737231007 rad/µs (2π·2.4 MHz) and `pwl([0, 4], [-40, 113.09733552923255])`.
+  b: Ω = 15.079644737231007 and Δ = 0 for 4 µs. d: the same two at the kings pairs, Ω = 3.4,
+  2.2 or 1.4 and Δ scaled by s = Ω/Ω_max at 4.8 µm, else 0.995·(V_diag − 10Ω)/93.9 (the energy
+  scale that keeps G/Ω >= 10). e: a, b or d with a phase `pwc([0, 2, 4], [0, δφ])` (a constant
+  phase is no step). f: `pwl([0, 0.5, 2, 3.5, 4], [0, θ0, θ1, θ2, 0])` and
+  `pwl([0, 2, 4], [θ3, θ4, θ5])`, the knots within the tested pulses' extremes: Ω in
+  [6.21272, 15.0796] and Δ in [−89.5949, 113] rad/µs (kings at 4.8 µm: Ω in [1.40078, 3.4],
+  Δ in [−99.2104, 25.5]). Cells match within 1e-6 rad/µs.
+- **Class c (feature programs) isn't open through the API.** The tested ones (round 5's P2 and
+  P3) all carried a φ ramp and per-atom Ω weights. A cosmiq program can express neither: its
+  phase is piecewise-constant (R16), and its weights are the local detuning's. So no cosmiq
+  program matches a tested feature program, and a local detuning is refused. The tested caps
+  per family are pinned in `cosmiq/emulator/_blockade_envelope.py` (`FEATURE_CAPS`).
+
+#### The allowed cells (contracts §B2, verbatim)
+
+**Spacing:** 4.8 µm only. Kings are allowed only at its three (a µm, peak Ω rad/µs) pairs: (4.8, 3.4),
+(5.2, 2.2) and (5.6, 1.4). The 5.15–5.45 µm band is refused (audit B1).
+
+**Shapes.** These are whitelists. Positions must match within 0.01 µm. Rotated or reflected registers
+don't match.
+- **chain:** N atoms in a line.
+- **tri:** the row-offset patch, odd rows shifted by +a/2, as round 1's `tri`. Allowed shapes: 3×3,
+  3×4, 4×4, 4×5, 4×6, 4×7, 5×6, 4×8 and 5×7.
+- **square:** 3×4, 4×4, 4×5 and 4×6.
+- **kings:** `blockade="kings"` on 3×3, 3×4, 4×4, 4×5 and 4×6.
+
+**Program classes, defined exactly:**
+- **a. Sweep.** Round 1's sweep: Ω ramps 0 → Ω_max over 0.5 µs, holds, then ramps down over the last
+  0.5 µs. Δ goes linearly from −40 to +113. T = 4 µs.
+- **b. Constant drive.** Ω_max, Δ = 0, T = 4 µs.
+- **c. Feature programs.** The ones `run5.py`'s P2 and P3 generator makes, within its limits:
+  - Ω starts and ends at 0, with the device slew;
+  - 2–5 φ segments, |φ̇| ≤ 30, |φ| ≤ 50;
+  - static local detuning in [−113, 0];
+  - weights in [0, 1];
+  - a 20 ns grid;
+  - T = 2–5 µs.
+
+  Per family, the Δ range, peak Ω and minimum G/(Ωw) are capped at the tested values. The build
+  agent pins these numbers from round 5's records.
+- **d. Kings sweep and constant drive.** The energy-scaled programs `run5.py` ran at each pair.
+- **e. A single phase step.** One step at t = 2 µs, admitted by the 1e-4 jump rule, with |δφ| ≤ 0.3.
+  Only inside class a or b.
+- **f. Gradients.** Derivatives of final densities with respect to the 6 knot values of round 4's
+  fixed pulse layout (T = 4 µs; the sweep and Q1's random global pulses). No features.
+
+**Cells:**
+
+| Family (shapes) | a. sweep | b. constant | c. features | d. kings | e. one step | f. gradients | c64 (CUDA) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| chain | N 8–24, all observables†; 28, density only | 8–28, all† | — | — | 12–24 | 8–16 | a and b at 24 and 28 |
+| tri | 9–24 all†; 28, 30, 32, 35 density only | 9–35, all† | 4×8 only | — | 12–24 | 9–16 | a and b at 24, 28, 32 and 35 |
+| square (3×4–4×6) | 12–24, all† | — | 4×6 only | — | 12–24 | 12–24 | — |
+| kings (3×3–4×6) | — | — | its three pairs, 9–24 | its three pairs, 9–24 | (4.8, 3.4), 12–24 | (4.8, 3.4), 12–24 | — |
+
+**† The observables:**
+- **Allowed:** atom densities and nearest-neighbour correlations at any sample time; the final
+  bitstring distribution and shots (the TVD rule, final time only).
+- **Not claimed:** projector probabilities (no pass rule) and other correlations. Off-diagonal
+  observables, energies, `keep_state` and `initial=` are refused.
+
+**Noise:**
+- **Allowed:** T3 readout only. It is an exact classical map on bitstrings, checked in round 4
+  (full SW3, N ≤ 12).
+- **Refused:** T0, T1 and T2 in the subspace.
+
+**Sizes in between (D65, chains only):** a chain size between two tested chain sizes is allowed in the
+same class, precision and observables, when every tested size in that range passed. Example: the
+constant drive at 26. In c64 this adds chain 25–27 and tri 30. **The docs call it an interpolation,
+not a direct test:** "tested at N = 8, 12, 16, 20, 24, 28; in-between chain sizes are allowed by
+interpolation". No interpolation applies to 2D shapes.
+
+**Refused, with named messages (m4):** anything outside the table, including:
+- chain features at 4.8 µm;
+- tri 35 with features;
+- programs longer than 5 µs or shorter than 2 µs;
+- time-dependent local detuning or weights;
+- several phase steps, or a step inside a feature program or a gradient;
+- kings gradients other than at (4.8, 3.4);
+- complex64 outside the listed sizes.
+
+#### The evidence
+
+Round 5 of the feasibility study (stage-6b-feasibility-5.md in the SDK's notes; local SW3 at
+r_c = 2 against the full space at N <= 12 and L2 above): 93 cells pass, 1 fails (P4, the
+estimate as a bound), 7 weren't run (the cells refused above). The rules: density and NN
+correlation within 1e-3, TVD within 1e-2, shots beyond the sampling SE within 1e-2,
+complex64 within 1e-4 of complex128.
+
+| Cell | Worst numbers (density / NN / TVD) |
+| --- | --- |
+| chain 8-28, constant drive | 3.9e-5 / 1.6e-5 / 3.2e-4 |
+| chain 8-24, sweep (28: density) | 6.1e-5 / 5.6e-5 / 1.2e-4 (28: 4.0e-5) |
+| tri 9-35, constant drive | 8.7e-5 / 1.3e-5 / 9.7e-4 |
+| tri 9-24, sweep (28-35: density) | 4.5e-5 / 3.7e-5 / 3.4e-5 (28-35: 5.9e-5) |
+| complex64, chain 24-28 and tri 24-35 | 5.1e-6 from complex128, drift <= 1.1e-5 |
+| tri 4x8 / square 4x6 / kings 4x6 features (20 programs each) | 7.1e-5 / 6.8e-5 / 7.9e-5 |
+| kings at (4.8, 3.4), (5.2, 2.2), (5.6, 1.4), 9-24, sweep and constant | 3.4e-4 / 1.3e-4 / 1.7e-3 |
+| one phase step, ±0.05-0.3 at 2 µs, 12-24 (248 admitted branches) | 2.7e-4 worst density |
+| gradients: relJ against the reference Jacobian | chain/tri <= 7.4e-4, square <= 6.6e-4, kings <= 1.1e-3 |
+
+These are against the full space on the same 20 ns cells. Against `space="full"` on the
+device's 4 ns clock (exit B3.3: every allowed family and class at N <= 12, T3 readout
+included, 73 programs), densities differ by up to 1.0e-3, nearest-neighbour correlations by
+7.8e-5 and the TVD by 2.1e-3; the largest density is round 4's random pulse r2 on the 3x3
+triangle, where the subspace itself is 2.1e-5 from the full space on 20 ns cells, so the rest is
+the 20 ns cells' own time step.
+
+T3 readout is an exact classical map on bitstrings, checked in round 4 (full SW3, N <= 12).
+Chains: tested at N = 8, 12, 16, 20, 24, 28; in-between chain sizes are allowed by
+interpolation (D65), which is not a direct test.
+
 ## Shots
 
 `shots=` returns one `Shots` per batch row: labels 0 (ground), 1 (Rydberg), 2 (lost), and the
@@ -385,7 +533,7 @@ gradient. The virtual QPU builds on it, with `noise="hardware"`.
 
 ## What it doesn't do yet
 
-- the blockade subspace, Krylov gradients, and exact gradients through T2 above 10 atoms
+- Krylov gradients, and exact gradients through T2 above 10 atoms
   (`method="density_matrix"` takes them up to 10, and `gradient="trajectory"` estimates them
   on `split`): Stage 6;
 - non-diagonal observables, trainable positions, several GPUs, MPS.

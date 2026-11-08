@@ -33,6 +33,7 @@ from cosmiq._wire import CHANNEL_ORDER, ScheduleData
 from cosmiq.devices._registry import cached
 from cosmiq.devices._spec import DeviceSpec
 from cosmiq.emulator import (
+    _blockade_api,
     _density,
     _engine,
     _hardware,
@@ -73,6 +74,7 @@ _METHODS = ("auto", "split", "krylov", "dense", "density_matrix")
 _BACKENDS = ("auto", "torch-ref", "torch-kron", "triton")
 _PRECISIONS = ("auto", "single", "double")
 _GRADIENTS = ("auto", "adjoint", "checkpoint", "none", "trajectory")
+_SPACES = ("full", "blockade")
 
 Noise = Literal["device", "hardware"] | NoiseModel | None
 
@@ -149,7 +151,10 @@ class Emulator(torch.nn.Module):
     - `precision`, `method`, `backend`, `gradient`, `tol`, `max_memory`: the engine's options
       (`EngineOptions`); "auto" picks, and the report says what;
     - `samples_only`: shots only, read as the analog hardware would (a lost atom reads 1);
-    - `observable`: what `forward` returns, so `nn.Sequential(program, emulator)` works.
+    - `observable`: what `forward` returns, so `nn.Sequential(program, emulator)` works;
+    - `space`: "full" (the 2^N state space) or "blockade", the blockade fast mode: allowed
+      only on the registers, programs and observables round 5 tested (docs/emulator.md),
+      everything else refused; `blockade="kings"` blockades the diagonals of a square lattice.
     """
 
     def __init__(
@@ -163,6 +168,8 @@ class Emulator(torch.nn.Module):
         samples_only: bool = False,
         observable: Observable | None = None,
         max_memory: int | None = None,
+        space: Literal["full", "blockade"] = "full",
+        blockade: Literal["kings"] | None = None,
     ) -> None:
         super().__init__()
         self.device = _torch_device(device)
@@ -199,6 +206,14 @@ class Emulator(torch.nn.Module):
                 "gradient='trajectory' runs on method='split' (or 'auto') with backend"
                 f" torch-kron or torch-ref, not method={method!r}, backend={backend!r}"
             )
+        if space not in _SPACES:
+            raise FormatError(f"space must be one of {', '.join(_SPACES)}; got {space!r}")
+        if space == "blockade":
+            _blockade_api.check_options(self.options, samples_only, blockade)
+        elif blockade is not None:
+            raise FormatError("blockade= is for space='blockade'")
+        self.space = space
+        self.blockade = blockade
         self.samples_only = samples_only
         self.observable = observable
 
@@ -250,6 +265,20 @@ class Emulator(torch.nn.Module):
           [2^N] for every row or [B, 2^N], in `CONVENTIONS.state_order`, each row of norm 1.
           Gradients flow back to it, so runs and gates chain into one torch graph.
         """
+        if self.space == "blockade":
+            return _blockade_api.run(
+                self,
+                schedule,
+                observables=observables,
+                shots=shots,
+                noise=noise,
+                trajectories=trajectories,
+                seed=seed,
+                spec=spec,
+                dt=dt,
+                keep_state=keep_state,
+                initial=initial,
+            )
         start = time.perf_counter()
         observables = _observables(observables)
         shots = _optional_count(shots, "shots")
@@ -393,6 +422,10 @@ class Emulator(torch.nn.Module):
             parts.append(f"observable={self.observable.name!r}")
         if o.max_memory is not None:
             parts.append(f"max_memory={o.max_memory}")
+        if self.space != "full":
+            parts.append(f"space={self.space!r}")
+        if self.blockade is not None:
+            parts.append(f"blockade={self.blockade!r}")
         return ", ".join(parts)
 
     # --- the run ------------------------------------------------------------------------
