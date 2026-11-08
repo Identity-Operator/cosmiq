@@ -32,7 +32,15 @@ from cosmiq._schedule import Samples, Schedule
 from cosmiq._wire import CHANNEL_ORDER, ScheduleData
 from cosmiq.devices._registry import cached
 from cosmiq.devices._spec import DeviceSpec
-from cosmiq.emulator import _density, _engine, _hardware, _memory, _noise, _sampling
+from cosmiq.emulator import (
+    _density,
+    _engine,
+    _hardware,
+    _memory,
+    _noise,
+    _sampling,
+    _trajectory,
+)
 from cosmiq.emulator._contracts import (
     Backend,
     EngineInfo,
@@ -64,7 +72,7 @@ through a few gates, tight enough to catch one that was never normalised."""
 _METHODS = ("auto", "split", "krylov", "dense", "density_matrix")
 _BACKENDS = ("auto", "torch-ref", "torch-kron", "triton")
 _PRECISIONS = ("auto", "single", "double")
-_GRADIENTS = ("auto", "adjoint", "checkpoint", "none")
+_GRADIENTS = ("auto", "adjoint", "checkpoint", "none", "trajectory")
 
 Noise = Literal["device", "hardware"] | NoiseModel | None
 
@@ -183,6 +191,11 @@ class Emulator(torch.nn.Module):
             raise FormatError(f"max_memory is a number of bytes >= 1, not {max_memory!r}")
         self.options = EngineOptions(method, backend, precision, gradient, tol, max_memory)
         _density.check_options(self.options)
+        if gradient == "trajectory" and (method in ("krylov", "dense") or backend == "triton"):
+            raise FormatError(
+                "gradient='trajectory' runs on method='split' (or 'auto') with backend"
+                f" torch-kron or torch-ref, not method={method!r}, backend={backend!r}"
+            )
         self.samples_only = samples_only
         self.observable = observable
 
@@ -256,9 +269,13 @@ class Emulator(torch.nn.Module):
                 "keep_state is refused under method='density_matrix', which evolves rho, not ψ;"
                 " fix: ask for observables (probabilities() reads diag(rho))"
             )
+        trajectory = self.options.gradient == "trajectory"
+        if trajectory:
+            _trajectory_rules(model, len(schedule.register))
         if model.hardware:
             _hardware_method(self.options)
-            if not density and not detach and _requires_grad(schedule, model, initial):
+            forward_only = not (density or trajectory or detach)
+            if forward_only and _requires_grad(schedule, model, initial):
                 raise FormatError(FORWARD_ONLY)
         if keep_state and not model.is_empty:
             raise FormatError(
@@ -307,7 +324,8 @@ class Emulator(torch.nn.Module):
         if self.options.gradient == "none":
             raise FormatError("this Emulator has gradient='none', so no vjp; fix: drop it")
         density = self.options.method == "density_matrix"
-        if not density and (
+        trajectory = self.options.gradient == "trajectory"
+        if not (density or trajectory) and (
             (isinstance(noise, str) and noise == "hardware")
             or (isinstance(noise, NoiseModel) and noise.hardware)
         ):
@@ -398,10 +416,12 @@ class Emulator(torch.nn.Module):
         has_local = samples.local_detuning is not None
         notes: list[str] = []
         density = self.options.method == "density_matrix"
+        trajectory = self.options.gradient == "trajectory"
 
         # Under density_matrix T2 is exact: only T0, T1 and the losses draw rows.
         stochastic = model._drawn(has_local, exact_t2=density)
-        k = _trajectories(stochastic, shots, trajectories, notes)
+        default = _trajectory.TRAJECTORIES if trajectory else K_DEFAULT
+        k = _trajectories(stochastic, shots, trajectories, notes, default)
         drawn = stochastic or shots is not None
         root = seed
         if root is None and drawn:
@@ -420,7 +440,8 @@ class Emulator(torch.nn.Module):
             model, draws, shots, k, cells, n_cells=samples.t.shape[0], density=density
         )
         if hardware.ramp is not None:
-            filtered = _hardware.ramp_filter(cells.omega, step, *hardware.ramp, detach=not density)
+            keep = density or trajectory  # their gradients pass through the filter
+            filtered = _hardware.ramp_filter(cells.omega, step, *hardware.ramp, detach=not keep)
             cells = dataclasses.replace(cells, omega=filtered)
         if initial is not None:
             notes.append("the run started from the given state (initial=), not |g…g⟩")
@@ -443,6 +464,12 @@ class Emulator(torch.nn.Module):
             n_atoms, total, n_cells, draws.positions is None, grad, device, extra, kept
         )
         bounds = [(r0, min(total, r0 + chunk)) for r0 in range(0, total, chunk)]
+        if trajectory and grad and len(bounds) > 1:
+            raise FormatError(
+                f"gradient='trajectory' runs its {total} trajectories in one chunk, and they'd"
+                f" need {len(bounds)} here (memory); fix: fewer trajectories=, fewer atoms, or a"
+                " larger max_memory"
+            )
         checkpointed = grad and len(bounds) > 1
         if len(bounds) > 1:
             notes.append(
@@ -465,7 +492,9 @@ class Emulator(torch.nn.Module):
         for index, (r0, r1) in enumerate(bounds):
 
             def piece(r0: int, r1: int, index: int = index) -> tuple[Any, ...]:
-                jumps = hardware.chunk(r0, r1, k, 0 if root is None else root, n_atoms, device)
+                jumps = hardware.chunk(
+                    r0, r1, k, 0 if root is None else root, n_atoms, device, trajectory and grad
+                )
                 problem = cells.problem(r0, r1, step, spec.species.c6, jumps, density=density)
                 # A checkpoint's backward recomputes this chunk, but the engine's backward
                 # fills in the first forward's EngineInfo (its node's), so that one is kept.
@@ -484,6 +513,12 @@ class Emulator(torch.nn.Module):
                 present = None if not varies else presence[r0:r1]
                 reading = Readout(p, n_atoms, present, *readout)
                 values = tuple(evaluate(reading) for _, evaluate in evaluators)
+                score = evolution.score
+                if score is not None:  # gradient="trajectory": its score-function term
+                    values = tuple(
+                        (_trajectory.surrogate(num, score, batch, k), weight)
+                        for num, weight in values
+                    )
                 return (state if keep_state else None, p.detach(), values)
 
             if checkpointed:
@@ -528,6 +563,12 @@ class Emulator(torch.nn.Module):
             )
         used, unused = _accounting(model, has_local, shots is not None, notes)
         notes += hardware.notes(batch * k)
+        if trajectory:
+            notes.append(
+                f"{_trajectory.NOTE}: a pathwise gradient within each trajectory's jump record"
+                " plus a score-function term over the records, with a leave-one-out baseline"
+                f" ({k} trajectories); its variance is statistical"
+            )
         report = EmulationReport(
             device=spec.ref,
             torch_device=str(device),
@@ -702,13 +743,13 @@ class _Cells:
             driven = self.driven[r0:r1]
             factor = driven if factor is None else factor * driven
         omega = omega.expand(-1, -1, count) if factor is None else omega * factor[:, None, :]
-        damping = boundary = channels = None
+        damping = boundary = channels = record = None
         if jumps is not None:
             omega = jumps.masked(omega)
             if density:
                 channels = jumps.channels(omega.device)
             else:
-                boundary = jumps.boundary
+                boundary, record = jumps.boundary, jumps.record
                 damping = None if jumps.rates is None else jumps.damping(omega.device)
         detuning = self.detuning.index_select(0, rows)[:, :, None]
         if self.local is not None and self.weights is not None:
@@ -727,6 +768,7 @@ class _Cells:
             damping=damping,
             boundary=boundary,
             channels=channels,
+            record=record,
         )
 
 
@@ -778,9 +820,17 @@ class _Hardware:
         return present * (~lost).to(present.dtype).to(present.device)
 
     def chunk(
-        self, r0: int, r1: int, k: int, root: int, atoms: int, device: torch.device
+        self,
+        r0: int,
+        r1: int,
+        k: int,
+        root: int,
+        atoms: int,
+        device: torch.device,
+        recording: bool = False,
     ) -> _hardware.Trajectories | None:
-        """Rows [r0, r1)'s jumps and losses, or None when neither T2 nor the loss acts."""
+        """Rows [r0, r1)'s jumps and losses, or None when neither T2 nor the loss acts;
+        `recording` (gradient="trajectory") keeps their record."""
         if self.rates is None and self.lost is None:
             return None
         return _hardware.Trajectories(
@@ -792,6 +842,7 @@ class _Hardware:
             rates=self.rates,
             lost=None if self.lost is None else self.lost[r0:r1],
             device=device,
+            recording=recording,
         )
 
     def count(self, jumps: _hardware.Trajectories | None) -> None:
@@ -1109,8 +1160,28 @@ def _initial(
     return initial
 
 
+def _trajectory_rules(model: NoiseModel, atoms: int) -> None:
+    """`gradient="trajectory"` (contracts §A2): only with noise="hardware" (or a NoiseModel
+    with hardware=True) whose T2 or loss during the sequence acts, and N ≤ 10."""
+    if not model.hardware or (_hardware.rates(model) is None and _hardware.mid_loss(model) == 0):
+        raise FormatError(
+            "gradient='trajectory' is the gradient through noise='hardware''s quantum jumps and"
+            " losses: it needs noise='hardware' (or a NoiseModel with hardware=True) with T2 or"
+            " loss during the sequence"
+        )
+    if atoms > _trajectory.MAX_ATOMS:
+        raise FormatError(
+            f"gradient='trajectory' takes at most {_trajectory.MAX_ATOMS} atoms; this schedule"
+            f" has {atoms}"
+        )
+
+
 def _trajectories(
-    stochastic: bool, shots: int | None, trajectories: int | None, notes: list[str]
+    stochastic: bool,
+    shots: int | None,
+    trajectories: int | None,
+    notes: list[str],
+    default: int = K_DEFAULT,
 ) -> int:
     if not stochastic:
         if trajectories is not None and trajectories > 1:
@@ -1120,7 +1191,7 @@ def _trajectories(
             )
         return 1
     if shots is None:
-        return K_DEFAULT if trajectories is None else trajectories
+        return default if trajectories is None else trajectories
     k = min(shots, K_MAX) if trajectories is None else min(trajectories, shots)
     if k < shots:
         notes.append(

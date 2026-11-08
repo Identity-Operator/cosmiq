@@ -1,0 +1,538 @@
+"""`gradient="trajectory"` (Stage 6a, contracts §A2, experimental): the surface and its
+refusals; the record; the replay against the record pass; log p(record) against an independent
+computation; gradcheck of the replay; the estimator; the gradient against the density method's
+(a small exit A4.5 case; the full one is `bench/stage6a/exit5.py`)."""
+
+import dataclasses
+import math
+import re
+import typing
+from typing import Any
+
+import numpy as np
+import pytest
+import torch
+from torch.autograd.gradcheck import gradcheck
+
+import cosmiq as cq
+from cosmiq import FormatError
+from cosmiq.devices import get
+from cosmiq.emulator import (
+    Emulator,
+    NoiseModel,
+    _api,
+    _contracts,
+    _engine,
+    _hardware,
+    _memory,
+    _trajectory,
+    density,
+)
+from cosmiq.emulator._contracts import (
+    DEPHASING,
+    MEASURED_G,
+    MEASURED_R,
+    RELAXATION,
+    EngineOptions,
+    Problem,
+    Record,
+)
+from cosmiq.formats import _jobs
+from reference._lindblad import hamiltonian
+
+F64 = torch.float64
+REF = get("cosmiq-ref-1")
+C6 = REF.species.c6
+DT = REF.timing.clock_period
+CPU = torch.device("cpu")
+T2 = {"coherence.t1_rydberg": 1.5, "coherence.dephasing_rate": 0.5}
+RELAX = 1 / 0.2
+BOTH = NoiseModel({**T2, "loss.sequence_probability": 0.3}, hardware=True)
+
+
+def program(atoms: int = 2, duration: float = 0.2) -> cq.AnalogProgram:
+    """Untargeted (run with spec=): a constant drive Ω, Δ."""
+
+    def pulse(params: Any) -> cq.GlobalDrive:
+        return cq.GlobalDrive(
+            cq.constant(duration, params["omega"]), cq.constant(duration, params["delta"])
+        )
+
+    register = cq.Register([(8.0 * i, 0.0) for i in range(atoms)])
+    return cq.program(register, pulse, {"omega": 2 * math.pi, "delta": 2.0})
+
+
+def strang(**kw: Any) -> Emulator:
+    emulator = Emulator(gradient="trajectory", **kw)
+    emulator.options = dataclasses.replace(emulator.options, n_sub=1, order=2)
+    return emulator
+
+
+def recorded(
+    rows: int = 64, atoms: int = 2, cells: int = 30, seed: int = 7, n_sub: int = 2
+) -> tuple[Problem, _hardware.Trajectories]:
+    """An open problem with its record: T2 at high rates, atom 1 lost in every row."""
+    rates = _hardware.Rates(RELAX, 2 * 1.0)
+    lost = torch.zeros(rows, atoms, dtype=torch.bool)
+    lost[:, atoms - 1] = True
+    jumps = _hardware.Trajectories(
+        range(rows),
+        rows,
+        seed,
+        atoms=atoms,
+        cells=cells,
+        rates=rates,
+        lost=lost,
+        device=CPU,
+        recording=True,
+    )
+    omega = jumps.masked(torch.full((rows, cells, atoms), 2 * math.pi * 1.5, dtype=F64))
+    problem = Problem(
+        dt=DT,
+        omega=omega.requires_grad_(True),
+        phase=torch.zeros(rows, cells, dtype=F64),
+        detuning=torch.full((rows, cells, atoms), 1.0, dtype=F64),
+        positions=torch.tensor([[(9.0 * i, 0.0) for i in range(atoms)]], dtype=F64),
+        c6=C6,
+        damping=jumps.damping(CPU),
+        boundary=jumps.boundary,
+        record=jumps.record,
+    )
+    return problem, jumps
+
+
+# --- the surface ------------------------------------------------------------------------------
+
+
+def test_the_literal_is_in_the_emulators_three_lists_and_not_the_job_format() -> None:
+    assert "trajectory" in typing.get_args(_contracts.Gradient)
+    assert "trajectory" in _api._GRADIENTS
+    assert "trajectory" in _engine._GRADIENTS
+    field = _jobs.EmulatorModel.model_fields["gradient"]
+    assert "trajectory" not in typing.get_args(field.annotation)
+    with pytest.raises(ValueError, match="gradient"):
+        _jobs.EmulatorModel(precision="double", gradient="trajectory")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("kw", "message"),
+    [
+        ({"method": "krylov"}, "runs on method='split'"),
+        ({"method": "dense"}, "runs on method='split'"),
+        ({"backend": "triton"}, "runs on method='split'"),
+        ({"method": "density_matrix"}, "gradient='trajectory' is refused"),
+    ],
+)
+def test_the_emulator_refuses_other_methods_and_triton(kw: dict[str, Any], message: str) -> None:
+    with pytest.raises(FormatError, match=message):
+        Emulator(gradient="trajectory", **kw)
+
+
+def test_it_needs_t2_or_loss_under_hardware_and_at_most_ten_atoms() -> None:
+    prog = program()
+    message = "needs noise='hardware'"
+    ramps = {k: v.value for k, v in REF.calibration.values.items() if k.startswith("ramp.")}
+    for noise in (None, "device"):
+        with pytest.raises(FormatError, match=message):
+            strang().run(prog(), spec=REF, noise=noise, observables=[density()])
+    with pytest.raises(FormatError, match=message):
+        strang().run(prog(), spec=REF, noise=NoiseModel(ramps, hardware=True))
+    with pytest.raises(FormatError, match="at most 10 atoms"):
+        strang().run(program(11)(), spec=REF, noise=BOTH, observables=[density()])
+    # Forward-only noise="hardware" is unchanged for the other gradients.
+    with pytest.raises(FormatError, match="forward-only until Stage 6"):
+        Emulator().run(prog(), spec=REF, noise=BOTH, observables=[density()], seed=1)
+    with pytest.raises(FormatError, match="forward-only until Stage 6"):
+        Emulator().vjp(prog().to_data(), [density()], {"density": np.ones((1, 2))}, noise=BOTH)
+
+
+def test_one_chunk_only() -> None:
+    need = _engine.memory_estimate(
+        2,
+        1,
+        shared_positions=True,
+        requires_grad=True,
+        options=EngineOptions(gradient="trajectory"),
+        device=CPU,
+        n_cells=50,
+    )
+    emulator = strang(max_memory=need + (1 << 16))
+    with pytest.raises(FormatError, match="in one chunk"):
+        emulator.run(
+            program()(), spec=REF, noise=BOTH, observables=[density()], trajectories=64, seed=1
+        )
+
+
+def test_the_engine_refuses_what_the_trajectory_gradient_doesnt_take() -> None:
+    problem, _ = recorded(rows=4)
+    options = EngineOptions(gradient="trajectory", n_sub=1, order=2)
+    closed = Problem(
+        dt=DT,
+        omega=problem.omega,
+        phase=problem.phase,
+        detuning=problem.detuning,
+        positions=problem.positions,
+        c6=C6,
+    )
+    with pytest.raises(FormatError, match="this problem has neither"):
+        _engine.evolve(closed, options)
+    with pytest.raises(FormatError, match="needs the problem's Record"):
+        _engine.evolve(dataclasses.replace(problem, record=None), options)
+    with pytest.raises(FormatError, match="non-Hermitian"):
+        _engine.evolve(
+            problem, dataclasses.replace(options, method="dense", n_sub=None, order=None)
+        )
+    with pytest.raises(FormatError, match="backend='triton' doesn't run damping"):
+        _engine.evolve(problem, dataclasses.replace(options, backend="triton"))
+    with pytest.raises(FormatError, match="forward-only until Stage 6"):
+        _engine.evolve(problem, dataclasses.replace(options, gradient="auto"))
+    big, _ = recorded(rows=1, atoms=11, cells=1)
+    with pytest.raises(FormatError, match="at most 10 atoms"):
+        _engine.evolve(big, options)
+    with pytest.raises(FormatError, match="record must be a Record"):
+        dataclasses.replace(problem, record=object())  # type: ignore[arg-type]
+    with pytest.raises(FormatError, match="one list per row"):
+        dataclasses.replace(problem, record=Record(1.0, 1.0, [[]]))
+    with pytest.raises(FormatError, match="one list per row"):
+        dataclasses.replace(problem, boundary=None, damping=None)
+    # Room for the record pass (a forward), not for its replay.
+    forward = _engine._need(problem, "split", "torch-kron", torch.complex128, False)
+    with pytest.raises(MemoryError, match="trajectory replay"):
+        _engine.evolve(problem, dataclasses.replace(options, max_memory=forward + (1 << 20)))
+
+
+def test_a_deferred_jump_is_refused() -> None:
+    """5a's deferral rule (a due row with nothing in r keeps its clock): the record notes it,
+    and the gradient is refused."""
+    problem, jumps = recorded(rows=2, cells=4)
+    original = jumps.boundary
+
+    def boundary(k: int, state: torch.Tensor, decay: torch.Tensor | None) -> None:
+        if k == 2:  # all in g, with a clock past its threshold
+            state.zero_()
+            state[:, 0] = 1.0
+            jumps.threshold[:] = 0.0
+        original(k, state, decay)
+
+    problem = dataclasses.replace(problem, boundary=boundary)
+    with pytest.raises(FormatError, match="deferral rule"):
+        _engine.evolve(problem, EngineOptions(gradient="trajectory", n_sub=1, order=2))
+    assert jumps.record is not None
+    assert jumps.record.deferred
+
+
+# --- the record and the replay ----------------------------------------------------------------
+
+
+def test_the_record_and_the_replay() -> None:
+    """The record holds 5a's jumps and measurements (its counts); the replay reproduces the
+    record pass's states; its score is a per-row float64."""
+    problem, jumps = recorded()
+    evolution = _engine.evolve(problem, EngineOptions(gradient="trajectory", n_sub=2, order=2))
+    record = jumps.record
+    assert record is not None
+    kinds = [kind for events in record.events for _, _, kind in events]
+    assert kinds.count(RELAXATION) == jumps.relaxations > 0
+    assert kinds.count(DEPHASING) == jumps.dephasings > 0
+    assert kinds.count(MEASURED_R) + kinds.count(MEASURED_G) == 64
+    assert {MEASURED_R, MEASURED_G} <= set(kinds)
+    for events in record.events:  # at a boundary, the jump first, then the measurements
+        boundaries = [k for k, _, _ in events]
+        assert boundaries == sorted(boundaries)
+    fresh, _ = recorded()
+    with torch.no_grad():
+        plain = _engine.evolve(
+            dataclasses.replace(fresh, omega=fresh.omega.detach(), record=None),
+            EngineOptions(n_sub=2, order=2),
+        )
+    assert float((evolution.state.detach() - plain.state).abs().max()) < 1e-14
+    assert evolution.score is not None
+    assert evolution.score.dtype == F64
+    assert evolution.score.shape == (64,)
+    assert any(_trajectory.NOTE in n for n in evolution.info.notes)
+
+
+def _expm(a: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
+    values, vectors = np.linalg.eig(a)
+    out: np.ndarray[Any, Any] = vectors @ np.diag(np.exp(values)) @ np.linalg.inv(vectors)
+    return out
+
+
+def test_the_score_is_the_records_log_probability() -> None:
+    """log p(record) against a dense H_eff evolution cell by cell, the clock, the channel and
+    the Born terms written out: within the replay's splitting error, which falls as 1/n_sub²."""
+    problem, jumps = recorded(rows=8)
+    evolution = _engine.evolve(problem, EngineOptions(gradient="trajectory", n_sub=2, order=2))
+    record = jumps.record
+    assert record is not None
+    rates = _hardware.Rates(RELAX, 2 * 1.0)
+    atoms = [(0.0, 0.0), (9.0, 0.0)]
+    n0, n1 = np.kron(np.diag([0, 1]), np.eye(2)), np.kron(np.eye(2), np.diag([0, 1]))
+
+    def log_p(row: int) -> float:
+        psi = np.zeros(4, dtype=np.complex128)
+        psi[0] = 1.0
+        lam = out = 0.0
+        events: dict[int, list[tuple[int, int]]] = {}
+        for k, a, kind in record.events[row]:
+            events.setdefault(k, []).append((a, kind))
+        for c in range(problem.n_cells):
+            omega = problem.omega[row, c].detach().numpy()
+            h = hamiltonian(omega, [1.0, 1.0], 0.0, atoms, C6) - 0.5j * rates.total * (n0 + n1)
+            psi = _expm(-1j * DT * h) @ psi
+            squares = float(np.vdot(psi, psi).real)
+            decay, psi = -math.log(squares), psi / math.sqrt(squares)
+            before, lam = lam, lam + decay
+            for a, kind in events.get(c + 1, []):
+                p = np.abs(psi) ** 2
+                n = [p[2] + p[3], p[1] + p[3]]
+                view = psi.reshape(1 << a, 2, -1).copy()
+                if kind in (RELAXATION, DEPHASING):
+                    rate = rates.relaxation if kind == RELAXATION else rates.dephasing
+                    out += -before + math.log(-math.expm1(-decay))
+                    out += math.log(rate * n[a]) - math.log(rates.total * sum(n))
+                    lam = 0.0
+                    if kind == RELAXATION:
+                        view[:, 0] = view[:, 1]
+                        view[:, 1] = 0
+                    else:
+                        view[:, 0] = 0
+                else:
+                    out += math.log(n[a] if kind == MEASURED_R else 1 - n[a])
+                    if kind == MEASURED_R:
+                        view[:, 0] = view[:, 1]
+                    view[:, 1] = 0
+                psi = view.reshape(-1)
+                psi = psi / np.linalg.norm(psi)
+        return out - lam
+
+    exact = np.array([log_p(r) for r in range(8)])
+    errors = []
+    for n_sub in (2, 8, 32):
+        info = dataclasses.replace(evolution.info, n_sub=n_sub)
+        _, score = _trajectory.replay(problem, info)
+        errors.append(float(np.abs(score.detach().numpy() - exact).max()))
+    assert errors[-1] < 1e-6, errors
+    assert errors[0] / errors[1] == pytest.approx(16, rel=0.1)
+    assert errors[1] / errors[2] == pytest.approx(16, rel=0.1)
+
+
+@pytest.mark.parametrize("backend", ["torch-kron", "torch-ref"])
+def test_gradcheck_of_the_replay(backend: str) -> None:
+    """The replay is a smooth function of Ω, φ and Δ for a fixed record: torch's gradcheck on
+    its state's densities and its score, with jumps and measurements in it."""
+    problem, _ = recorded(rows=6, cells=12)
+    evolution = _engine.evolve(
+        problem,
+        EngineOptions(gradient="trajectory", backend=backend, n_sub=1, order=2),  # type: ignore[arg-type]
+    )
+    info = evolution.info
+    assert info.backend == backend
+    weights = torch.arange(4, dtype=F64)
+    base = problem.omega.detach()  # 0 where a lost atom's drive is off: it stays 0
+
+    def f(
+        scale: torch.Tensor, phase: torch.Tensor, detuning: torch.Tensor
+    ) -> tuple[torch.Tensor, ...]:
+        p = dataclasses.replace(problem, omega=base * scale, phase=phase, detuning=detuning)
+        state, score = _trajectory.replay(p, info)
+        return (state.real**2 + state.imag**2) @ weights, score
+
+    inputs = (
+        torch.ones_like(base).requires_grad_(True),
+        torch.full_like(problem.phase, 0.3).requires_grad_(True),
+        problem.detuning.detach().clone().requires_grad_(True),
+    )
+    assert gradcheck(f, inputs, eps=1e-6, atol=1e-6)
+
+
+def test_the_estimator() -> None:
+    """Its value is O; its gradient is ∇O + (O - b)·∇log p with b the leave-one-out mean."""
+    theta = torch.tensor(0.7, dtype=F64, requires_grad=True)
+    o = torch.stack([theta * 1.0, theta * 2.0, theta * 4.0, theta * 8.0]).reshape(4, 1)
+    score = torch.stack([theta, 2 * theta, -theta, 0 * theta])
+    out = _trajectory.surrogate(o, score, batch=2, k=2)
+    assert torch.equal(out.detach(), o.detach())
+    (grad,) = torch.autograd.grad(out.sum(), theta, retain_graph=True)
+    values = o.detach()[:, 0]
+    baseline = torch.tensor([values[1], values[0], values[3], values[2]])
+    expected = 15.0 + float(((values - baseline) * torch.tensor([1.0, 2.0, -1.0, 0.0])).sum())
+    assert float(grad) == pytest.approx(expected)
+    single = _trajectory.surrogate(o, score, batch=4, k=1)  # one trajectory: no baseline
+    (grad,) = torch.autograd.grad(single.sum(), theta)
+    assert float(grad) == pytest.approx(
+        15.0 + float((values * torch.tensor([1.0, 2.0, -1.0, 0.0])).sum())
+    )
+
+
+# --- through the front end --------------------------------------------------------------------
+
+
+def test_the_front_end_run() -> None:
+    """K is 4,096 by default; the report notes the experimental gradient, counts the jumps
+    once, and records gradient_mode "trajectory" after backward; the forward is 5a's; vjp runs;
+    the ramp filter keeps Ω's graph."""
+    prog = program()
+    ramps = {k: v.value for k, v in REF.calibration.values.items() if k.startswith("ramp.")}
+    model = NoiseModel({**T2, **ramps, "loss.sequence_probability": 0.3}, hardware=True)
+    result = strang().run(prog(), spec=REF, noise=model, observables=[density()], seed=3)
+    assert result.report.trajectories == _trajectory.TRAJECTORIES
+    assert any(n.startswith(_trajectory.NOTE) for n in result.report.notes)
+    assert result.report.gradient_mode is None
+    torch.autograd.backward(result.expectations["density"].sum())
+    assert result.report.gradient_mode == "trajectory"
+    grads = [p.grad for p in prog.parameters()]
+    assert all(g is not None and bool(torch.isfinite(g)) and float(g) != 0 for g in grads)
+    notes = " ".join(result.report.all_notes)
+    jumps = re.search(r"(\d+) relaxation and (\d+) dephasing jumps", notes)
+    lost = re.search(r"\((\d+) atom\(s\) lost", notes)
+    assert jumps is not None
+    assert lost is not None
+    total = int(jumps.group(1)) + int(jumps.group(2)) + int(lost.group(1))
+    assert f"applies its {total} recorded events" in notes  # counted once
+    with torch.no_grad():
+        plain = Emulator()
+        plain.options = dataclasses.replace(plain.options, n_sub=1, order=2)
+        forward = plain.run(
+            prog(), spec=REF, noise=model, observables=[density()], trajectories=4096, seed=3
+        )
+    assert torch.allclose(
+        result.expectations["density"].detach(), forward.expectations["density"], atol=1e-12, rtol=0
+    )
+    slots = strang().vjp(
+        prog().to_data(),
+        [density()],
+        {"density": np.ones((1, 2))},
+        noise=model,
+        spec=REF,
+        trajectories=256,
+        seed=3,
+    )
+    assert bool(torch.isfinite(slots).all())
+    # Without a gradient it's 5a's run, K = 4,096.
+    with torch.no_grad():
+        quiet = strang().run(prog(), spec=REF, noise=model, observables=[density()], seed=3)
+    assert torch.equal(quiet.expectations["density"], forward.expectations["density"])
+
+
+def test_the_estimator_is_unbiased_against_the_schemes_exact_gradient() -> None:
+    """One atom, T2 at high rates: the scheme's exact expectation (`reference._scheme`, no
+    sampling) differentiated by central differences is what the trajectory gradient
+    estimates, with no bias budget: 16 groups of 1,024 trajectories, within 4·SE."""
+    from reference import _scheme
+
+    duration, omega, delta, relax, dephase = 0.4, 2 * math.pi, 2.0, 1 / 0.8, 1.0
+    model = NoiseModel(
+        {"coherence.t1_rydberg": 0.8, "coherence.dephasing_rate": dephase}, hardware=True
+    )
+
+    def one() -> cq.AnalogProgram:
+        def pulse(params: Any) -> cq.GlobalDrive:
+            return cq.GlobalDrive(
+                cq.constant(duration, params["omega"]), cq.constant(duration, params["delta"])
+            )
+
+        return cq.program(cq.Register([(0.0, 0.0)]), pulse, {"omega": omega, "delta": delta})
+
+    grads = []
+    for group in range(16):
+        prog = one()
+        result = strang().run(
+            prog(),
+            spec=REF,
+            noise=model,
+            observables=[density()],
+            trajectories=1024,
+            seed=500 + group,
+        )
+        torch.autograd.backward(result.expectations["density"].sum())
+        named = dict(prog.named_parameters())
+        grads.append([float(named["params.omega"].grad), float(named["params.delta"].grad)])  # type: ignore[arg-type]
+    g = np.array(grads)
+    mean, se = g.mean(0), g.std(0, ddof=1) / 4
+    h = 1e-5
+
+    def scheme(o: float, d: float) -> float:
+        return _scheme.expected_density(o, d, relax, dephase, duration, DT)
+
+    exact = [
+        (scheme(omega + h, delta) - scheme(omega - h, delta)) / (2 * h),
+        (scheme(omega, delta + h) - scheme(omega, delta - h)) / (2 * h),
+    ]
+    assert np.all(np.abs(mean - exact) <= 4 * se), (mean, se, exact)
+    assert np.all(se < 0.002)
+
+
+def test_the_gradient_agrees_with_the_density_method() -> None:
+    """A small exit A4.5 case: N = 2, T2 and loss, 16 groups of 256 trajectories (their own
+    seeds) against the density method on the same seeds (the same loss configurations): per
+    parameter |mean - g_rho| <= 4·SE + b, b = 2x the scheme's one-atom forward bias here
+    (5.0e-4: exit 3's budget)."""
+    differences = []
+    for group in range(16):
+        grads = []
+        for emulator, k in ((strang(), 256), (Emulator(method="density_matrix"), 256)):
+            prog = program()
+            result = emulator.run(
+                prog(),
+                spec=REF,
+                noise=BOTH,
+                observables=[density()],
+                trajectories=k,
+                seed=40 + group,
+            )
+            torch.autograd.backward(torch.nanmean(result.expectations["density"]))
+            grads.append(torch.stack([p.grad * p.detach() for p in prog.parameters()]))
+        differences.append(grads[0] - grads[1])
+    d = torch.stack(differences)
+    mean, se = d.mean(0), d.std(0) / 4
+    assert bool((mean.abs() <= 4 * se + 1e-3).all()), (mean, se)
+    assert bool((se < 0.01).all())
+
+
+def test_the_memory_term() -> None:
+    a = _memory.trajectory(
+        4,
+        8,
+        shared_positions=True,
+        backend="torch-kron",
+        dtype=torch.complex128,
+        n_cells=10,
+        steps=2,
+        phase_arrays=2,
+        rotation_weights=1,
+    )
+    b = _memory.trajectory(
+        4,
+        8,
+        shared_positions=True,
+        backend="torch-kron",
+        dtype=torch.complex128,
+        n_cells=20,
+        steps=2,
+        phase_arrays=2,
+        rotation_weights=1,
+    )
+    assert b - a >= 10 * 8 * 16 * 16  # a state per cell
+    ref = _memory.trajectory(
+        4,
+        8,
+        shared_positions=False,
+        backend="torch-ref",
+        dtype=torch.complex64,
+        n_cells=10,
+        steps=2,
+        phase_arrays=2,
+        rotation_weights=1,
+    )
+    assert ref > 0
+    front = _engine.memory_estimate(
+        4,
+        8,
+        shared_positions=True,
+        requires_grad=True,
+        options=EngineOptions(gradient="trajectory"),
+        device=CPU,
+        n_cells=10,
+    )
+    assert front >= a

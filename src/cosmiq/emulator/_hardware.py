@@ -37,7 +37,14 @@ from dataclasses import dataclass
 
 import torch
 
-from cosmiq.emulator._contracts import Channels
+from cosmiq.emulator._contracts import (
+    DEPHASING,
+    MEASURED_G,
+    MEASURED_R,
+    RELAXATION,
+    Channels,
+    Record,
+)
 from cosmiq.emulator._noise import NoiseModel, child_seed, uniforms
 
 F64 = torch.float64
@@ -119,7 +126,9 @@ def lost_atoms(
 class Trajectories:
     """One chunk's quantum jumps and losses: `boundary` is the engine's per-cell callback
     (`Problem.boundary`), `masked` writes the losses' drive masks into Ω. The rows are
-    trajectories `rows` of a run with `trajectories` per batch row, seeded from `root`."""
+    trajectories `rows` of a run with `trajectories` per batch row, seeded from `root`. With
+    `recording` (`gradient="trajectory"`), `record` gets every jump and measurement, and notes a
+    deferred jump (`Record`)."""
 
     def __init__(
         self,
@@ -132,6 +141,7 @@ class Trajectories:
         rates: Rates | None,
         lost: torch.Tensor | None,
         device: torch.device,
+        recording: bool = False,
     ) -> None:
         self.atoms, self.cells, self.rates = atoms, cells, rates
         self.generators = []
@@ -151,6 +161,10 @@ class Trajectories:
             torch.zeros(len(self.generators), atoms, dtype=torch.bool) if lost is None else lost
         )
         self.relaxations = self.dephasings = 0
+        self.record = None
+        if recording:
+            relax, dephase = (0.0, 0.0) if rates is None else (rates.relaxation, rates.dephasing)
+            self.record = Record(relax, dephase, [[] for _ in self.generators])
 
     def damping(self, device: torch.device) -> torch.Tensor:
         """[N]: each atom's damping rate Γ₁ + 2Γ₂ (`Problem.damping`)."""
@@ -188,13 +202,13 @@ class Trajectories:
             self.clock += decay.cpu()
             due = (self.clock >= self.threshold).nonzero().flatten()
             if len(due):
-                self._jumps(due, state, self.rates)
+                self._jumps(k, due, state, self.rates)
         if k > 0:
             due = ((self.loss_cell == k - 1) & self.lost).nonzero()
             for i in sorted(set(due[:, 1].tolist())):  # atom by atom, in order
-                self._measure(due[due[:, 1] == i, 0], i, state)
+                self._measure(k, due[due[:, 1] == i, 0], i, state)
 
-    def _jumps(self, due: torch.Tensor, state: torch.Tensor, rates: Rates) -> None:
+    def _jumps(self, k: int, due: torch.Tensor, state: torch.Tensor, rates: Rates) -> None:
         """One jump in each row of `due` (CPU int64): (channel, atom) ∝ (Γ₁·⟨nᵢ⟩, 2Γ₂·⟨nᵢ⟩)
         from the row's channel uniform, then a new threshold. A row with nothing in r keeps
         its clock and draws nothing: it jumps at a later boundary."""
@@ -203,6 +217,8 @@ class Trajectories:
         cumulative = torch.cumsum(torch.cat([rates.relaxation * n, rates.dephasing * n], 1), 1)
         total = cumulative[:, -1]
         able = (total > 0).nonzero().flatten()
+        if self.record is not None and len(able) < len(due):
+            self.record.deferred = True
         if not len(able):
             return
         rows, cumulative, total = rows[able.to(rows.device)], cumulative[able], total[able]
@@ -231,8 +247,11 @@ class Trajectories:
         self.dephasings += int((~relax).sum())
         self.clock[jumped] = 0.0
         self.threshold[jumped] = -torch.log(drawn[:, 1])
+        if self.record is not None:
+            for r, a, down in zip(jumped.tolist(), atom.tolist(), relax.tolist(), strict=True):
+                self.record.events[r].append((k, a, RELAXATION if down else DEPHASING))
 
-    def _measure(self, due: torch.Tensor, i: int, state: torch.Tensor) -> None:
+    def _measure(self, k: int, due: torch.Tensor, i: int, state: torch.Tensor) -> None:
         """Atom i of each row of `due` measured (Born, from its measurement uniform), put in g
         and the row renormalised."""
         index = due.to(state.device)
@@ -243,6 +262,9 @@ class Trajectories:
         view[:, :, 1, :] = 0
         _normalise(rows)
         state.index_copy_(0, index, rows)
+        if self.record is not None:
+            for r, read in zip(due.tolist(), up.tolist(), strict=True):
+                self.record.events[r].append((k, i, MEASURED_R if read else MEASURED_G))
 
 
 def _marginals(rows: torch.Tensor, atoms: int) -> torch.Tensor:

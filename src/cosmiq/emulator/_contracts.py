@@ -59,6 +59,13 @@ the same noise as exact channels on rho instead of jumps on ψ.
 
 Only `density_matrix` takes `channels`; it refuses damping and a callback, which are
 the state vector's forms of the same noise.
+
+**The extension for `gradient="trajectory"`** (Stage 6a, contracts §A2, experimental): an open
+problem whose inputs require grad, on `split` (torch-kron or torch-ref), N ≤ 10, with a
+`Problem.record` that the callback fills. The engine runs the unchanged forward (no grad) as
+the record pass, then replays the same rows with autograd (`_trajectory`), applying the
+recorded events at their recorded boundaries; `Evolution.score` is each row's differentiable
+log p(record).
 """
 
 import math
@@ -73,7 +80,10 @@ from cosmiq._errors import FormatError
 Method = Literal["auto", "split", "krylov", "dense", "density_matrix"]
 Backend = Literal["auto", "torch-ref", "torch-kron", "triton"]
 Precision = Literal["auto", "single", "double"]
-Gradient = Literal["auto", "adjoint", "checkpoint", "none"]
+Gradient = Literal["auto", "adjoint", "checkpoint", "none", "trajectory"]
+
+RELAXATION, DEPHASING, MEASURED_R, MEASURED_G = 0, 1, 2, 3
+"""A `Record` event's kinds: a relaxation or dephasing jump, a loss measurement's outcome."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -88,6 +98,23 @@ class Channels:
     loss_cell: torch.Tensor | None = None
     """[B, N] int64: the cell at whose end atom i of row b is lost, or -1 where it isn't; None
     when nothing is lost."""
+
+
+@dataclass(eq=False)
+class Record:
+    """`gradient="trajectory"`'s jump record: the callback (`Problem.boundary`) appends each
+    row's events in order during the forward, and the replay applies them. `relaxation` (Γ₁,
+    L₁ = √Γ₁·|g⟩⟨r|ᵢ) and `dephasing` (the L₂†L₂ rate, L₂ ∝ nᵢ) are the jumps' rates, 1/µs."""
+
+    relaxation: float
+    dephasing: float
+    events: list[list[tuple[int, int, int]]]
+    """Per row, (boundary k, atom, kind) in the order they happened: at boundary k (after cell
+    k - 1) its jump, then its measurements in increasing atom order (kind: `RELAXATION`,
+    `DEPHASING`, `MEASURED_R`, `MEASURED_G`)."""
+    deferred: bool = False
+    """True when a row was due a jump with nothing in r (it kept its clock): such a record's
+    probability isn't the replay's, so the gradient is refused."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -121,6 +148,8 @@ class Problem:
     """The per-cell callback (the module docstring), or None."""
     channels: Channels | None = None
     """`density_matrix`'s channels and losses (the module docstring), or None."""
+    record: Record | None = field(default=None, compare=False)
+    """`gradient="trajectory"`'s record, filled by `boundary` (the module docstring), or None."""
 
     def __post_init__(self) -> None:
         if not (isinstance(self.dt, float) and math.isfinite(self.dt) and self.dt > 0):
@@ -180,6 +209,13 @@ class Problem:
             raise FormatError("boundary must be a callable (cell, state, decay) -> None")
         if self.channels is not None:
             devices |= _check_channels(self.channels, batch, cells, atoms)
+        if self.record is not None:
+            if not isinstance(self.record, Record):
+                raise FormatError(f"record must be a Record, not {type(self.record).__name__}")
+            if self.boundary is None or len(self.record.events) != batch:
+                raise FormatError(
+                    f"a record needs the callback that fills it and one list per row ({batch})"
+                )
         if len(devices) != 1:
             raise FormatError(
                 f"every tensor must be on one device, got {sorted(map(str, devices))}"
@@ -258,7 +294,8 @@ class EngineOptions:
     gradient: Gradient = "auto"
     """"auto": the reversible adjoint, falling back to checkpointing (at most 64 saved states)
     when the certificate fails; under `density_matrix`, autograd checkpointed per cell. "none"
-    refuses inputs that require grad."""
+    refuses inputs that require grad. "trajectory" (experimental, an open problem with a
+    `Problem.record`): the record pass and its replay (the module docstring)."""
     tol: float | None = None
     """The error target, for `split` the Richardson estimate ‖ψ_n/2 - ψ_n‖₂/(2^p - 1) of the
     kept run (with a margin) plus its rounding term. None: 1e-6 in double, 1e-4 in single."""
@@ -311,8 +348,8 @@ class EngineInfo:
     certificate: float | None = None
     """‖ψ₀^rebuilt - ψ₀‖₂ from the adjoint's backward sweep."""
     gradient_mode: str | None = None
-    """"adjoint" or "checkpoint" ("autograd" for `density_matrix`), once a backward pass has
-    run."""
+    """"adjoint" or "checkpoint" ("autograd" for `density_matrix`, "trajectory" for its replay),
+    once a backward pass has run."""
     order: int | None = None
     """The split order (2 for Strang, 4 for the fourth-order scheme), None otherwise."""
     probes: tuple[Probe, ...] = ()
@@ -330,3 +367,6 @@ class Evolution:
 
     state: torch.Tensor
     info: EngineInfo = field(repr=False)
+    score: torch.Tensor | None = field(default=None, repr=False)
+    """`gradient="trajectory"`: each row's log p(record), [B] float64, differentiable (its value
+    isn't used, only its gradient: the front end's score-function term); None otherwise."""

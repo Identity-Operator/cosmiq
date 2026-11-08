@@ -10,7 +10,7 @@ from typing import Literal, cast
 import torch
 
 from cosmiq._errors import FormatError
-from cosmiq.emulator import _density, _memory, _split, _triton
+from cosmiq.emulator import _density, _memory, _split, _trajectory, _triton
 from cosmiq.emulator._adjoint import Run, SplitFunction
 from cosmiq.emulator._contracts import (
     Backend,
@@ -19,6 +19,7 @@ from cosmiq.emulator._contracts import (
     Evolution,
     Probe,
     Problem,
+    Record,
 )
 from cosmiq.emulator._dense import check_size, evolve_dense, initial_state
 from cosmiq.emulator._hamiltonian import interaction_diagonal, local_field, occupation_diagonal
@@ -51,7 +52,7 @@ C128 = torch.complex128
 _METHODS = ("auto", "split", "krylov", "dense", "density_matrix")
 _BACKENDS = ("auto", "torch-ref", "torch-kron", "triton")
 _PRECISIONS = ("auto", "single", "double")
-_GRADIENTS = ("auto", "adjoint", "checkpoint", "none")
+_GRADIENTS = ("auto", "adjoint", "checkpoint", "none", "trajectory")
 
 
 def evolve(problem: Problem, options: EngineOptions | None = None) -> Evolution:
@@ -83,7 +84,14 @@ def evolve(problem: Problem, options: EngineOptions | None = None) -> Evolution:
         )
     dtype = storage_dtype(options.precision, device)
     if problem.open:
-        _check_open(options, grad)
+        _check_open(options, grad, problem)
+    if grad and options.gradient == "trajectory":
+        if not problem.open:
+            raise FormatError(
+                "gradient='trajectory' is for noise='hardware' (damping and a per-cell callback,"
+                " with its Record); this problem has neither"
+            )
+        return _evolve_trajectory(problem, options, start)
     if grad and options.gradient == "none":
         raise FormatError("gradient='none', but some of the problem's inputs require grad")
     if grad and options.method == "krylov":
@@ -171,6 +179,32 @@ def memory_estimate(
         method = "split"
     backend = "torch-ref" if options.backend == "torch-ref" else "torch-kron"
     schemes = (_split.STRANG, _split.FOURTH)
+    if requires_grad and options.gradient == "trajectory":
+        # The record pass (a forward) and then its replay under autograd: the larger.
+        forward = memory_estimate(
+            n_atoms,
+            batch_size,
+            shared_positions=shared_positions,
+            requires_grad=False,
+            options=options,
+            device=device,
+            n_cells=n_cells,
+        )
+        strang = _split.STRANG
+        return max(
+            forward,
+            _memory.trajectory(
+                n_atoms,
+                batch_size,
+                shared_positions=shared_positions,
+                backend=backend,
+                dtype=dtype,
+                n_cells=n_cells,
+                steps=_memory.DENSITY_SUBSTEPS * strang.stages,
+                phase_arrays=len(strang.phase_weights),
+                rotation_weights=len(strang.rotation_weights),
+            ),
+        )
     return _memory.estimate(
         n_atoms,
         batch_size,
@@ -271,6 +305,53 @@ def _evolve_density(
         state = _density.mark(state, info)
     info.wall_seconds, info.peak_memory = time.perf_counter() - start, _peak(device)
     return Evolution(state, info)
+
+
+def _evolve_trajectory(problem: Problem, options: EngineOptions, start: float) -> Evolution:
+    """`gradient="trajectory"` (`_trajectory`, contracts §A2): the record pass, the problem's
+    own forward without autograd (its callback fills `problem.record`), then the replay under
+    autograd at that pass's n_sub, scheme, backend and dtype, with each row's log p(record)."""
+    record = cast(Record, problem.record)  # `_check_open` checked it
+    with torch.no_grad():
+        detached = replace(
+            problem,
+            omega=problem.omega.detach(),
+            phase=problem.phase.detach(),
+            detuning=problem.detuning.detach(),
+            initial=None if problem.initial is None else problem.initial.detach(),
+        )
+        info = evolve(detached, options).info
+    if record.deferred:
+        raise FormatError(
+            "gradient='trajectory': a trajectory was due a jump with nothing in r (it keeps its"
+            " clock, 5a's deferral rule), whose probability the replay doesn't model; this run"
+            " is refused (a measure-zero event for a state that depends on the parameters)"
+        )
+    budget = _Memory.of(options, problem.omega.device)
+    scheme = _split.FOURTH if info.order == 4 else _split.STRANG
+    dtype = C128 if info.dtype == "complex128" else torch.complex64
+    need = _memory.trajectory(
+        problem.n_atoms,
+        problem.batch_size,
+        shared_positions=problem.positions.shape[0] == 1,
+        backend=str(info.backend),
+        dtype=dtype,
+        n_cells=problem.n_cells,
+        steps=int(info.n_sub or 1) * scheme.stages,
+        phase_arrays=len(scheme.phase_weights),
+        rotation_weights=len(scheme.rotation_weights),
+    )
+    if need > budget.limit:
+        raise MemoryError(_too_big(need, budget.limit, problem, "trajectory replay", dtype))
+    state, score = _trajectory.replay(problem, info)
+    info.notes = (
+        *info.notes,
+        f"{_trajectory.NOTE}: the run above is the record pass; its replay under autograd, at"
+        f" n_sub {info.n_sub}, applies its {sum(map(len, record.events))} recorded events and"
+        " sums each trajectory's log p(record)",
+    )
+    info.wall_seconds = time.perf_counter() - start
+    return Evolution(_trajectory.mark(state, info), info, score)
 
 
 def _split_or_krylov(
@@ -795,9 +876,10 @@ def _check_options(options: EngineOptions) -> None:
     _density.check_options(options)
 
 
-def _check_open(options: EngineOptions, grad: bool) -> None:
-    """An open problem (damping or a per-cell callback) runs forward, on split, on torch."""
-    if grad:
+def _check_open(options: EngineOptions, grad: bool, problem: Problem) -> None:
+    """An open problem (damping or a per-cell callback) runs forward, on split, on torch;
+    with a gradient only under `gradient="trajectory"` (`_trajectory.check`)."""
+    if grad and options.gradient != "trajectory":
         raise FormatError(
             "damping and a per-cell callback (noise='hardware') are forward-only until Stage 6:"
             " the problem's inputs can't require grad"
@@ -813,6 +895,8 @@ def _check_open(options: EngineOptions, grad: bool) -> None:
             "backend='triton' doesn't run damping or a per-cell callback (noise='hardware'); fix:"
             " backend='auto' or 'torch-kron'"
         )
+    if grad:
+        _trajectory.check(problem)
 
 
 def _needs_grad(problem: Problem) -> bool:

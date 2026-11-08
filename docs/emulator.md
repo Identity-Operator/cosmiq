@@ -258,7 +258,7 @@ plus three mechanisms that act during the sequence. The virtual QPU always runs 
 (T2, ramps, mid-sequence loss) is forward-only until Stage 6; for gradients use
 noise='device'"), and so does `Emulator.vjp`; samples-only and `gradient="none"` runs, and runs
 under `torch.no_grad()`, are fine. `method="density_matrix"` (below) takes gradients under
-`"hardware"`, up to 10 atoms. `method="auto"` resolves to `split`, and `"krylov"` and
+`"hardware"`, up to 10 atoms, and so does `gradient="trajectory"` (experimental, below). `method="auto"` resolves to `split`, and `"krylov"` and
 `"dense"` raise: the evolution isn't Hermitian. It never runs on Triton. Its error control runs
 on the problem without damping or jumps and fixes n_sub; the run itself is a separate one at
 that n_sub (no reuse of the kept probe: 1.5-1.6x a `"device"` run's time, measured at
@@ -316,6 +316,36 @@ integrator's `tol`. It takes every noise model, `"hardware"` included.
 - **Not in the job format:** the virtual QPU and `cosmiq.job/1` refuse
   `method="density_matrix"`.
 
+### `gradient="trajectory"`: gradients through the jumps (experimental)
+
+`cq.Emulator(gradient="trajectory")` takes gradients through `noise="hardware"`'s quantum jumps
+and losses on `split`, for up to 10 atoms. It's experimental: an unbiased estimator with a
+variance of its own, which the report doesn't give; the report notes "experimental: trajectory
+gradient".
+
+- **How.** The run is 5a's forward, unchanged, which records each trajectory's jumps (cell,
+  atom, channel) and loss measurements (cell, atom, outcome). Then the same trajectories are
+  replayed under autograd, each cell checkpointed, with the recorded events applied where they
+  happened (so the replay can't take another path), and each trajectory's log-probability of
+  its record summed on the way: the jump clock's terms from the replayed norms, the channel
+  and atom chosen, the Born probability of each loss outcome. The gradient is the pathwise one
+  within each record plus a score-function term over the records,
+  (O − b)·∇log p, b the mean of the other trajectories of the row (leave-one-out); the value is
+  the plain mean.
+- **When.** Only with `noise="hardware"` (or a `NoiseModel(..., hardware=True)`) whose T2 or
+  loss during the sequence acts; on `method="split"` or `"auto"`, `torch-kron` or `torch-ref`;
+  up to 10 atoms; in one chunk (a run that needs more is refused: fewer trajectories, or more
+  `max_memory`). K is 4,096 by default. Every other `gradient` still refuses `"hardware"`.
+- **Refused:** a trajectory that was due a jump with nothing in r (5a keeps its clock for a
+  later cell, which the replay doesn't model; it doesn't happen for a state that depends on the
+  parameters). Durations and `dt` aren't differentiable (the cells are fixed).
+- **Its bias** is 5a's scheme's (first order in the cell): it estimates the gradient of what the
+  jumps average to, not of the exact Lindblad. Against the scheme's exact expectation for one
+  atom (no sampling) it's unbiased within its standard error; against `method="density_matrix"`
+  the difference is that first-order bias plus noise.
+- **Memory** grows with the cells: the replay keeps every cell's input states (K rows).
+- **Not in the job format** either.
+
 ## Shots
 
 `shots=` returns one `Shots` per batch row: labels 0 (ground), 1 (Rydberg), 2 (lost), and the
@@ -346,7 +376,7 @@ gradient. The virtual QPU builds on it, with `noise="hardware"`.
 
 ## What it doesn't do yet
 
-- the blockade subspace, Krylov gradients, and gradients through T2 on `split`
-  (`noise="hardware"` is forward only there; `method="density_matrix"` takes them up to 10
-  atoms): Stage 6;
+- the blockade subspace, Krylov gradients, and exact gradients through T2 above 10 atoms
+  (`method="density_matrix"` takes them up to 10, and `gradient="trajectory"` estimates them
+  on `split`): Stage 6;
 - non-diagonal observables, trainable positions, several GPUs, MPS.

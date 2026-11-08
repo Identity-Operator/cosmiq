@@ -115,22 +115,22 @@ def populations(state: torch.Tensor) -> torch.Tensor:
     return diagonal.real.to(torch.float64).contiguous()
 
 
-def mark(state: torch.Tensor, info: EngineInfo) -> torch.Tensor:
-    """`state`, unchanged, whose backward pass records `gradient_mode = "autograd"` in `info`."""
-    marked: torch.Tensor = _Mark.apply(state, info)  # type: ignore[no-untyped-call,unused-ignore]
+def mark(state: torch.Tensor, info: EngineInfo, mode: str = "autograd") -> torch.Tensor:
+    """`state`, unchanged, whose backward pass records `gradient_mode = mode` in `info`."""
+    marked: torch.Tensor = _Mark.apply(state, info, mode)  # type: ignore[no-untyped-call,unused-ignore]
     return marked
 
 
 class _Mark(torch.autograd.Function):
     @staticmethod
-    def forward(ctx: Any, state: torch.Tensor, info: EngineInfo) -> torch.Tensor:  # type: ignore[override,unused-ignore]
-        ctx.info = info
+    def forward(ctx: Any, state: torch.Tensor, info: EngineInfo, mode: str) -> torch.Tensor:  # type: ignore[override,unused-ignore]
+        ctx.info, ctx.mode = info, mode
         return state.view_as(state)
 
     @staticmethod
-    def backward(ctx: Any, grad: torch.Tensor) -> tuple[torch.Tensor, None]:  # type: ignore[override,unused-ignore]
-        ctx.info.gradient_mode = "autograd"
-        return grad, None
+    def backward(ctx: Any, grad: torch.Tensor) -> tuple[torch.Tensor, None, None]:  # type: ignore[override,unused-ignore]
+        ctx.info.gradient_mode = ctx.mode
+        return grad, None, None
 
 
 class Channel:
@@ -245,7 +245,7 @@ def _lost(i: int) -> Factors:
     return [(i, 0.0, 0.0)]
 
 
-def _kron_rotate(
+def kron_rotate(
     x: torch.Tensor, mats: list[torch.Tensor], plan: list[tuple[int, int]]
 ) -> torch.Tensor:
     """(⊗_g M_g)·x for x [R, D], out of place: `_kron.Cyclic`'s GEMMs, which autograd
@@ -428,7 +428,7 @@ class Density:
         if isinstance(backend, _split.KronBackend):
             plan = backend.plan
             mats = _kron.kron_factors(u, plan)
-            return lambda x: _kron_rotate(x, mats, plan)
+            return lambda x: kron_rotate(x, mats, plan)
         return lambda x: _split.ref_rotate(x, u)
 
 

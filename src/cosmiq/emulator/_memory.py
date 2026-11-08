@@ -198,6 +198,38 @@ def density(
     return max(forward, backward) + per_cell + piece
 
 
+def trajectory(
+    n_atoms: int,
+    batch: int,
+    *,
+    shared_positions: bool,
+    backend: str,
+    dtype: torch.dtype,
+    n_cells: int | None,
+    steps: int,
+    phase_arrays: int,
+    rotation_weights: int,
+) -> int:
+    """`gradient="trajectory"`'s replay (`_trajectory.replay`), in bytes with OVERHEAD: every
+    cell's input state, which its checkpoint keeps (n_t + 1); one cell's recompute in the
+    backward pass, whose `steps` rotation layers each keep their inputs (a GEMM group's, or on
+    `torch-ref` an atom's), with `DENSITY_ARRAYS` more states for the cotangents, the norms and
+    the events' rows; V and the damped phases; and the per-cell arrays with a gradient."""
+    size = 1 << n_atoms
+    item = torch.empty((), dtype=dtype).element_size()
+    state = batch * size * item
+    rows = 1 if shared_positions else batch
+    v = rows * size * 8 + rows * max(1, size // 2) * 8
+    phases = phase_arrays * rows * size * item
+    layers = n_atoms if backend == "torch-ref" else len(_kron.groups(n_atoms))
+    kept = ((n_cells or 1) + 1) * state
+    recompute = (steps * layers + DENSITY_ARRAYS) * state
+    entries = max(_split.U_PIECE, rotation_weights * batch * n_atoms)
+    per_cell = (n_cells or 0) * rotation_weights * batch * n_atoms * U_BYTES[1]
+    per_cell += (n_cells or 0) * batch * n_atoms * INPUT_BYTES[1]
+    return OVERHEAD + v + phases + kept + recompute + PIECE_BYTES[1] * entries + per_cell
+
+
 def checkpoint_plan(n_steps: int, slots: int = CHECKPOINT_SLOTS) -> tuple[int, int]:
     """(levels L, fan-out f) for checkpointing n steps: each level splits its range into f
     pieces (storing f marks) down to pieces of at most f steps, stored whole. The smallest L

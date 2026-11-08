@@ -1,0 +1,277 @@
+"""`gradient="trajectory"` (Stage 6a, contracts §A2, experimental): gradients through
+`noise="hardware"`'s quantum jumps and losses, by a pathwise term within each trajectory's
+jump record and a score-function term over the records.
+
+**The record pass** is the unchanged 5a forward, without autograd: the callback
+(`_hardware.Trajectories`) writes each row's events into `Problem.record` (`_contracts.Record`):
+per jump (boundary, atom, channel), per loss measurement (boundary, atom, outcome).
+
+**The replay** (`replay`) evolves the same rows again, with autograd, each cell under
+`torch.utils.checkpoint`: the same n_sub, scheme, backend and dtype as the record pass, H_eff's
+damping on the phases, every row renormalised at the end of every cell (differentiably), and
+the recorded events applied at their recorded boundaries, ignoring the thresholds, so the replay
+can't diverge from the record. Along the way it accumulates each row's log p(record),
+differentiably:
+
+- the clock: with Λ the sum of the cells' norm decays -ln‖ψ̃_end‖² since the last jump (it
+  resets after each, as the threshold does), log(e^{-Λ_{k-1}} - e^{-Λ_k}) for the cell whose
+  end has a jump, and -Λ_end for the tail after the last one;
+- the channel and atom: log(Γ_c·⟨nᵢ⟩ / Σ_{c,j} Γ_c·⟨nⱼ⟩) at the jump, Γ_c the channel's rate;
+- each loss measurement's Born probability: log⟨nᵢ⟩ (read r) or log(1 - ⟨nᵢ⟩).
+
+**The estimator** (`surrogate`, the front end's): per trajectory k of a batch row,
+
+    O_k + (O_k - b_k).detach()·(log p_k - log p_k.detach())
+
+whose value is O_k and whose gradient adds the score term; b_k is the leave-one-out mean of the
+row's other trajectories' O.
+
+A record with a deferred jump (due, with nothing in r: the jump waits) is refused: its
+probability isn't the replay's. Durations and dt aren't differentiable (the cell grid is fixed).
+"""
+
+from collections import defaultdict
+from collections.abc import Callable
+from typing import cast
+
+import torch
+from torch.utils.checkpoint import checkpoint
+
+from cosmiq._errors import FormatError
+from cosmiq.emulator import _density, _kron, _split
+from cosmiq.emulator._contracts import (
+    DEPHASING,
+    MEASURED_R,
+    RELAXATION,
+    EngineInfo,
+    Problem,
+    Record,
+)
+from cosmiq.emulator._dense import initial_state
+from cosmiq.emulator._hamiltonian import interaction_diagonal, occupation_diagonal
+
+MAX_ATOMS = 10
+"""The most atoms `gradient="trajectory"` takes: the size it's tested at against the density
+method's gradients (contracts §A2)."""
+TRAJECTORIES = 4096
+"""K by default under `gradient="trajectory"` (plan v4)."""
+F64 = torch.float64
+NOTE = "experimental: trajectory gradient"
+"""The report's notice (contracts §A2)."""
+
+Events = dict[int, list[tuple[int, int, int]]]
+"""Boundary k → (row, atom, kind), in the record's order."""
+
+
+def check(problem: Problem) -> None:
+    """FormatError unless an open problem with inputs that require grad, on split and torch
+    (`_engine._check_open` refuses the rest), can take the trajectory gradient: N ≤
+    `MAX_ATOMS`, with its record."""
+    if problem.n_atoms > MAX_ATOMS:
+        raise FormatError(
+            f"gradient='trajectory' takes at most {MAX_ATOMS} atoms; this problem has"
+            f" {problem.n_atoms}"
+        )
+    if problem.record is None:
+        raise FormatError(
+            "gradient='trajectory' needs the problem's Record, which its callback fills (the"
+            " front end gives one under noise='hardware')"
+        )
+
+
+def replay(problem: Problem, info: EngineInfo) -> tuple[torch.Tensor, torch.Tensor]:
+    """(ψ(T) [B, D], log p(record) [B] float64) of the record pass `info` reports, with
+    autograd (the module docstring)."""
+    record = cast(Record, problem.record)  # `check` checked it
+    scheme = _split.FOURTH if info.order == 4 else _split.STRANG
+    n_sub = int(info.n_sub or 1)
+    dtype = torch.complex128 if info.dtype == "complex128" else torch.complex64
+    atoms = problem.n_atoms
+    backend: _split.Backend = (
+        _split.RefBackend(atoms) if info.backend == "torch-ref" else _split.KronBackend(atoms)
+    )
+    tau = problem.dt / n_sub
+    with torch.no_grad():
+        v = interaction_diagonal(problem.positions, problem.c6)
+        damping = None if problem.damping is None else occupation_diagonal(problem.damping)
+        phases = _split.Phases.build(v, tau, dtype, scheme, damping)
+    u = _split.tracked_scheme_u(problem.omega, problem.phase, problem.detuning, tau, scheme)
+    replayed = _Replay(backend, scheme, phases, n_sub, _events(record), record)
+    x = initial_state(problem, dtype)
+    lam = torch.zeros(problem.batch_size, dtype=F64, device=x.device)
+    score = torch.zeros_like(lam)
+    for cell in range(problem.n_cells):
+        x, lam, logp = checkpoint(
+            replayed.cell,
+            x,
+            u[:, :, cell],
+            lam,
+            cell,
+            use_reentrant=False,
+            preserve_rng_state=False,
+        )
+        score = score + logp
+    return x, score - lam  # the tail: no jump since the last one
+
+
+def surrogate(value: torch.Tensor, score: torch.Tensor, batch: int, k: int) -> torch.Tensor:
+    """O + (O - b).detach()·(log p - log p.detach()) per trajectory, for `value` [B·K, ...]
+    (trajectory k of row b at b·K + k) and `score` [B·K]: b the leave-one-out mean of the
+    row's other trajectories (0 with one trajectory). Its value is `value`'s."""
+    flat = value.reshape(batch, k, -1)
+    others = (flat.sum(1, keepdim=True) - flat) / (k - 1) if k > 1 else torch.zeros_like(flat)
+    term = (score - score.detach()).reshape(batch, k, 1).to(value.dtype)
+    out = flat + (flat - others).detach() * term
+    return out.reshape(value.shape)
+
+
+def _events(record: Record) -> Events:
+    out: Events = defaultdict(list)
+    for row, events in enumerate(record.events):
+        for k, atom, kind in events:
+            out[k].append((row, atom, kind))
+    return out
+
+
+class _Replay:
+    """The replay's cells (`replay`): one cell, then its boundary's events, out of place."""
+
+    def __init__(
+        self,
+        backend: _split.Backend,
+        scheme: _split.Scheme,
+        phases: _split.Phases,
+        n_sub: int,
+        events: Events,
+        record: Record,
+    ) -> None:
+        self.backend, self.scheme, self.events, self.record = backend, scheme, events, record
+        weights = scheme.rotation_weights
+        self.weight = [weights.index(b) for b in scheme.rotations]
+        self.post = [phases[c] for c in (*scheme.phases[1:-1], scheme.merged)]
+        self.start, self.end = phases[scheme.phases[0]], phases[scheme.phases[-1]]
+        self.per_cell = n_sub * scheme.stages
+
+    def cell(
+        self, x: torch.Tensor, u: torch.Tensor, lam: torch.Tensor, cell: int
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Cell `cell` from x [B, D] (norm 1) with u [W, B, N, 2, 2], then boundary cell + 1:
+        (x, Λ, the cell's log p terms)."""
+        layers = [self._rotation(u[w]) for w in range(u.shape[0])]
+        stages = self.scheme.stages
+        x = x * self.start
+        for j in range(self.per_cell):
+            stage = j % stages
+            x = layers[self.weight[stage]](x)
+            x = x * (self.end if j == self.per_cell - 1 else self.post[stage])
+        squares = _squares(x)
+        decay = -torch.log(squares)
+        x = x * squares.rsqrt().to(x.real.dtype)[:, None]
+        before, lam = lam, lam + decay
+        logp = torch.zeros_like(lam)
+        events = self.events.get(cell + 1, [])
+        jumps = [(r, a, kind) for r, a, kind in events if kind in (RELAXATION, DEPHASING)]
+        if jumps:
+            x, lam, logp = self._jump(jumps, x, before, decay, lam, logp)
+        measured = sorted({a for _, a, kind in events if kind not in (RELAXATION, DEPHASING)})
+        for atom in measured:
+            outcomes = [(r, kind) for r, a, kind in events if a == atom and kind >= MEASURED_R]
+            x, logp = self._measure(atom, outcomes, x, logp)
+        return x, lam, logp
+
+    def _jump(
+        self,
+        jumps: list[tuple[int, int, int]],
+        x: torch.Tensor,
+        before: torch.Tensor,
+        decay: torch.Tensor,
+        lam: torch.Tensor,
+        logp: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """One jump in each of its rows (at most one a row and boundary): the clock's and the
+        choice's log p, then the jump and the renormalisation; Λ resets."""
+        record = self.record
+        rows = torch.tensor([r for r, _, _ in jumps], device=x.device)
+        atom = torch.tensor([a for _, a, _ in jumps], device=x.device)
+        rate = torch.tensor(
+            [record.relaxation if kind == RELAXATION else record.dephasing for *_, kind in jumps],
+            dtype=F64,
+            device=x.device,
+        )
+        n = _marginals(x.index_select(0, rows))
+        chosen = n.gather(1, atom[:, None])[:, 0]
+        gap = decay.index_select(0, rows)
+        clock = -before.index_select(0, rows) + torch.log(-torch.expm1(-gap))
+        total = (record.relaxation + record.dephasing) * n.sum(1)
+        logp = logp.index_add(0, rows, clock + torch.log(rate * chosen) - torch.log(total))
+        x = _apply(x, [(r, a, kind) for r, a, kind in jumps])
+        return x, lam.index_fill(0, rows, 0.0), logp
+
+    def _measure(
+        self, atom: int, outcomes: list[tuple[int, int]], x: torch.Tensor, logp: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Atom `atom` measured in each of its rows: the Born log p of the recorded outcome,
+        then the projection onto g (from r: |g⟩⟨r|) and the renormalisation."""
+        rows = torch.tensor([r for r, _ in outcomes], device=x.device)
+        up = torch.tensor([kind == MEASURED_R for _, kind in outcomes], device=x.device)
+        n = _marginals(x.index_select(0, rows))[:, atom]
+        # The log of the outcome's own probability: a where() over both logs would carry the
+        # other's infinite gradient (an atom in g, measured g) as NaN.
+        logp = logp.index_add(0, rows, torch.log(torch.where(up, n, 1 - n)))
+        return _apply(x, [(r, atom, kind) for r, kind in outcomes]), logp
+
+    def _rotation(self, u: torch.Tensor) -> Callable[[torch.Tensor], torch.Tensor]:
+        """The layer ⊗uᵢ out of place, for u [B, N, 2, 2]."""
+        backend = self.backend
+        dtype = self.start.dtype
+        if isinstance(backend, _split.KronBackend):
+            plan = backend.plan
+            mats = [m.to(dtype) for m in _kron.kron_factors(u, plan)]
+            return lambda x: _density.kron_rotate(x, mats, plan)
+        return lambda x: _split.ref_rotate(x, u.to(dtype))
+
+
+def _squares(x: torch.Tensor) -> torch.Tensor:
+    """‖x‖² of every row, float64."""
+    total: torch.Tensor = (x.real.to(F64) ** 2 + x.imag.to(F64) ** 2).sum(1)
+    return total
+
+
+def _marginals(x: torch.Tensor) -> torch.Tensor:
+    """[M, N] float64: ⟨nᵢ⟩ of every row of [M, D], over the row's own norm."""
+    p = x.real.to(F64) ** 2 + x.imag.to(F64) ** 2
+    rows, size = p.shape
+    atoms = size.bit_length() - 1
+    n = torch.stack([p.view(rows, 1 << i, 2, -1)[:, :, 1, :].sum((1, 2)) for i in range(atoms)], 1)
+    marginals: torch.Tensor = n / p.sum(1)[:, None]
+    return marginals
+
+
+def _apply(x: torch.Tensor, events: list[tuple[int, int, int]]) -> torch.Tensor:
+    """x [B, D] with each event (row, atom, kind) applied to its row and the row renormalised:
+    relaxation and a measured r move the r half to g, dephasing keeps the r half, a measured g
+    keeps the g half. A row has at most one event in `events`. Out of place, a group of rows
+    with the same (atom, kind) at a time."""
+    groups: dict[tuple[int, int], list[int]] = defaultdict(list)
+    for row, atom, kind in events:
+        groups[(atom, kind)].append(row)
+    for (atom, kind), rows in groups.items():
+        index = torch.tensor(rows, device=x.device)
+        view = x.index_select(0, index).reshape(len(rows), 1 << atom, 2, -1)
+        g, r = view[:, :, 0], view[:, :, 1]
+        zero = torch.zeros_like(g)
+        if kind == DEPHASING:
+            halves = (zero, r)
+        elif kind in (RELAXATION, MEASURED_R):
+            halves = (r, zero)
+        else:
+            halves = (g, zero)
+        picked = torch.stack(halves, 2).reshape(len(rows), -1)
+        picked = picked * _squares(picked).rsqrt().to(picked.real.dtype)[:, None]
+        x = x.index_copy(0, index, picked)
+    return x
+
+
+def mark(state: torch.Tensor, info: EngineInfo) -> torch.Tensor:
+    """`state`, whose backward pass records `gradient_mode = "trajectory"`."""
+    return _density.mark(state, info, "trajectory")

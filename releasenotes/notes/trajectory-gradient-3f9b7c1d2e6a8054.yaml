@@ -1,0 +1,20 @@
+---
+features:
+  - |
+    ``Emulator(gradient="trajectory")`` (experimental) takes gradients through
+    ``noise="hardware"``'s quantum jumps and mid-sequence losses on ``split``, up to 10 atoms
+    (Stage 6a, contracts §A2). The run is 5a's forward, which now records each trajectory's
+    jumps and loss outcomes; a replay of the same trajectories under autograd, checkpointed per
+    cell and following the record, sums each one's log p(record) (the jump clock from the
+    replayed norms, the channel and atom chosen, the loss outcomes' Born probabilities), and the
+    gradient adds the score term ``(O - b)·∇log p`` with a leave-one-out baseline to the
+    pathwise one. K is 4,096 by default; the run must fit one chunk; a record with a deferred
+    jump is refused. The report notes "experimental: trajectory gradient", and
+    ``gradient_mode`` reads ``"trajectory"`` after ``backward()``. Against the jump scheme's
+    exact expectation for one atom it's unbiased within its standard error.
+other:
+  - |
+    ``gradient="trajectory"`` runs only with ``noise="hardware"`` (or a ``NoiseModel`` with
+    ``hardware=True``) whose T2 or loss acts, on ``method="split"`` or ``"auto"`` with
+    ``torch-kron`` or ``torch-ref``; every other ``gradient`` refuses ``"hardware"`` as before.
+    The job format doesn't take it. The ramp filter keeps Ω's graph under it.
