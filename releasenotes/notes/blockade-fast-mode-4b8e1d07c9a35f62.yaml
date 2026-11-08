@@ -10,15 +10,18 @@ features:
     kings programs, one phase step at exactly 2 µs and round 4's gradient layout, each at its
     tested sizes, precisions and observables (the table in docs/emulator.md). A program matches
     a class as a function of time, not on the 20 ns cells. Everything else is refused with a
-    CapabilityError naming the limit, tri 3x3's gradient layout included (it missed the 1e-3
-    density rule against the 4 ns clock). No error estimate is computed or shown. Every batch
+    CapabilityError naming the limit, the gradient layout on tri 3x3 (it missed the 1e-3 density
+    rule against the 4 ns clock) and on square 4x6 (its Jacobians weren't run) included. No error
+    estimate is computed or shown. Every batch
     row passes the regime check (κ = 10) and, with a phase step, the 1e-4 jump rule before any
     row runs. Gradients of final densities with respect to the gradient layout's six knots come
-    from autograd, checkpointed cell by cell. complex128 runs on the CPU; complex128 on CUDA and
-    complex64 wait for the GPU validation session. T3 readout errors are the only noise.
+    from autograd, checkpointed cell by cell. complex128 runs on the CPU at every cell, and on
+    CUDA only at the cells the GPU validation session passed (N >= 24); complex64 runs on CUDA
+    only, in densities only, at chain 24-28 (the sweep at 24 only) and tri 24, 28 and 32. T3
+    readout errors are the only noise.
 other:
   - |
     The feature programs of round 5 (class c) aren't open through the API: they carried φ ramps
     and per-atom Ω weights, which a cosmiq program can't express (its phase is piecewise-constant,
     R16), so a local detuning is refused in ``space="blockade"``. The 20 ns step's own error was
-    measured at N <= 12 only; above that it is not claimed.
+    measured at N <= 12 and at N = 16 only; elsewhere it is not claimed.

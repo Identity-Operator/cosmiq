@@ -105,7 +105,7 @@ CELLS: Mapping[tuple[str, str], Mapping[int, str]] = {
     ("square", "a"): dict.fromkeys(SQUARE_SHAPES, ALL),
     ("square", "c"): {24: ALL},
     ("square", "e"): dict.fromkeys(SQUARE_SHAPES, ALL),
-    ("square", "f"): dict.fromkeys(SQUARE_SHAPES, ALL),
+    ("square", "f"): dict.fromkeys((12, 16, 20), ALL),
     ("kings", "c"): dict.fromkeys(KINGS_SHAPES, ALL),
     ("kings", "d"): dict.fromkeys(KINGS_SHAPES, ALL),
     ("kings", "e"): dict.fromkeys((12, 16, 20, 24), ALL),
@@ -118,32 +118,40 @@ REFUSED: Mapping[tuple[str, str, int], str] = {
         "against the full space on the device's 4 ns clock its densities missed the 1e-3 rule "
         "(1.0022708198137997e-3, round 4's random pulse r2; exit B3.3)"
     ),
+    ("square", "f", 24): (
+        "its Jacobians against round 5's stored reference Jacobians weren't run (exit B3.2: the "
+        "CPU box ran out of memory, and 24 checkpointed backward passes per pulse didn't fit the "
+        "GPU session)"
+    ),
 }
-"""Cells of contracts §B2 that failed a 6b test, refused by name (D66)."""
+"""Cells of contracts §B2 that failed a 6b test or whose test wasn't run, refused by name
+(D66)."""
 C64_CELLS: Mapping[tuple[str, str], Mapping[int, str]] = {
-    ("chain", "a"): dict.fromkeys(range(24, 29), DENSITY),
+    ("chain", "a"): {24: DENSITY},
     ("chain", "b"): dict.fromkeys(range(24, 29), DENSITY),
-    ("tri", "a"): dict.fromkeys((24, 28, 32, 35), DENSITY),
-    ("tri", "b"): dict.fromkeys((24, 28, 32, 35), DENSITY),
+    ("tri", "a"): dict.fromkeys((24, 28, 32), DENSITY),
+    ("tri", "b"): dict.fromkeys((24, 28, 32), DENSITY),
 }
-"""complex64 cells, on CUDA only (m1), densities only (complex64 was compared with
-complex128 in densities): chain 25-27 by D65; no 2D shape in between (D66)."""
+"""complex64 cells, on CUDA only, densities only: the cells the GPU session passed in complex64
+against complex128 (densities within 1e-4, forward-then-reverse drift within 1e-4); chain b
+25-27 by D65. Not run there, so refused: the chain sweep at 28 (and 25-27), tri 35."""
 CUDA_CELLS: Mapping[tuple[str, str], frozenset[int]] = {
-    ("chain", "a"): frozenset(range(24, 29)),
+    ("chain", "a"): frozenset({24}),
     ("chain", "b"): frozenset(range(24, 29)),
     ("chain", "e"): frozenset({24}),
-    ("tri", "a"): frozenset({24, 28, 30, 32, 35}),
-    ("tri", "b"): frozenset({24, 28, 30, 32, 35}),
+    ("tri", "a"): frozenset({24, 28, 32}),
+    ("tri", "b"): frozenset({24, 28, 30, 32}),
     ("tri", "e"): frozenset({24}),
     ("square", "a"): frozenset({24}),
     ("square", "e"): frozenset({24}),
-    ("square", "f"): frozenset({24}),
     ("kings", "d"): frozenset({24}),
     ("kings", "e"): frozenset({24}),
     ("kings", "f"): frozenset({24}),
 }
-"""complex128 on CUDA: the cells the GPU session ran at N >= 24 (chain 25-27 by D65); smaller
-registers run on the CPU."""
+"""complex128 on CUDA: the cells the GPU session passed (production against round 5's
+prototype rerun on the same box and its stored numbers, within 1e-8; kings 4x6's gradients
+against the CPU's Jacobian), all at N >= 24; chain b 25-27 by D65. Smaller registers run on the
+CPU; tri 35, the tri sweep at 30 and the chain sweep at 25-28 weren't run on CUDA."""
 KINGS_ONLY_FIRST_PAIR = frozenset({"e", "f"})
 """Kings classes tested only at (4.8 µm, 3.4): the phase step (P5) and gradients (P3 FD)."""
 

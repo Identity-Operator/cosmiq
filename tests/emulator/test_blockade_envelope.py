@@ -349,36 +349,35 @@ EXPECTED_C128 = {
     ("square", "a"): dict.fromkeys((12, 16, 20, 24), ALL),
     ("square", "c"): {24: ALL},
     ("square", "e"): dict.fromkeys((12, 16, 20, 24), ALL),
-    ("square", "f"): dict.fromkeys((12, 16, 20, 24), ALL),
+    ("square", "f"): dict.fromkeys((12, 16, 20), ALL),
     ("kings", "c"): dict.fromkeys((9, 12, 16, 20, 24), ALL),
     ("kings", "d"): dict.fromkeys((9, 12, 16, 20, 24), ALL),
     ("kings", "e"): dict.fromkeys((12, 16, 20, 24), ALL),
     ("kings", "f"): dict.fromkeys((12, 16, 20, 24), ALL),
 }
 """contracts §B2's table, written out by hand (chains with D65's in-between sizes), less tri
-3x3's class f (refused by name, D66)."""
+3x3's and square 4x6's class f (refused by name, D66)."""
 EXPECTED_C64 = {
-    ("chain", "a"): {24: DENSITY, 25: DENSITY, 26: DENSITY, 27: DENSITY, 28: DENSITY},
+    ("chain", "a"): {24: DENSITY},
     ("chain", "b"): dict.fromkeys(range(24, 29), DENSITY),
-    ("tri", "a"): {24: DENSITY, 28: DENSITY, 32: DENSITY, 35: DENSITY},
-    ("tri", "b"): dict.fromkeys((24, 28, 32, 35), DENSITY),
+    ("tri", "a"): {24: DENSITY, 28: DENSITY, 32: DENSITY},
+    ("tri", "b"): dict.fromkeys((24, 28, 32), DENSITY),
 }
-"""complex64 on CUDA: densities only, chain 25-27 by D65, no tri 30 (D66)."""
+"""complex64 on CUDA: densities only, the GPU session's passed cells (chain b 25-27 by D65)."""
 EXPECTED_CUDA = {
-    ("chain", "a"): {24, 25, 26, 27, 28},
+    ("chain", "a"): {24},
     ("chain", "b"): {24, 25, 26, 27, 28},
     ("chain", "e"): {24},
-    ("tri", "a"): {24, 28, 30, 32, 35},
-    ("tri", "b"): {24, 28, 30, 32, 35},
+    ("tri", "a"): {24, 28, 32},
+    ("tri", "b"): {24, 28, 30, 32},
     ("tri", "e"): {24},
     ("square", "a"): {24},
     ("square", "e"): {24},
-    ("square", "f"): {24},
     ("kings", "d"): {24},
     ("kings", "e"): {24},
     ("kings", "f"): {24},
 }
-"""complex128 on CUDA: the GPU session's cells (N >= 24)."""
+"""complex128 on CUDA: the GPU session's passed cells (N >= 24)."""
 SIZES = {
     "chain": list(range(8, 29)),
     "tri": list(env.TRI_SHAPES),
@@ -454,7 +453,7 @@ def test_the_refusals_name_the_limit() -> None:
     with pytest.raises(CapabilityError, match="this class wasn't tested on chain registers"):
         env.allowed(chain, Program("d"), False, False)
     with pytest.raises(
-        CapabilityError, match=r"complex64 \(precision='single'\) runs at N 24-28 \(density only\)"
+        CapabilityError, match=r"complex64 \(precision='single'\) runs at N 24 \(density only\)"
     ):
         env.allowed(chain, Program("a"), True, True)
     with pytest.raises(CapabilityError, match=r"complex64 .* runs nowhere for it"):
@@ -473,13 +472,19 @@ def test_the_refusals_name_the_limit() -> None:
         env.allowed(shape_of("tri", 9), Program("f"), False, False)
     with pytest.raises(
         CapabilityError,
+        match=r"gradient layout \(class f\) on square 4x6 is refused: its Jacobians against round "
+        r"5's stored reference Jacobians weren't run",
+    ):
+        env.allowed(shape_of("square", 24), Program("f"), False, False)
+    with pytest.raises(
+        CapabilityError,
         match=r"^one phase step \(class e\) on square 4x6 runs only inside a program allowed "
         r"there on its own, and the constant drive \(class b\) on square 4x6: this class",
     ):
         env.allowed(shape_of("square", 24), Program("b", 1e-9), False, False)
     with pytest.raises(
         CapabilityError,
-        match=r"the sweep \(class a\) on chain 16: on CUDA it was tested at N 24-28 only \(the GPU "
+        match=r"the sweep \(class a\) on chain 16: on CUDA it was tested at N 24 only \(the GPU "
         r"session ran N >= 24\); fix: device='cpu'",
     ):
         env.allowed(shape_of("chain", 16), Program("a", 0.1), False, True)

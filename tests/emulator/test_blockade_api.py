@@ -119,6 +119,16 @@ def test_requests_it_refuses(kwargs: dict[str, Any], match: str) -> None:
         BLOCKADE.run(chain(8, sweep()), spec=REF, **kwargs)
 
 
+def test_t3_readout_is_refused_on_cuda() -> None:
+    """The GPU session ran no readout errors, so T3 on CUDA is refused (checked without CUDA)."""
+    _blockade_api._check_noise(NoiseModel.none(), True)
+    _blockade_api._check_noise(T3, False)
+    with pytest.raises(
+        CapabilityError, match=r"T3 readout errors .* tested on the CPU, not on CUDA"
+    ):
+        _blockade_api._check_noise(T3, True)
+
+
 def test_seeds_and_devices() -> None:
     with pytest.raises(FormatError, match="seed must be a whole number"):
         BLOCKADE.run(chain(8, sweep()), spec=REF, seed=-1)

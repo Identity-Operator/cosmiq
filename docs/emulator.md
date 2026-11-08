@@ -381,8 +381,10 @@ result = emu.run(cq.Schedule.from_drive(reg, cq.Drive(drive)), spec=device, obse
 - **Gradients** come from autograd, each cell under `torch.utils.checkpoint` (`gradient_mode`
   reads `"checkpoint"`); only class f's knots, only final densities. When a gradient is asked,
   a program in class f's layout is class f even if its knots draw another class's program.
-- **Precision and device:** complex128 on the CPU at every cell below. complex128 on CUDA and
-  complex64 (CUDA only, densities only) wait for the GPU validation session.
+- **Precision and device:** complex128 on the CPU at every cell below. complex128 on CUDA only
+  at the cells the GPU validation session passed, all at N >= 24 (listed under the table);
+  smaller registers run on the CPU. `precision="single"` (complex64) on CUDA only, in densities
+  only, at its cells in the table.
 - **What it refuses besides the table:** `keep_state`, `initial=`, `diagonal()`, any `dt=`
   other than 0.02, `method=`, `backend=`, `tol=` and `max_memory=` other than their defaults,
   `samples_only=True`, gradients other than `"auto"`, `"checkpoint"` or `"none"`, and a device
@@ -416,9 +418,9 @@ result = emu.run(cq.Schedule.from_drive(reg, cq.Drive(drive)), spec=device, obse
 
 #### The allowed cells
 
-The contract's table, with the corrections of the 6b code audit (D66): tri 3×3's gradients
-refused, complex64 in densities only and without tri 30, and correlations named by the pairs
-that were tested.
+The contract's table, with the corrections of the 6b code audit and the GPU session (D66):
+tri 3×3's and square 4×6's gradients refused, complex64 in densities only and without tri 30,
+and correlations named by the pairs that were tested.
 
 **Spacing:** 4.8 µm only. Kings are allowed only at its three (a µm, peak Ω rad/µs) pairs:
 (4.8, 3.4), (5.2, 2.2) and (5.6, 1.4). The 5.15–5.45 µm band is refused.
@@ -451,9 +453,9 @@ position, after a translation. Rotated or reflected registers don't match.
 
 | Family (shapes) | a. sweep | b. constant | c. features | d. kings | e. one step | f. gradients | c64 (CUDA) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| chain | N 8–24, all observables†; 25–28, density only | 8–28, all† | refused | — | 12–24 | 8–16 | pending |
-| tri | 9–24 all†; 28, 30, 32, 35 density only | 9–35, all† | refused | — | 12–24 | 12–16 (3×3 refused) | pending |
-| square (3×4–4×6) | 12–24, all† | — | refused | — | 12–24 (on a only) | 12–24 | — |
+| chain | N 8–24, all observables†; 25–28, density only | 8–28, all† | refused | — | 12–24 | 8–16 | a at 24; b at 24–28; densities only |
+| tri | 9–24 all†; 28, 30, 32, 35 density only | 9–35, all† | refused | — | 12–24 | 12–16 (3×3 refused) | a and b at 24, 28 and 32; densities only |
+| square (3×4–4×6) | 12–24, all† | — | refused | — | 12–24 (on a only) | 12–20 (4×6 refused) | — |
 | kings (3×3–4×6) | — | — | refused | its three pairs, 9–24 | (4.8, 3.4), 12–24 | (4.8, 3.4), 12–24 | — |
 
 **† The observables:**
@@ -464,25 +466,37 @@ position, after a translation. Rotated or reflected registers don't match.
   Off-diagonal observables, energies, `keep_state` and `initial=` are refused.
 
 **Noise:**
-- **Allowed:** T3 readout only. It is an exact classical map on bitstrings, checked in round 4
-  (full SW3, N ≤ 12).
-- **Refused:** T0, T1 and T2 in the subspace.
+- **Allowed:** T3 readout only, on the CPU. It is an exact classical map on bitstrings, checked
+  in round 4 (full SW3, N ≤ 12).
+- **Refused:** T0, T1 and T2 in the subspace, and T3 on CUDA (the GPU session ran without
+  readout errors).
 
 **Sizes in between (D65, chains only):** a chain size between two tested chain sizes is allowed
 in the same class, precision and observables, when every tested size in that range passed.
 Example: the constant drive at 26. **It is an interpolation, not a direct test.** The tested
 chain sizes: a at 8, 12, 16, 20, 24 (all observables) and 28 (densities); b at 8, 12, 16, 20,
-24 and 28; e at 12, 16, 20 and 24; f at 8, 12 and 16. No interpolation applies to 2D shapes.
+24 and 28; e at 12, 16, 20 and 24; f at 8, 12 and 16; on CUDA and in complex64, b at 24 and 28
+(a only at 24). No interpolation applies to 2D shapes.
 
 **Refused, with named messages:** anything outside the table, including:
 - every feature program (class c) and any local detuning;
 - tri 3×3 gradients (class f): against the full space on the device's 4 ns clock its
   densities missed the 1e-3 rule (1.0022708198137997e-3, round 4's random pulse r2);
+- square 4×6 gradients (class f): their Jacobians against round 5's stored reference
+  Jacobians weren't run (the CPU box ran out of memory, and 24 checkpointed backward passes per
+  pulse didn't fit the GPU session);
 - programs other than 4 µs;
 - several phase steps, a step at any time but 2 µs, or a step inside a gradient layout;
 - a step on a program not allowed on its own (the square constant drive);
 - kings gradients and steps other than at (4.8, 3.4);
-- complex128 on CUDA and complex64 outside the cells the GPU validation session passes.
+- complex128 on CUDA outside its cells (below), and complex64 outside its cells (the table): the
+  GPU session ran neither at N < 24, nor on tri 5×7, nor the chain sweep above 24 (nor
+  complex128's tri sweep at 30).
+
+**complex128 on CUDA:** chain a at 24; chain b at 24–28 (25–27 by interpolation); chain e at
+24; tri a at 24, 28 and 32; tri b at 24, 28, 30 and 32; tri e at 24; square a and e at 24;
+kings d at 24 at its three pairs; kings e and f at 24 at (4.8, 3.4). Everything else on CUDA
+is refused (fix: `device="cpu"`).
 
 #### The evidence
 
@@ -500,20 +514,43 @@ beyond the sampling SE within 1e-2, complex64 within 1e-4 of complex128.
 | tri 4x8 / square 4x6 / kings 4x6 features, 20 programs each (class c: refused through the API) | 7.1e-5 / 6.8e-5 / 7.9e-5 |
 | kings at (4.8, 3.4), (5.2, 2.2), (5.6, 1.4), 9-24, sweep and constant | 3.4e-4 / 1.3e-4 / 1.7e-3 |
 | one phase step, ±0.05-0.3 at 2 µs, 12-24 (248 admitted branches) | 2.7e-4 worst density |
-| gradients: relJ against the reference Jacobian | chain/tri <= 7.4e-4, square <= 6.6e-4, kings <= 1.1e-3 |
+| gradients: relJ against the reference Jacobian (tri 3×3 and square 4×6: refused) | chain/tri <= 7.4e-4, square <= 6.6e-4, kings <= 1.1e-3 |
 
 **What the numbers are against.** Every figure above is against the full space on the same
 20 ns cells (the program's 20 ns staircase) at every N: the exact full space at N <= 12, the
 L2 reference above. They measure the subspace model, not the 20 ns step.
 
 **The 20 ns step.** Against `space="full"` on the device's 4 ns clock, which adds the 20 ns
-step's own error, it was measured at N <= 12 only (exit B3.3: every allowed family and class
-there, T3 readout included, 73 programs). The worst density was 1.0022708198137997e-3, on tri
+step's own error, it was measured at N <= 12 (exit B3.3: every allowed family and class there,
+T3 readout included, 73 programs). The worst density was 1.0022708198137997e-3, on tri
 3×3's gradient layout with round 4's random pulse r2: above the 1e-3 rule, so that cell is
 refused (the subspace itself is 2.1e-5 from the full space on 20 ns cells there). On every
 allowed cell: density 3.604039731986697e-4, nearest-neighbour correlation
-7.809280759994136e-5, TVD 2.0558870159661847e-3 (rules 1e-3, 1e-3 and 1e-2). **At N > 12 the
-step error is not measured, and not claimed.**
+7.809280759994136e-5, TVD 2.0558870159661847e-3 (rules 1e-3, 1e-3 and 1e-2). At N = 16, in the
+GPU session, 18 programs passed: chain and tri a, b, e and f, square a, e and f, and kings d, e
+and f at (4.8, 3.4); e a +0.3 rad step (inside the sweep; kings: the constant drive), f round
+4's random pulse r2 and the sweep pulse. The worst were density 2.1106001409872122e-4, NN
+correlation 5.234678398454806e-5 and TVD 1.4524851149723063e-3. At N = 20 one program ran and
+passed, kings f at (4.8, 3.4) on r2: density 2.6837698148257237e-6, NN correlation
+1.334908216277759e-10, TVD 4.846753031658949e-5. **At every other N and program (the kings
+pairs at 5.2 and 5.6 µm above N = 12 included), the step error is not measured, and not
+claimed.**
+
+**The GPU validation session** (one RTX 3090; the production code on CUDA, torch 2.14):
+- **complex128 on CUDA** (its cells above), one round 5 case per cell, every branch: densities
+  and NN correlations every 200 ns against round 5's stored numbers within
+  2.5979218776228663e-14, and against round 5's prototype rerun on the same box within
+  7.105427357601002e-15, the final distribution included (rule 1e-8). Kings 4×6 gradients at
+  (4.8, 3.4): one vector-Jacobian product per stored pulse against the CPU's Jacobian, within
+  1.8262494536424088e-13 (rule 1e-8).
+- **complex64** (its cells in the table): densities every 200 ns within 3.985911299797529e-6 of
+  complex128, and a forward-then-reverse drift of at most 8.681856605778543e-6 (rules 1e-4).
+- **Shots** through the API on every allowed case up to N = 24 (323 branches; B3.1's
+  statistic): the empirical TVD at most 1.301462513918499e-3 beyond the exact sampler's plus
+  its SE (rule 1e-2). The cases at N = 28–35 weren't run.
+- **Time and memory** (exit B3.5): the chain 28 sweep in complex128 took 335.75 s and peaked at
+  8.76 GiB; a 20 ns cell of chain 24 takes about 0.24 s, of square 4×6 about 0.10 s and of tri
+  4×8 about 0.63 s (the sparse products dominate). The other caps weren't timed.
 
 T3 readout is an exact classical map on bitstrings, checked in round 4 (full SW3, N <= 12).
 Chain sizes between the tested ones are allowed by interpolation (D65), which is not a direct

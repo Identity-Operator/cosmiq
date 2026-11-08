@@ -146,11 +146,11 @@ def run(
             f"{spec.species.c6}"
         )
     model = _model(noise, spec)
-    _check_noise(model)
     readout = (model.value("spam.false_positive"), model.value("spam.false_negative"))
     samples = schedule.sample(envelope.DT)
     device = emulator.device or samples.amplitude.device
     _refuse_mps(device)
+    _check_noise(model, device.type == "cuda")
     shape = envelope.recognise(schedule.register.positions, emulator.blockade)
     single = emulator.options.precision == "single"
     grad = (
@@ -253,7 +253,7 @@ def run(
     return EmulationResult(None, expectations, shot_tuple, report, probabilities=probability)
 
 
-def _check_noise(model: NoiseModel) -> None:
+def _check_noise(model: NoiseModel, cuda: bool) -> None:
     if model.hardware:
         raise CapabilityError(
             "noise='hardware' is refused in space='blockade': only T3 readout errors were "
@@ -267,6 +267,11 @@ def _check_noise(model: NoiseModel) -> None:
             f"spam.false_negative); this noise also has {', '.join(acting)} (T0, T1 and T2 "
             "weren't tested in the subspace); fix: NoiseModel.from_spec(spec, include=['spam'])"
             " without spam.preparation_error, or noise=None"
+        )
+    if cuda and any(model.active(key) for key in READOUT_KEYS):
+        raise CapabilityError(
+            "T3 readout errors in space='blockade' were tested on the CPU, not on CUDA; fix: "
+            "device='cpu', or noise=None"
         )
 
 
