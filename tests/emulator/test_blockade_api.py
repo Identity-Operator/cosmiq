@@ -135,6 +135,32 @@ def test_the_regime_check_and_the_jump_rule_refuse() -> None:
         Emulator(space="blockade", blockade="kings").run(kings(4.8, stepped, 3, 4), spec=REF)
 
 
+def test_every_rows_checks_come_before_any_row_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A batch whose row 1 fails the regime check, or the jump rule, is refused before row 0
+    evolves (M5): the checks come first for every row."""
+    ran: list[int] = []
+    real = _blockade_api.engine.evolve
+
+    def evolve(*args: Any, **kwargs: Any) -> Any:
+        ran.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(_blockade_api.engine, "evolve", evolve)
+    emulator = Emulator(space="blockade", blockade="kings")
+    late = torch.tensor([0.0, 25.5], dtype=F64)
+    hot = layout([3.4, 3.4, 3.4, -99.0, late, late])
+    with pytest.raises(CapabilityError, match=r"^batch row 1: the regime check fails"):
+        emulator.run(kings(4.8, hot, 3, 4), spec=REF)
+    s = _blockade_envelope.kings_scale(4.8, 3.4)
+    steps = torch.tensor([[0.0, 0.05], [0.0, 0.3]], dtype=F64)
+    stepped = sweep(3.4, s, cq.pwc([0.0, 2.0, 4.0], steps))
+    with pytest.raises(CapabilityError, match=r"^batch row 1: the phase step of \+0.3 rad fails"):
+        emulator.run(kings(4.8, stepped, 3, 4), spec=REF)
+    assert ran == []
+    emulator.run(kings(4.8, layout([3.4, 3.4, 3.4, -99.0, 0.0, 0.0]), 3, 4), spec=REF)
+    assert ran == [1]
+
+
 def test_gradients_are_for_class_f_densities_only() -> None:
     om = torch.tensor(OM, dtype=F64, requires_grad=True)
     drive = layout([om, 10.0, 7.0, -40.0, 36.5, 113.0])
@@ -155,7 +181,9 @@ def test_gradients_are_for_class_f_densities_only() -> None:
 
 def test_a_density_only_cell(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_blockade_envelope, "allowed", lambda *_: _blockade_envelope.DENSITY)
-    with pytest.raises(CapabilityError, match="tested in densities only; fix: ask for density"):
+    with pytest.raises(
+        CapabilityError, match=r"tested in densities only \(.*\); fix: ask for density"
+    ):
         BLOCKADE.run(chain(8, sweep()), spec=REF, observables=[correlation()])
     with pytest.raises(CapabilityError, match=r"^shots: this cell"):
         BLOCKADE.run(chain(8, sweep()), spec=REF, observables=[density()], shots=10)
@@ -197,6 +225,7 @@ def test_a_chain_sweep_against_the_full_space() -> None:
     notes = " ".join(report.notes)
     assert "space='blockade' on chain 8, the sweep (class a)" in notes
     assert _blockade_api.NO_ESTIMATE in notes
+    assert "the blockade graph's pairs (diagonals included on kings)" in notes
     assert "the other pairs are not claimed" in notes
     assert "projector(): not claimed" in notes
     assert "interpolation" not in notes
@@ -230,8 +259,11 @@ def test_an_in_between_chain_and_a_batch() -> None:
     assert len(result.shots) == 2
     notes = " ".join(result.report.notes)
     assert (
-        "chain 9: tested at N = 8, 12, 16, 20, 24, 28; in-between chain sizes are allowed" in notes
+        "chain 9: the sweep (class a) was tested at N = 8, 12, 16, 20, 24, 28; in-between chain "
+        "sizes are allowed by interpolation" in notes
     )
+    assert "chain 9: the constant drive (class b) was tested at N = 8, 12" in notes
+    assert "20 ns cells (not the device's 4 ns clock)" in notes
     assert "the sweep (class a), the constant drive (class b)" in notes
     assert "trajectories=5 ignored" in notes
     single = BLOCKADE.run(chain(9, constant()), spec=REF, observables=[density()])

@@ -5,22 +5,23 @@ limit. Nothing here estimates an error.
 A request is matched in three steps:
 1. **the register** against the whitelisted shapes (`recognise`): chains and the row-offset
    triangular patches at 4.8 µm, the square lattices at 4.8 µm, and `blockade="kings"` on the
-   square lattices at the three (spacing, Ω) pairs. Positions must match within 0.01 µm,
-   atom order row by row as `Register.chain`, `.triangular` and `.rectangular` build them; a
-   translation is allowed, a rotation or reflection isn't.
-2. **each batch row's program** against the classes (`classify`): a sweep, b constant drive,
-   d the kings programs, e one phase step at 2 µs inside a, b or d, f round 4's Q1 pulse layout
-   (the gradient class). Class c, the feature programs, is refused through the API: see
-   `FEATURES_REFUSED`.
-3. **the cell** (`allowed`): the family, class, size and precision against the table, which
-   also says which observables the cell supports.
+   square lattices at the three (spacing, Ω) pairs. Every atom must be within 0.01 µm
+   (Euclidean) of its position, atom order row by row as `Register.chain`, `.triangular` and
+   `.rectangular` build them; a translation is allowed, a rotation or reflection isn't.
+2. **each batch row's program** against the classes (`classify`), as functions of time: a
+   sweep, b constant drive, d the kings programs, e one phase step at exactly 2 µs inside a, b
+   or d, f round 4's Q1 pulse layout (the gradient class). Class c, the feature programs, is
+   refused through the API: see `FEATURES_REFUSED`.
+3. **the cell** (`allowed`): the family, class, size, precision and device against the
+   table, which also says which observables the cell supports. A cell that failed a test is
+   refused by name (`REFUSED`).
 
-The numbers are round 5's: `notes/stage-6b-feasibility-5.md` and its raw records,
-`bench/stage6b-feasibility-5/programs5.json` and `results_box/results/*.json`.
+The numbers are round 5's (its raw records, `bench/stage6b-feasibility-5/programs5.json` and
+`results_box/results/*.json`) and the 6b exits'.
 """
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -28,7 +29,7 @@ import numpy.typing as npt
 import torch
 
 from cosmiq._errors import CapabilityError
-from cosmiq._schedule import Samples, Schedule
+from cosmiq._schedule import Schedule
 from cosmiq._wire import ChannelName
 
 Floats = npt.NDArray[np.float64]
@@ -36,7 +37,8 @@ Floats = npt.NDArray[np.float64]
 SPACING = 4.8
 """µm: the only spacing tested for chains, triangles and squares (round 5, P1-P3)."""
 POSITION_TOLERANCE = 0.01
-"""µm: how far an atom may be from the whitelisted shape's position (after a translation)."""
+"""µm: how far (Euclidean) an atom may be from the whitelisted shape's position, after a
+translation."""
 KINGS_PAIRS = ((4.8, 3.4), (5.2, 2.2), (5.6, 1.4))
 """(spacing µm, peak Ω rad/µs): the kings pairs round 5's P3 ran (`run5.KINGS_PAIRS`)."""
 REFUSED_BAND = (5.15, 5.45)
@@ -51,14 +53,20 @@ DT = 0.02
 """µs: the cells every round ran on (round 3's 20 ns midpoint staircase)."""
 DURATION = 4.0
 """µs: classes a, b, d, e and f."""
+STEP_TIME = 2.0
+"""µs: class e's step time (round 5's P5)."""
 STEP_CELL = 100
-"""Class e's step comes before this cell: t = 2 µs (round 5's P5)."""
+"""Class e's step comes before this cell: t = 2 µs."""
 STEP_MAX = 0.3
 """rad: class e's largest |δφ| (P5 ran ±0.05, 0.1, 0.2, 0.3)."""
 VALUE_TOLERANCE = 1e-6
-"""rad/µs: how far a cell's Ω or Δ may be from the class program's (float noise only)."""
+"""rad/µs: how far a program's Ω or Δ may be from the class program's at any time (float
+noise only)."""
 TIME_TOLERANCE = 1e-9
-"""µs: how far a class f breakpoint may be from round 4's layout."""
+"""µs: how far a class f breakpoint or class e's step may be from its time (float noise only;
+sampling's own tolerance, `_schedule.DT_TOLERANCE`)."""
+SWEEP_TIMES = (0.0, 0.5, 3.5, 4.0)
+"""µs: the sweep's breakpoints (the constant drive has none inside)."""
 
 TRI_SHAPES = {9: (3, 3), 12: (3, 4), 16: (4, 4), 20: (4, 5), 24: (4, 6)}
 TRI_SHAPES.update({28: (4, 7), 30: (5, 6), 32: (4, 8), 35: (5, 7)})
@@ -69,10 +77,11 @@ KINGS_SHAPES = {9: (3, 3), **SQUARE_SHAPES}
 """N -> (rows, cols) of the kings lattices round 5 ran (`run5.SQ_RC`)."""
 
 ALL = "all"
-"""A cell's observables: densities, correlations (nearest-neighbour pairs claimed), the
+"""A cell's observables: densities, correlations (the blockade graph's pairs claimed), the
 bitstring distribution, projectors (not claimed) and shots."""
 DENSITY = "density"
-"""A cell's observables: densities only (the stored sweeps at 28-35, which ran no P6)."""
+"""A cell's observables: densities only (the stored sweeps at 25-35, which ran no P6, and
+complex64, compared with complex128 in densities only)."""
 
 _CHAIN = range(8, 29)
 
@@ -92,7 +101,7 @@ CELLS: Mapping[tuple[str, str], Mapping[int, str]] = {
     ("tri", "b"): dict.fromkeys(TRI_SHAPES, ALL),
     ("tri", "c"): {32: ALL},
     ("tri", "e"): dict.fromkeys((12, 16, 20, 24), ALL),
-    ("tri", "f"): dict.fromkeys((9, 12, 16), ALL),
+    ("tri", "f"): dict.fromkeys((12, 16), ALL),
     ("square", "a"): dict.fromkeys(SQUARE_SHAPES, ALL),
     ("square", "c"): {24: ALL},
     ("square", "e"): dict.fromkeys(SQUARE_SHAPES, ALL),
@@ -102,14 +111,39 @@ CELLS: Mapping[tuple[str, str], Mapping[int, str]] = {
     ("kings", "e"): dict.fromkeys((12, 16, 20, 24), ALL),
     ("kings", "f"): dict.fromkeys((12, 16, 20, 24), ALL),
 }
-"""complex128 cells (contracts §B2's table): (family, class) -> {N: observables}."""
-C64_CELLS: Mapping[tuple[str, str], Mapping[int, str]] = {
-    ("chain", "a"): _sizes({24: ALL}, range(25, 29), DENSITY),
-    ("chain", "b"): dict.fromkeys(range(24, 29), ALL),
-    ("tri", "a"): _sizes({24: ALL}, (28, 30, 32, 35), DENSITY),
-    ("tri", "b"): dict.fromkeys((24, 28, 30, 32, 35), ALL),
+"""complex128 cells (contracts §B2's table, less D66's refusals): (family, class) ->
+{N: observables}."""
+REFUSED: Mapping[tuple[str, str, int], str] = {
+    ("tri", "f", 9): (
+        "against the full space on the device's 4 ns clock its densities missed the 1e-3 rule "
+        "(1.0022708198137997e-3, round 4's random pulse r2; exit B3.3)"
+    ),
 }
-"""complex64 cells, on CUDA only (m1): chain 25-27 and tri 30 by D65."""
+"""Cells of contracts §B2 that failed a 6b test, refused by name (D66)."""
+C64_CELLS: Mapping[tuple[str, str], Mapping[int, str]] = {
+    ("chain", "a"): dict.fromkeys(range(24, 29), DENSITY),
+    ("chain", "b"): dict.fromkeys(range(24, 29), DENSITY),
+    ("tri", "a"): dict.fromkeys((24, 28, 32, 35), DENSITY),
+    ("tri", "b"): dict.fromkeys((24, 28, 32, 35), DENSITY),
+}
+"""complex64 cells, on CUDA only (m1), densities only (complex64 was compared with
+complex128 in densities): chain 25-27 by D65; no 2D shape in between (D66)."""
+CUDA_CELLS: Mapping[tuple[str, str], frozenset[int]] = {
+    ("chain", "a"): frozenset(range(24, 29)),
+    ("chain", "b"): frozenset(range(24, 29)),
+    ("chain", "e"): frozenset({24}),
+    ("tri", "a"): frozenset({24, 28, 30, 32, 35}),
+    ("tri", "b"): frozenset({24, 28, 30, 32, 35}),
+    ("tri", "e"): frozenset({24}),
+    ("square", "a"): frozenset({24}),
+    ("square", "e"): frozenset({24}),
+    ("square", "f"): frozenset({24}),
+    ("kings", "d"): frozenset({24}),
+    ("kings", "e"): frozenset({24}),
+    ("kings", "f"): frozenset({24}),
+}
+"""complex128 on CUDA: the cells the GPU session ran at N >= 24 (chain 25-27 by D65); smaller
+registers run on the CPU."""
 KINGS_ONLY_FIRST_PAIR = frozenset({"e", "f"})
 """Kings classes tested only at (4.8 µm, 3.4): the phase step (P5) and gradients (P3 FD)."""
 
@@ -161,10 +195,8 @@ FEATURE_CAPS: Mapping[tuple[str, float], Caps] = {
     ("square", SPACING): Caps(
         (-102.3139054792758, 112.55242495633841), 14.870034777260875, 27.234538832233827
     ),
-    # set p2 kings 24 (20 programs) and set p3k pair 0 (15 programs, N 9-24).
-    ("kings", 4.8): Caps(
-        (-108.14731998633813, 40.02621538452529), 3.368204424825833, 17.06310099083183
-    ),
+    # Kings at 4.8 µm has no caps: its programs (set p2 kings 24, Δ up to 40.03, and set p3k
+    # pair 0, N 9-24) differ by N, so should class c open, they need caps per (family, N).
     # set p3k pair 1 (15 programs, N 9-24).
     ("kings", 5.2): Caps(
         (-108.03822005252809, -6.304398862800552), 2.163653582157075, 17.422630436680482
@@ -174,7 +206,8 @@ FEATURE_CAPS: Mapping[tuple[str, float], Caps] = {
         (-112.5367968792992, 5.483488984288645), 1.298969819135193, 34.38140970831619
     ),
 }
-"""Class c, per family (kings per spacing): `run5.gen_program`'s P2 and P3 programs."""
+"""Class c, per family (kings per spacing): `run5.gen_program`'s P2 and P3 programs (dead
+while class c is refused through the API)."""
 FEATURE_DURATION = (2.0, 5.0)
 FEATURE_SLEW = (200.0, 2000.0)
 """rad/µs²: Ω and Δ slew (`gen_program`; cosmiq-ref-1's slew_max)."""
@@ -252,7 +285,7 @@ def recognise(positions: Floats, blockade: str | None) -> Shape:
     for family, rows, cols, a in _candidates(n, kings):
         nominal = canonical(family, rows, cols, a)
         moved = positions - positions[0]
-        if np.abs(moved - (nominal - nominal[0])).max() <= POSITION_TOLERANCE:
+        if np.linalg.norm(moved - (nominal - nominal[0]), axis=1).max() <= POSITION_TOLERANCE:
             return Shape(family, rows, cols, a, nominal - nominal[0] + positions[0])
     d = np.linalg.norm(positions[:, None] - positions[None], axis=-1)
     nearest = float(np.min(d[~np.eye(n, dtype=bool)])) if n > 1 else 0.0
@@ -295,16 +328,16 @@ class Program:
         return "e" if self.step is not None else self.kind
 
 
-def _interp(t: Floats, times: Sequence[float], values: Sequence[float]) -> Floats:
+def _interp(t: Floats, times: npt.ArrayLike, values: npt.ArrayLike) -> Floats:
     out: Floats = np.interp(t, times, values)
     return out
 
 
 def sweep(t: Floats, omega: float, scale: float = 1.0) -> tuple[Floats, Floats]:
-    """Round 1's sweep at the cell midpoints t: Ω ramps 0 -> omega over 0.5 µs, holds, and
+    """Round 1's sweep at the times t: Ω ramps 0 -> omega over 0.5 µs, holds, and
     ramps down over the last 0.5 µs; Δ goes linearly from -40·scale to 113.097·scale over
     4 µs (`sw4.sweep_prog`)."""
-    om = _interp(t, (0.0, 0.5, DURATION - 0.5, DURATION), (0.0, omega, omega, 0.0))
+    om = _interp(t, SWEEP_TIMES, (0.0, omega, omega, 0.0))
     return om, _interp(t, (0.0, DURATION), (-40.0 * scale, DELTA_MAX * scale))
 
 
@@ -315,15 +348,12 @@ def constant(t: Floats, omega: float) -> tuple[Floats, Floats]:
 
 def kings_scale(spacing: float, omega: float) -> float:
     """The kings sweep's energy scale s at a pair (`run5.kings_sweep_scale`): Ω/Ω_max at
-    (4.8, 3.4), round 4's value; elsewhere 0.995·(V_diag - κΩ)/93.9, which keeps G/Ω >= κ."""
+    (4.8, 3.4), round 4's value; elsewhere 0.995·(V_diag - κΩ)/(-40 + (Δ_max + 40)·3.5/4),
+    the sweep's Δ at 3.5 µs (93.96016858807848), which keeps G/Ω >= κ."""
     if spacing == KINGS_PAIRS[0][0]:
         return omega / OMEGA_MAX
     v_diag = C6 / (spacing * math.sqrt(2)) ** 6
     return 0.995 * (v_diag - 10.0 * omega) / (-40.0 + (DELTA_MAX + 40.0) * 3.5 / DURATION)
-
-
-def _matches(cells: tuple[Floats, Floats], target: tuple[Floats, Floats]) -> bool:
-    return all(np.abs(a - b).max() <= VALUE_TOLERANCE for a, b in zip(cells, target, strict=True))
 
 
 def _near(times: Sequence[float], layout: Sequence[float]) -> bool:
@@ -332,49 +362,38 @@ def _near(times: Sequence[float], layout: Sequence[float]) -> bool:
     )
 
 
-def classify(schedule: Schedule, samples: Samples, row: int, shape: Shape) -> Program:
-    """Row `row`'s class, or CapabilityError naming why it is none of them."""
+def classify(schedule: Schedule, row: int, shape: Shape, gradient: bool = False) -> Program:
+    """Row `row`'s class, or CapabilityError naming why it is none of them.
+
+    The program is compared with each class's as a function of time, not on the 20 ns cells:
+    Ω and Δ are piecewise linear (R16), so they match a class within `VALUE_TOLERANCE` at
+    every time exactly when they do at every breakpoint of either, and a program that
+    differs between the cell midpoints doesn't match. Class f is the pwl layout itself (5 Ω
+    and 3 Δ knots at its times). With `gradient`, a program in that layout is class f even
+    when its knots draw the sweep or a kings program, since gradients are taken only there."""
     where = f"batch row {row}: " if schedule.batch_size > 1 else ""
-    if samples.local_detuning is not None:
+    if "local_detuning" in schedule.channels:
         raise CapabilityError(
             f"{where}a local detuning makes a feature program: {FEATURES_REFUSED}"
         )
-    t = samples.t.detach().cpu().numpy()
-    om = samples.amplitude[row].detach().cpu().numpy()
-    de = samples.detuning[row].detach().cpu().numpy()
-    phase = samples.phase[row].detach().cpu().numpy()
-    steps = np.nonzero(np.diff(phase))[0] + 1
-    step = None
-    if len(steps) > 1:
+    amplitude, detuning = schedule.channels["amplitude"], schedule.channels["detuning"]
+    if amplitude.kind != "pwl" or detuning.kind != "pwl":
         raise CapabilityError(
-            f"{where}the phase steps {len(steps)} times; space='blockade' allows one step, at "
-            f"t = 2 µs with |δφ| <= {STEP_MAX} (class e)"
+            f"{where}Ω and Δ must be piecewise linear, as every tested program was; "
+            f"{_unknown(shape)}"
         )
-    if len(steps) == 1:
-        k, dphi = int(steps[0]), float(phase[steps[0]] - phase[steps[0] - 1])
-        if k != STEP_CELL or abs(dphi) > STEP_MAX:
-            raise CapabilityError(
-                f"{where}a phase step of {dphi:+.4g} rad at t = {k * DT:g} µs; space='blockade' "
-                f"allows one step, at t = 2 µs with |δφ| <= {STEP_MAX} (class e)"
-            )
-        step = dphi
+    step = _step(schedule, row, where)
     if not math.isclose(schedule.duration, DURATION, abs_tol=TIME_TOLERANCE):
         raise CapabilityError(
             f"{where}the program lasts {schedule.duration:g} µs; classes a, b, d, e and f last "
             f"4 µs, and {FEATURES_REFUSED}"
         )
-    cells = (om, de)
-    if shape.family == "kings":
-        omega = shape.omega
-        if _matches(cells, sweep(t, omega, kings_scale(shape.spacing, omega))) or _matches(
-            cells, constant(t, omega)
-        ):
-            return Program("d", step)
-    elif _matches(cells, sweep(t, OMEGA_MAX)):
-        return Program("a", step)
-    elif _matches(cells, constant(t, OMEGA_MAX)):
-        return Program("b", step)
-    if _is_layout(schedule):
+    layout = _near(amplitude.times, F_OMEGA_TIMES) and _near(detuning.times, F_DELTA_TIMES)
+    if not (gradient and layout):
+        kind = _base(schedule, row, shape)
+        if kind is not None:
+            return Program(kind, step)
+    if layout:
         if step is not None:
             raise CapabilityError(
                 f"{where}a phase step inside the gradient layout (class f); a step is allowed "
@@ -385,9 +404,49 @@ def classify(schedule: Schedule, samples: Samples, row: int, shape: Shape) -> Pr
     raise CapabilityError(f"{where}{_unknown(shape)}")
 
 
-def _is_layout(schedule: Schedule) -> bool:
+def _step(schedule: Schedule, row: int, where: str) -> float | None:
+    """Class e's δφ: the phase (piecewise constant, R16) may change once, at exactly 2 µs,
+    by at most `STEP_MAX`; None when it never changes."""
+    phase = schedule.channels["phase"]
+    values = phase.values[row].detach().cpu().numpy()
+    edges = [k for k in range(1, len(values)) if values[k] != values[k - 1]]
+    if len(edges) > 1:
+        raise CapabilityError(
+            f"{where}the phase steps {len(edges)} times; space='blockade' allows one step, at "
+            f"t = 2 µs with |δφ| <= {STEP_MAX} (class e)"
+        )
+    if not edges:
+        return None
+    k = edges[0]
+    at, dphi = phase.times[k], float(values[k] - values[k - 1])
+    if abs(at - STEP_TIME) > TIME_TOLERANCE or abs(dphi) > STEP_MAX:
+        raise CapabilityError(
+            f"{where}a phase step of {dphi:+.4g} rad at t = {at!r} µs; space='blockade' allows "
+            f"one step, at t = 2 µs exactly with |δφ| <= {STEP_MAX} (class e)"
+        )
+    return dphi
+
+
+def _base(schedule: Schedule, row: int, shape: Shape) -> str | None:
+    """a, b or d when the row's Ω and Δ are that class's program at every time, else None."""
+    omega = shape.omega
+    targets: list[tuple[str, Callable[[Floats], tuple[Floats, Floats]]]]
+    if shape.family == "kings":
+        s = kings_scale(shape.spacing, omega)
+        targets = [("d", lambda t: sweep(t, omega, s)), ("d", lambda t: constant(t, omega))]
+    else:
+        targets = [("a", lambda t: sweep(t, omega)), ("b", lambda t: constant(t, omega))]
     amplitude, detuning = schedule.channels["amplitude"], schedule.channels["detuning"]
-    return _near(amplitude.times, F_OMEGA_TIMES) and _near(detuning.times, F_DELTA_TIMES)
+    # Both sides are linear between consecutive points of this union, so their largest
+    # difference is at one of its points.
+    t = np.union1d(np.union1d(amplitude.times, detuning.times), SWEEP_TIMES)
+    om = _interp(t, amplitude.times, amplitude.values[row].detach().cpu().numpy())
+    de = _interp(t, detuning.times, detuning.values[row].detach().cpu().numpy())
+    for kind, program in targets:
+        want_om, want_de = program(t)
+        if max(np.abs(om - want_om).max(), np.abs(de - want_de).max()) <= VALUE_TOLERANCE:
+            return kind
+    return None
 
 
 def _check_knots(schedule: Schedule, row: int, shape: Shape, where: str) -> None:
@@ -434,28 +493,52 @@ def _unknown(shape: Shape) -> str:
 
 
 def allowed(shape: Shape, program: Program, single: bool, cuda: bool) -> str:
-    """The cell's observables (ALL or DENSITY), or CapabilityError naming the limit."""
+    """The cell's observables (ALL or DENSITY), or CapabilityError naming the limit. A phase
+    step (class e) runs only inside a program that is allowed on its own at the same cell."""
+    if program.step is not None:
+        _base_allowed(shape, program, single, cuda)
     cell = program.cell
     key = (shape.family, cell)
     label = f"{CLASS_NAMES[cell]} on {shape.name}"
     if shape.family == "kings" and cell in KINGS_ONLY_FIRST_PAIR and shape.spacing != 4.8:
         raise CapabilityError(f"{label}: kings run {CLASS_NAMES[cell]} only at (4.8 µm, Ω 3.4)")
+    reason = REFUSED.get((shape.family, cell, shape.n))
+    if reason is not None:
+        raise CapabilityError(f"{label} is refused: {reason}")
     sizes = CELLS.get(key, {})
     if not sizes:
         raise CapabilityError(f"{label}: this class wasn't tested on {shape.family} registers")
     if shape.n not in sizes:
         raise CapabilityError(f"{label}: tested only at N {_listed(sizes)}; got N = {shape.n}")
-    if not single:
-        return sizes[shape.n]
-    c64 = C64_CELLS.get(key, {})
-    if shape.n not in c64:
-        where = f"at N {_listed(c64)}" if c64 else "nowhere"
-        raise CapabilityError(f"{label}: complex64 (precision='single') runs {where} for it")
-    if not cuda:
+    level = sizes[shape.n]
+    if single:
+        c64 = C64_CELLS.get(key, {})
+        if shape.n not in c64:
+            where = f"at N {_listed(c64)}" if c64 else "nowhere"
+            raise CapabilityError(f"{label}: complex64 (precision='single') runs {where} for it")
+        if not cuda:
+            raise CapabilityError(
+                f"{label}: complex64 (precision='single') runs only on CUDA, where it was tested"
+            )
+        level = c64[shape.n]
+    elif cuda and shape.n not in CUDA_CELLS.get(key, frozenset()):
+        tested = sorted(CUDA_CELLS.get(key, frozenset()))
+        where = f"at N {_listed(dict.fromkeys(tested, ALL))} only" if tested else "nowhere"
         raise CapabilityError(
-            f"{label}: complex64 (precision='single') runs only on CUDA, where it was tested"
+            f"{label}: on CUDA it was tested {where} (the GPU session ran N >= 24); fix: "
+            "device='cpu'"
         )
-    return c64[shape.n]
+    return level
+
+
+def _base_allowed(shape: Shape, program: Program, single: bool, cuda: bool) -> None:
+    try:
+        allowed(shape, Program(program.kind), single, cuda)
+    except CapabilityError as error:
+        raise CapabilityError(
+            f"one phase step (class e) on {shape.name} runs only inside a program allowed there "
+            f"on its own, and {error}"
+        ) from None
 
 
 def _listed(sizes: Mapping[int, str]) -> str:
@@ -486,8 +569,10 @@ def check_features(
     broken ones, in words; empty when the program is within them. `slews` are its largest
     Ω and Δ slews, `local` its static local detuning's range, `gap` its G/(Ω·w)."""
     caps = FEATURE_CAPS.get((shape.family, shape.spacing))
-    if caps is None or shape.n not in CELLS.get((shape.family, "c"), {}):
+    if shape.n not in CELLS.get((shape.family, "c"), {}):
         return [f"class c wasn't tested on {shape.name}"]
+    if caps is None:
+        return [f"class c has no caps pinned for {shape.name}"]
     broken = []
     if not FEATURE_DURATION[0] <= duration <= FEATURE_DURATION[1]:
         broken.append(f"T = {duration:g} µs is outside 2-5 µs")

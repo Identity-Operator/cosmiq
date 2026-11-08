@@ -1,6 +1,7 @@
 """The blockade fast mode's envelope (Stage 6b, contracts §B2 and exit B3.4): every boundary of
 the allowed-cell table, allowed or refused, with the limit named. Only checks, no physics."""
 
+import dataclasses
 import math
 from typing import Any
 
@@ -51,10 +52,12 @@ def layout(theta: Any) -> cq.GlobalDrive:
     )
 
 
-def classify(shape: env.Shape, drive: cq.GlobalDrive, local: Any = None) -> Program:
+def classify(
+    shape: env.Shape, drive: cq.GlobalDrive, local: Any = None, gradient: bool = False
+) -> Program:
     reg = cq.Register(shape.nominal)
     schedule = cq.Schedule.from_drive(reg, cq.Drive(drive, local))
-    return env.classify(schedule, schedule.sample(env.DT), 0, shape)
+    return env.classify(schedule, 0, shape, gradient)
 
 
 # --- the register ------------------------------------------------------------------------
@@ -129,14 +132,15 @@ def test_the_refused_band_is_named() -> None:
 def test_positions_match_within_a_hundredth_of_a_micron_after_a_translation() -> None:
     base = cq.Register.triangular(4, 8, 4.8).positions + np.array([3.0, -7.0])
     jitter = np.zeros_like(base)
-    jitter[5] = [0.009, -0.009]
+    jitter[5] = [0.007, -0.007]  # 0.0099 µm away
     shape = env.recognise(base + jitter, None)
     assert shape.name == "tri 4x8"
     np.testing.assert_allclose(shape.nominal[0], base[0])
     np.testing.assert_allclose(shape.nominal, base, atol=1e-12)
-    jitter[5] = [0.011, 0.0]
-    with pytest.raises(CapabilityError, match=r"within 0.01 µm"):
-        env.recognise(base + jitter, None)
+    for off in ([0.011, 0.0], [0.0075, -0.0075]):  # the second is 0.0106 µm away (Euclidean)
+        jitter[5] = off
+        with pytest.raises(CapabilityError, match=r"within 0.01 µm"):
+            env.recognise(base + jitter, None)
 
 
 def test_rotated_reflected_or_reordered_registers_are_refused() -> None:
@@ -178,8 +182,9 @@ def test_the_classes_are_recognised() -> None:
     ("drive", "match"),
     [
         (sweep(phase=cq.pwc([0.0, 1.0, 2.0, 4.0], [0.0, 0.1, 0.2])), "steps 2 times"),
-        (sweep(phase=cq.pwc([0.0, 1.0, 4.0], [0.0, 0.1])), r"\+0.1 rad at t = 1 µs"),
-        (sweep(phase=cq.pwc([0.0, 2.0, 4.0], [0.0, 0.31])), r"\+0.31 rad at t = 2 µs"),
+        (sweep(phase=cq.pwc([0.0, 1.0, 4.0], [0.0, 0.1])), r"\+0.1 rad at t = 1.0 µs"),
+        (sweep(phase=cq.pwc([0.0, 1.98, 4.0], [0.0, 0.1])), r"\+0.1 rad at t = 1.98 µs"),
+        (sweep(phase=cq.pwc([0.0, 2.0, 4.0], [0.0, 0.31])), r"\+0.31 rad at t = 2.0 µs"),
         (constant(duration=3.0), "lasts 3 µs; classes a, b, d, e and f last 4 µs"),
         (sweep(omega=10.0), "isn't a tested class: the sweep"),
         (constant(omega=OM - 1e-5), "isn't a tested class"),
@@ -233,10 +238,90 @@ def test_a_batch_names_its_row() -> None:
     om = torch.tensor([OM, OM - 1.0], dtype=torch.float64)
     drive = cq.GlobalDrive(cq.pwl([0.0, 4.0], [om, om]), cq.constant(4.0, 0.0))
     schedule = cq.Schedule.from_drive(cq.Register(chain.nominal), cq.Drive(drive))
-    samples = schedule.sample(env.DT)
-    assert env.classify(schedule, samples, 0, chain) == Program("b")
+    assert env.classify(schedule, 0, chain) == Program("b")
     with pytest.raises(CapabilityError, match=r"^batch row 1: this program isn't a tested class"):
-        env.classify(schedule, samples, 1, chain)
+        env.classify(schedule, 1, chain)
+
+
+# --- exact matching (the code audit's M1) ----------------------------------------------------
+
+
+def test_a_program_that_differs_between_the_cell_midpoints_is_refused() -> None:
+    """A Δ that zigzags by ±0.5 rad/µs around the sweep's on the 20 ns grid has the sweep's
+    midpoint values, so on 20 ns cells it looks like the sweep; as a function it isn't."""
+    chain = shape_of("chain", 12)
+    t = np.linspace(0.0, 4.0, 201)
+    zigzag = -40.0 + (DM + 40.0) * t / 4.0 + 0.5 * (-1.0) ** np.arange(201)
+    drive = cq.GlobalDrive(sweep().amplitude, cq.pwl(t.tolist(), zigzag.tolist()))
+    schedule = cq.Schedule.from_drive(cq.Register(chain.nominal), cq.Drive(drive))
+    plain = cq.Schedule.from_drive(cq.Register(chain.nominal), cq.Drive(sweep()))
+    on_cells = schedule.sample(env.DT).detuning - plain.sample(env.DT).detuning
+    assert float(on_cells.abs().max()) < 1e-9  # the trap: equal on the 20 ns cells
+    with pytest.raises(CapabilityError, match="isn't a tested class"):
+        env.classify(schedule, 0, chain)
+
+
+def test_programs_match_as_functions_whatever_their_breakpoints() -> None:
+    chain = shape_of("chain", 12)
+    extra = cq.GlobalDrive(
+        cq.pwl([0.0, 1.0, 4.0], [OM, OM, OM]), cq.pwl([0.0, 3.0, 4.0], [0.0] * 3)
+    )
+    assert classify(chain, extra) == Program("b")
+    split = cq.GlobalDrive(
+        cq.pwl([0.0, 0.5, 2.0, 3.5, 4.0], [0.0, OM, OM, OM, 0.0]),
+        cq.pwl([0.0, 1.0, 4.0], [-40.0, -40.0 + (DM + 40.0) / 4.0, DM]),
+    )
+    assert classify(chain, split) == Program("a")
+    off = cq.GlobalDrive(sweep().amplitude, cq.pwl([0.0, 1.0, 4.0], [-40.0, 0.0, DM]))
+    with pytest.raises(CapabilityError, match="isn't a tested class"):
+        classify(chain, off)
+
+
+def test_piecewise_constant_amplitudes_or_detunings_are_refused() -> None:
+    """R16 makes Ω and Δ pwl in every Schedule; a hand-built one with a pwc channel is refused
+    anyway (the class f layout's times on a pwc Ω are not the tested pulse)."""
+    chain = shape_of("chain", 12)
+    schedule = cq.Schedule.from_drive(
+        cq.Register(chain.nominal), cq.Drive(layout([OM, 10.0, 7.0, -40.0, 36.5, 113.0]))
+    )
+    amplitude = schedule.channels["amplitude"]
+    stairs = dataclasses.replace(
+        amplitude, kind="pwc", values=torch.tensor([[0.0, 10.0, 7.0, 0.0]], dtype=torch.float64)
+    )
+    pwc_amplitude = dataclasses.replace(
+        schedule, channels={**schedule.channels, "amplitude": stairs}
+    )
+    with pytest.raises(CapabilityError, match="Ω and Δ must be piecewise linear"):
+        env.classify(pwc_amplitude, 0, chain)
+
+
+def test_the_phase_step_is_at_exactly_two_microseconds() -> None:
+    chain = shape_of("chain", 12)
+    near = classify(chain, sweep(phase=cq.pwc([0.0, 2.0 + 5e-10, 4.0], [0.0, 0.1])))
+    assert (near.kind, near.step) == ("a", 0.1)
+    with pytest.raises(CapabilityError, match=r"at t = 2.000000005 µs; .* at t = 2 µs exactly"):
+        classify(chain, sweep(phase=cq.pwc([0.0, 2.0 + 5e-9, 4.0], [0.0, 0.1])))
+    # An edge where the phase doesn't change is no step.
+    flat = classify(chain, sweep(phase=cq.pwc([0.0, 1.0, 2.0, 4.0], [0.3, 0.3, 0.2])))
+    assert flat.kind == "a"
+    assert flat.step == pytest.approx(-0.1)
+
+
+def test_a_gradient_takes_the_layout_even_on_a_class_programs_knots() -> None:
+    """The layout's knots can draw a class program exactly (here the kings sweep at 4.8 µm):
+    forward it is that class, but a gradient is taken in the layout (class f), with its knot
+    checks."""
+    kings = shape_of("kings", 12, 4.8)
+    s = env.kings_scale(4.8, 3.4)
+    swept = layout([3.4, 3.4, 3.4, -40.0 * s, (DM - 40.0) * s / 2, DM * s])
+    assert classify(kings, swept) == Program("d")
+    assert classify(kings, swept, gradient=True) == Program("f")
+    assert classify(kings, sweep(3.4, s), gradient=True) == Program("d")  # not the layout
+    chain = shape_of("chain", 8)
+    exact = layout([OM, OM, OM, -40.0, (DM - 40.0) / 2, DM])  # the sweep: Δ ends above 113
+    assert classify(chain, exact) == Program("a")
+    with pytest.raises(CapabilityError, match=r"Δ knots must be in \[-89.5949, 113\]"):
+        classify(chain, exact, gradient=True)
 
 
 # --- the cells (exit B3.4: every boundary of the table) -------------------------------------
@@ -260,7 +345,7 @@ EXPECTED_C128 = {
     ("tri", "b"): dict.fromkeys((9, 12, 16, 20, 24, 28, 30, 32, 35), ALL),
     ("tri", "c"): {32: ALL},
     ("tri", "e"): dict.fromkeys((12, 16, 20, 24), ALL),
-    ("tri", "f"): dict.fromkeys((9, 12, 16), ALL),
+    ("tri", "f"): dict.fromkeys((12, 16), ALL),
     ("square", "a"): dict.fromkeys((12, 16, 20, 24), ALL),
     ("square", "c"): {24: ALL},
     ("square", "e"): dict.fromkeys((12, 16, 20, 24), ALL),
@@ -270,13 +355,30 @@ EXPECTED_C128 = {
     ("kings", "e"): dict.fromkeys((12, 16, 20, 24), ALL),
     ("kings", "f"): dict.fromkeys((12, 16, 20, 24), ALL),
 }
-"""contracts §B2's table, written out by hand (chains with D65's in-between sizes)."""
+"""contracts §B2's table, written out by hand (chains with D65's in-between sizes), less tri
+3x3's class f (refused by name, D66)."""
 EXPECTED_C64 = {
-    ("chain", "a"): {24: ALL, 25: DENSITY, 26: DENSITY, 27: DENSITY, 28: DENSITY},
-    ("chain", "b"): dict.fromkeys(range(24, 29), ALL),
-    ("tri", "a"): {24: ALL, 28: DENSITY, 30: DENSITY, 32: DENSITY, 35: DENSITY},
-    ("tri", "b"): dict.fromkeys((24, 28, 30, 32, 35), ALL),
+    ("chain", "a"): {24: DENSITY, 25: DENSITY, 26: DENSITY, 27: DENSITY, 28: DENSITY},
+    ("chain", "b"): dict.fromkeys(range(24, 29), DENSITY),
+    ("tri", "a"): {24: DENSITY, 28: DENSITY, 32: DENSITY, 35: DENSITY},
+    ("tri", "b"): dict.fromkeys((24, 28, 32, 35), DENSITY),
 }
+"""complex64 on CUDA: densities only, chain 25-27 by D65, no tri 30 (D66)."""
+EXPECTED_CUDA = {
+    ("chain", "a"): {24, 25, 26, 27, 28},
+    ("chain", "b"): {24, 25, 26, 27, 28},
+    ("chain", "e"): {24},
+    ("tri", "a"): {24, 28, 30, 32, 35},
+    ("tri", "b"): {24, 28, 30, 32, 35},
+    ("tri", "e"): {24},
+    ("square", "a"): {24},
+    ("square", "e"): {24},
+    ("square", "f"): {24},
+    ("kings", "d"): {24},
+    ("kings", "e"): {24},
+    ("kings", "f"): {24},
+}
+"""complex128 on CUDA: the GPU session's cells (N >= 24)."""
 SIZES = {
     "chain": list(range(8, 29)),
     "tri": list(env.TRI_SHAPES),
@@ -288,27 +390,53 @@ SIZES = {
 def test_the_table_is_the_contracts() -> None:
     assert dict(env.CELLS) == EXPECTED_C128
     assert dict(env.C64_CELLS) == EXPECTED_C64
+    assert {key: set(sizes) for key, sizes in env.CUDA_CELLS.items()} == EXPECTED_CUDA
+
+
+def expected_level(family: str, program: Program, n: int, spacing: float) -> str | None:
+    """The hand-written table's answer for a complex128 run, None for a refusal."""
+    if family == "kings" and program.cell in ("e", "f") and spacing != 4.8:
+        return None
+    if (
+        program.step is not None
+        and expected_level(family, Program(program.kind), n, spacing) is None
+    ):
+        return None  # a step only inside a base allowed on its own
+    return EXPECTED_C128.get((family, program.cell), {}).get(n)
+
+
+PROGRAMS = [*(Program(cell) for cell in "abdf"), *(Program(base, 0.1) for base in "abd")]
+"""Every class, and class e on each base program."""
 
 
 @pytest.mark.parametrize("family", ["chain", "tri", "square", "kings"])
-@pytest.mark.parametrize("cell", ["a", "b", "d", "e", "f"])
-def test_every_cell_is_allowed_or_refused_by_name(family: str, cell: str) -> None:
-    program = Program("a", 0.1) if cell == "e" else Program(cell)
+@pytest.mark.parametrize("program", PROGRAMS, ids=lambda p: f"{p.kind}{p.step}")
+def test_every_cell_is_allowed_or_refused_by_name(family: str, program: Program) -> None:
+    """Every (family, class, N, spacing), on the CPU, on CUDA and in complex64; class e on
+    each base program (a step inside a base that isn't allowed on its own is refused)."""
     spacings = TESTED_SPACINGS if family == "kings" else (4.8,)
+    key = (family, program.cell)
     for spacing in spacings:
         for n in SIZES[family]:
             shape = shape_of(family, n, spacing)
-            expected = EXPECTED_C128.get((family, cell), {}).get(n)
-            if family == "kings" and cell in ("e", "f") and spacing != 4.8:
-                expected = None
+            expected = expected_level(family, program, n, spacing)
             if expected is None:
                 with pytest.raises(CapabilityError, match=r"^(the|a|one) .* on "):
                     env.allowed(shape, program, False, False)
-            else:
-                assert env.allowed(shape, program, False, False) == expected
-            c64 = EXPECTED_C64.get((family, cell), {}).get(n)
-            if c64 is None:
                 with pytest.raises(CapabilityError):
+                    env.allowed(shape, program, False, True)
+                with pytest.raises(CapabilityError):
+                    env.allowed(shape, program, True, True)
+                continue
+            assert env.allowed(shape, program, False, False) == expected
+            if n in EXPECTED_CUDA.get(key, set()):
+                assert env.allowed(shape, program, False, True) == expected
+            else:
+                with pytest.raises(CapabilityError, match=r"on CUDA it was tested .*device='cpu'"):
+                    env.allowed(shape, program, False, True)
+            c64 = EXPECTED_C64.get(key, {}).get(n)
+            if c64 is None:
+                with pytest.raises(CapabilityError, match="complex64"):
                     env.allowed(shape, program, True, True)
             else:
                 assert env.allowed(shape, program, True, True) == c64
@@ -326,8 +454,7 @@ def test_the_refusals_name_the_limit() -> None:
     with pytest.raises(CapabilityError, match="this class wasn't tested on chain registers"):
         env.allowed(chain, Program("d"), False, False)
     with pytest.raises(
-        CapabilityError,
-        match=r"complex64 \(precision='single'\) runs at N 24, 25-28 \(density only\)",
+        CapabilityError, match=r"complex64 \(precision='single'\) runs at N 24-28 \(density only\)"
     ):
         env.allowed(chain, Program("a"), True, True)
     with pytest.raises(CapabilityError, match=r"complex64 .* runs nowhere for it"):
@@ -338,6 +465,26 @@ def test_the_refusals_name_the_limit() -> None:
     ):
         env.allowed(kings, Program("d", 0.1), False, False)
     assert env._listed({8: ALL, 9: ALL, 11: DENSITY}) == "8-9, 11 (density only)"
+    with pytest.raises(
+        CapabilityError,
+        match=r"gradient layout \(class f\) on tri 3x3 is refused: against the full space on "
+        r"the device's 4 ns clock its densities missed the 1e-3 rule \(1.0022708198137997e-3",
+    ):
+        env.allowed(shape_of("tri", 9), Program("f"), False, False)
+    with pytest.raises(
+        CapabilityError,
+        match=r"^one phase step \(class e\) on square 4x6 runs only inside a program allowed "
+        r"there on its own, and the constant drive \(class b\) on square 4x6: this class",
+    ):
+        env.allowed(shape_of("square", 24), Program("b", 1e-9), False, False)
+    with pytest.raises(
+        CapabilityError,
+        match=r"the sweep \(class a\) on chain 16: on CUDA it was tested at N 24-28 only \(the GPU "
+        r"session ran N >= 24\); fix: device='cpu'",
+    ):
+        env.allowed(shape_of("chain", 16), Program("a", 0.1), False, True)
+    with pytest.raises(CapabilityError, match=r"on chain 16: on CUDA it was tested nowhere"):
+        env.allowed(shape_of("chain", 16), Program("f"), False, True)
 
 
 # --- class c's caps (the feature programs, refused through the API) -------------------------
@@ -369,6 +516,8 @@ def test_class_c_caps_are_round_5s() -> None:
     assert features(tri, gap=25.0) == ["G/(Ωw) 25 below the tested 25.3298"]
     kings = shape_of("kings", 9, 5.6)
     assert "peak Ω 10 above the tested 1.29897" in features(kings, delta=np.array([0.0]))
+    first = shape_of("kings", 9, 4.8)
+    assert features(first) == ["class c has no caps pinned for kings 3x3 at 4.8 µm"]
     assert features(shape_of("tri", 24)) == ["class c wasn't tested on tri 4x6"]
     assert features(shape_of("chain", 24)) == ["class c wasn't tested on chain 24"]
     assert env.FEATURE_CAPS[("square", 4.8)].peak == 14.870034777260875

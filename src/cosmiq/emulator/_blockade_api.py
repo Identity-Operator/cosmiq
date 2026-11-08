@@ -5,8 +5,8 @@ A run:
 1. checks the request against what was tested: the options, the noise (T3 readout only), the
    register (`_blockade_envelope.recognise`), each batch row's program (`classify`), its cell
    (`allowed`), the observables the cell supports, and for a gradient run class f's knots;
-2. per batch row, refuses a program that fails the regime check (κ = 10) or whose phase step
-   fails the 1e-4 jump rule;
+2. for every batch row, before any row runs, refuses a program that fails the regime check
+   (κ = 10) or whose phase step fails the 1e-4 jump rule;
 3. evolves each row in the subspace (`_blockade`), reads it in the lab frame, and reduces
    the distribution to the observables (the readout map applied as in the full space) and
    shots.
@@ -51,8 +51,19 @@ if TYPE_CHECKING:
 
 READOUT_KEYS = frozenset({"spam.false_positive", "spam.false_negative"})
 """T3, the only noise allowed: an exact classical map on the bitstrings (round 4's Q6)."""
-TESTED_CHAINS = (8, 12, 16, 20, 24, 28)
-"""The chain sizes round 5 ran; the others in between are allowed by interpolation (D65)."""
+TESTED_CHAINS = {
+    "a": (8, 12, 16, 20, 24, 28),
+    "b": (8, 12, 16, 20, 24, 28),
+    "e": (12, 16, 20, 24),
+    "f": (8, 12, 16),
+}
+"""The chain sizes round 5 ran, per class; the others in between are allowed by interpolation
+(D65). complex64: 24 and 28."""
+TESTED_C64_CHAINS = (24, 28)
+DENSITY_ONLY = (
+    "this cell was tested in densities only (the sweeps at 25-35 atoms, and complex64, which was "
+    "compared with complex128 in densities)"
+)
 NO_ESTIMATE = (
     "no error estimate: space='blockade' shows none (round 5's P4 found the self-check isn't a "
     "bound, D64); its accuracy is the tested cell's, in docs/emulator.md"
@@ -148,7 +159,7 @@ def run(
         and (envelope.requires_grad(schedule) or envelope.any_requires_grad(readout))
     )
     batch = schedule.batch_size
-    programs = [envelope.classify(schedule, samples, b, shape) for b in range(batch)]
+    programs = [envelope.classify(schedule, b, shape, grad) for b in range(batch)]
     levels = [envelope.allowed(shape, p, single, device.type == "cuda") for p in programs]
     level = envelope.DENSITY if envelope.DENSITY in levels else envelope.ALL
     _check_request(chosen, shots, level, grad, readout)
@@ -168,20 +179,25 @@ def run(
         shape.radius,
         spec.species.c6,
     )
+    # Every row's regime check and jump rule before any row runs (a refused row k must not
+    # wait for rows 0 ... k-1).
+    drives = [
+        (samples.amplitude[b].to(device), samples.detuning[b].to(device)) for b in range(batch)
+    ]
+    gaps = [_regime(geometry, om, de, b, batch) for b, (om, de) in enumerate(drives)]
+    kicks = [
+        _kicks(geometry, p, om, de, b, batch)
+        for b, (p, (om, de)) in enumerate(zip(programs, drives, strict=True))
+    ]
     sub = engine.Subspace(geometry, device)
     dtype = engine.C64 if single else engine.C128
     rows: list[list[Any]] = [[] for _ in chosen]
     shot_rows = []
-    gaps = []
     context = contextlib.nullcontext() if grad else torch.no_grad()
     with context:
-        for b, program in enumerate(programs):
-            omega = samples.amplitude[b].to(device)
-            deff = samples.detuning[b].to(device)
-            gaps.append(_regime(geometry, omega, deff, b, batch))
-            kicks = _kicks(geometry, program, omega, deff, b, batch)
+        for b, (omega, deff) in enumerate(drives):
             chi = engine.evolve(
-                sub, omega, deff, envelope.DT, kicks=kicks, dtype=dtype, checkpointed=grad
+                sub, omega, deff, envelope.DT, kicks=kicks[b], dtype=dtype, checkpointed=grad
             )
             keys, dist = sub.distribution(chi, omega[-1], deff[-1])
             reading = SparseReadout(keys, dist, geometry.n, *readout)
@@ -198,7 +214,7 @@ def run(
             for labels, pre, post in shot_rows
         )
     used, unused = _accounting(model, False, shots is not None, notes)
-    notes += _notes(shape, programs, sub, min(gaps), level, chosen)
+    notes += _notes(shape, programs, sub, min(gaps), level, chosen, single)
     seconds = time.perf_counter() - start
     info = EngineInfo(
         method="blockade",
@@ -270,20 +286,14 @@ def _check_request(
                 "fix: weight probabilities() yourself)"
             )
         if level == envelope.DENSITY and not isinstance(o, _Density):
-            raise CapabilityError(
-                f"{o.name!r}: this cell (a sweep at 25-35 atoms) was tested in densities only; "
-                "fix: ask for density()"
-            )
+            raise CapabilityError(f"{o.name!r}: {DENSITY_ONLY}; fix: ask for density()")
         if grad and not isinstance(o, _Density):
             raise CapabilityError(
                 f"{o.name!r}: gradients in space='blockade' are tested for final densities only "
                 "(class f); fix: ask for density(), or detach the program"
             )
     if shots is not None and level == envelope.DENSITY:
-        raise CapabilityError(
-            "shots: this cell (a sweep at 25-35 atoms) was tested in densities only; fix: ask "
-            "for density()"
-        )
+        raise CapabilityError(f"shots: {DENSITY_ONLY}; fix: ask for density()")
     if grad and envelope.any_requires_grad(readout):
         raise CapabilityError(
             "gradients in space='blockade' are taken with respect to class f's knots only, not "
@@ -417,26 +427,32 @@ def _notes(
     gap: float,
     level: str,
     chosen: list[Observable],
+    single: bool,
 ) -> list[str]:
-    classes = [envelope.CLASS_NAMES[cell] for cell in sorted({p.cell for p in programs})]
+    cells = sorted({p.cell for p in programs})
+    classes = [envelope.CLASS_NAMES[cell] for cell in cells]
     notes = [
         f"space='blockade' on {shape.name}, {', '.join(classes)}: local SW3 at r_c = 2 in the "
-        f"blockade subspace (D_P = {sub.dp}, Q1 = {sub.dq}), 20 ns cells, read in the lab "
-        "frame (first-order e^-S1)",
+        f"blockade subspace (D_P = {sub.dp}, Q1 = {sub.dq}), on 20 ns cells (not the device's "
+        "4 ns clock), read in the lab frame (first-order e^-S1)",
         f"regime check: min G/(Ω·w) = {gap:.4g} (κ = {engine.KAPPA:g})",
         NO_ESTIMATE,
     ]
-    if shape.family == "chain" and shape.n not in TESTED_CHAINS:
-        notes.append(
-            f"chain {shape.n}: tested at N = 8, 12, 16, 20, 24, 28; in-between chain sizes are "
-            "allowed by interpolation"
-        )
+    if shape.family == "chain":
+        for cell in cells:
+            tested = TESTED_C64_CHAINS if single else TESTED_CHAINS[cell]
+            if shape.n not in tested:
+                listed = ", ".join(str(n) for n in tested)
+                notes.append(
+                    f"chain {shape.n}: {envelope.CLASS_NAMES[cell]} was tested at N = {listed}; "
+                    "in-between chain sizes are allowed by interpolation"
+                )
     if level == envelope.DENSITY:
-        notes.append("this cell was tested in densities only (the stored sweeps at 25-35 atoms)")
+        notes.append(DENSITY_ONLY)
     if any(isinstance(o, _Correlation) for o in chosen):
         notes.append(
-            "correlation(): the nearest-neighbour pairs are the tested ones; the other pairs "
-            "are not claimed"
+            "correlation(): the blockade graph's pairs (diagonals included on kings) are the "
+            "tested ones; the other pairs are not claimed"
         )
     if any(isinstance(o, _Projector) for o in chosen):
         notes.append("projector(): not claimed (round 5 set no pass rule for projectors)")

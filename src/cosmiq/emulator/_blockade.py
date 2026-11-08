@@ -39,6 +39,8 @@ import numpy.typing as npt
 import torch
 from torch.utils.checkpoint import checkpoint
 
+from cosmiq._errors import CapabilityError
+
 F64, F32 = torch.float64, torch.float32
 C128, C64 = torch.complex128, torch.complex64
 I64, I32 = torch.int64, torch.int32
@@ -498,7 +500,13 @@ class Subspace:
         self, chi: torch.Tensor, om: Scalar, de: Scalar, dt: float, sign: float = 1.0
     ) -> torch.Tensor:
         """One cell: chi <- exp(-i·sign·H_eff·dt) chi, in chi's precision. complex64 centres
-        the diagonal on the spectrum before the cast (`Sub4.ham`)."""
+        the diagonal on the spectrum before the cast (`Sub4.ham`), and takes Ω's drive term as
+        a constant, so it refuses an Ω that needs a gradient (it would be silently wrong)."""
+        if chi.dtype == C64 and isinstance(om, torch.Tensor) and om.requires_grad:
+            raise CapabilityError(
+                "a complex64 step takes Ω as a constant: no gradient with respect to Ω in "
+                "complex64; fix: complex128"
+            )
         d, w = self.coefficients(om, de)
         lo, hi = self.bounds(_value(om), d, w)
         shift = 0.0

@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 import torch
 
+from cosmiq import CapabilityError
 from cosmiq.emulator import _blockade as engine
 
 F64, C128 = torch.float64, torch.complex128
@@ -141,6 +142,19 @@ def test_a_gradient_through_the_state_alone() -> None:
     (grad,) = torch.autograd.grad(out.real.sum() + out.imag.sum(), [chi])
     assert grad.shape == chi.shape
     assert bool(torch.isfinite(torch.view_as_real(grad)).all())
+
+
+def test_complex64_refuses_a_gradient_with_respect_to_omega() -> None:
+    """complex64 takes Ω's drive term as a constant, so a gradient through it would be silently
+    wrong: refused (the API has no complex64 gradient cell; this is the engine's own guard)."""
+    sub = engine.Subspace(geometry(4))
+    om = torch.tensor(3.0, dtype=F64, requires_grad=True)
+    with pytest.raises(CapabilityError, match="no gradient with respect to Ω in complex64"):
+        sub.step(sub.initial(engine.C64), om, 2.0, 0.02)
+    de = torch.tensor(2.0, dtype=F64, requires_grad=True)
+    out = sub.step(sub.initial(engine.C64), 3.0, de, 0.02)  # Δ alone is fine
+    assert out.dtype == engine.C64
+    assert out.requires_grad
 
 
 def test_bessel_coefficients() -> None:
