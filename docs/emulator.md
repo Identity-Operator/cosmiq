@@ -255,10 +255,12 @@ plus three mechanisms that act during the sequence. The virtual QPU always runs 
   expectations leave lost atoms out, as they do empty sites.
 
 **Forward only, on `split`.** An input that requires grad raises FormatError ("noise='hardware'
-(T2, ramps, mid-sequence loss) is forward-only until Stage 6; for gradients use
+(T2, ramps, mid-sequence loss) takes gradients only under method='density_matrix' (exact, at
+most 10 atoms) or gradient='trajectory' (experimental, at most 6 atoms); fix: one of those, or
 noise='device'"), and so does `Emulator.vjp`; samples-only and `gradient="none"` runs, and runs
 under `torch.no_grad()`, are fine. `method="density_matrix"` (below) takes gradients under
-`"hardware"`, up to 10 atoms, and so does `gradient="trajectory"` (experimental, below). `method="auto"` resolves to `split`, and `"krylov"` and
+`"hardware"`, up to 10 atoms, and so does `gradient="trajectory"` (experimental, below), up to
+6. `method="auto"` resolves to `split`, and `"krylov"` and
 `"dense"` raise: the evolution isn't Hermitian. It never runs on Triton. Its error control runs
 on the problem without damping or jumps and fixes n_sub; the run itself is a separate one at
 that n_sub (no reuse of the kept probe: 1.5-1.6x a `"device"` run's time, measured at
@@ -319,7 +321,8 @@ integrator's `tol`. It takes every noise model, `"hardware"` included.
 ### `gradient="trajectory"`: gradients through the jumps (experimental)
 
 `cq.Emulator(gradient="trajectory")` takes gradients through `noise="hardware"`'s quantum jumps
-and losses on `split`, for up to 10 atoms. It's experimental: an unbiased estimator with a
+and losses on `split`, for up to 6 atoms: the size its gradients are tested at against
+`method="density_matrix"`'s, for T2, loss and both. It's experimental: an unbiased estimator with a
 variance of its own, which the report doesn't give; the report notes "experimental: trajectory
 gradient".
 
@@ -334,7 +337,9 @@ gradient".
   the plain mean.
 - **When.** Only with `noise="hardware"` (or a `NoiseModel(..., hardware=True)`) whose T2 or
   loss during the sequence acts; on `method="split"` or `"auto"`, `torch-kron` or `torch-ref`;
-  up to 10 atoms; in one chunk (a run that needs more is refused: fewer trajectories, or more
+  Strang only, in the record pass and the replay (`order=4` is refused); complex128 on the CPU
+  only (it's tested on CPU only: `precision="single"` and other devices are refused); up to
+  6 atoms; in one chunk (a run that needs more is refused: fewer trajectories, or more
   `max_memory`). K is 4,096 by default. Every other `gradient` still refuses `"hardware"`.
 - **Refused:** a trajectory that was due a jump with nothing in r (5a keeps its clock for a
   later cell, which the replay doesn't model; it doesn't happen for a state that depends on the

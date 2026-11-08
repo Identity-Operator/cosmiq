@@ -2,8 +2,9 @@
 features:
   - |
     ``Emulator(gradient="trajectory")`` (experimental) takes gradients through
-    ``noise="hardware"``'s quantum jumps and mid-sequence losses on ``split``, up to 10 atoms
-    (Stage 6a, contracts §A2). The run is 5a's forward, which now records each trajectory's
+    ``noise="hardware"``'s quantum jumps and mid-sequence losses on ``split``, up to 6 atoms,
+    the size it's tested at against ``method="density_matrix"``'s gradients for T2, loss and
+    both (Stage 6a, contracts §A2). The run is 5a's forward, which now records each trajectory's
     jumps and loss outcomes; a replay of the same trajectories under autograd, checkpointed per
     cell and following the record, sums each one's log p(record) (the jump clock from the
     replayed norms, the channel and atom chosen, the loss outcomes' Born probabilities), and the
@@ -16,5 +17,8 @@ other:
   - |
     ``gradient="trajectory"`` runs only with ``noise="hardware"`` (or a ``NoiseModel`` with
     ``hardware=True``) whose T2 or loss acts, on ``method="split"`` or ``"auto"`` with
-    ``torch-kron`` or ``torch-ref``; every other ``gradient`` refuses ``"hardware"`` as before.
+    ``torch-kron`` or ``torch-ref``, with Strang (``order=4`` is refused), in complex128 on the
+    CPU (it's tested on CPU only: ``precision="single"`` and other devices are refused); every
+    other ``gradient`` refuses ``"hardware"`` as before, and the refusal now names
+    ``method="density_matrix"`` and ``gradient="trajectory"``.
     The job format doesn't take it. The ramp filter keeps Ω's graph under it.

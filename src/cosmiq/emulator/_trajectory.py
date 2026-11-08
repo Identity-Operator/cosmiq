@@ -51,9 +51,11 @@ from cosmiq.emulator._contracts import (
 from cosmiq.emulator._dense import initial_state
 from cosmiq.emulator._hamiltonian import interaction_diagonal, occupation_diagonal
 
-MAX_ATOMS = 10
-"""The most atoms `gradient="trajectory"` takes: the size it's tested at against the density
-method's gradients (contracts §A2)."""
+MAX_ATOMS = 6
+"""The most atoms `gradient="trajectory"` takes: the largest N at which every exit A4.5 case
+(T2, loss and both, K = 4,096) passes against the density method's gradients. On 8 Nov 2026
+every case passed at N = 4 and 6, and T2 alone at 8; with loss, N = 8 and 10 haven't run (the
+density reference's K gradient rows take hours there), so they aren't claimed."""
 TRAJECTORIES = 4096
 """K by default under `gradient="trajectory"` (plan v4)."""
 F64 = torch.float64
