@@ -2,7 +2,8 @@
 runs on small allowed cells, and the subspace against the full space on them (a slice of exit
 B3.3, which runs on the CPU box at every family's N <= 12)."""
 
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -127,6 +128,36 @@ def test_t3_readout_is_refused_on_cuda() -> None:
         CapabilityError, match=r"T3 readout errors .* tested on the CPU, not on CUDA"
     ):
         _blockade_api._check_noise(T3, True)
+
+
+def test_the_cuda_refusals_through_the_api(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The named refusals on CUDA, in complex128 and complex64, through Emulator.run (fix audit
+    M1 and m6), on a machine without CUDA: the constructor's device check is mocked, and every
+    one of these refusals comes before anything runs on the device."""
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    double = Emulator(device="cuda", space="blockade")
+    single = Emulator(device="cuda", space="blockade", precision="single")
+    square = cq.Register.rectangular(4, 6, 4.8)
+    with pytest.raises(
+        CapabilityError, match=r"^the sweep \(class a\) on square 4x6 is refused on CUDA: "
+    ):
+        double.run(schedule(square, sweep()), spec=REF, observables=[density()])
+    stepped = sweep(phase=cq.pwc([0.0, 2.0, 4.0], [0.0, 0.1]))
+    with pytest.raises(CapabilityError, match=r"^one phase step \(class e\) on square 4x6 runs"):
+        double.run(schedule(square, stepped), spec=REF, observables=[density()])
+    with pytest.raises(
+        CapabilityError, match=r"on CUDA it was tested only inside the constant drive \(class b\)"
+    ):
+        double.run(chain(24, stepped), spec=REF, observables=[density()])
+    gradient = layout([OM, 10.0, 7.0, -40.0, 36.5, 113.0])
+    tri = cq.Register.triangular(3, 3, 4.8)
+    for emulator in (double, single):
+        with pytest.raises(
+            CapabilityError, match=r"on tri 3x3 is refused: .*densities missed the 1e-3 rule"
+        ):
+            emulator.run(schedule(tri, gradient), spec=REF, observables=[density()])
+        with pytest.raises(CapabilityError, match=r"on square 4x6 is refused: its Jacobians"):
+            emulator.run(schedule(square, gradient), spec=REF, observables=[density()])
 
 
 def test_seeds_and_devices() -> None:
@@ -279,6 +310,24 @@ def test_an_in_between_chain_and_a_batch() -> None:
     assert "trajectories=5 ignored" in notes
     single = BLOCKADE.run(chain(9, constant()), spec=REF, observables=[density()])
     torch.testing.assert_close(single.expectations["density"][0], result.expectations["density"][1])
+
+
+def test_the_in_between_chain_note_names_the_sizes_tested_there() -> None:
+    """On CUDA and in complex64 an in-between chain names the sizes the GPU session ran, not
+    the CPU's (fix audit m5)."""
+    shape = _blockade_envelope.recognise(cq.Register.chain(26, 4.8).positions, None)
+    programs = [_blockade_envelope.Program("b", drive=_blockade_envelope.CONSTANT)]
+    sub = cast(engine.Subspace, SimpleNamespace(dp=1, dq=2))
+
+    def notes(single: bool, cuda: bool) -> str:
+        level = _blockade_envelope.DENSITY if single else _blockade_envelope.ALL
+        return " ".join(_blockade_api._notes(shape, programs, sub, 20.0, level, [], single, cuda))
+
+    head = "chain 26: the constant drive (class b) was tested"
+    tail = "; in-between chain sizes are allowed by interpolation"
+    assert f"{head} at N = 8, 12, 16, 20, 24, 28{tail}" in notes(False, False)
+    assert f"{head} on CUDA at N = 24, 28{tail}" in notes(False, True)
+    assert f"{head} in complex64 on CUDA at N = 24, 28{tail}" in notes(True, True)
 
 
 def test_a_class_f_gradient_matches_finite_differences() -> None:

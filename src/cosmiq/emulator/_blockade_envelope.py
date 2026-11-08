@@ -13,8 +13,9 @@ A request is matched in three steps:
    or d, f round 4's Q1 pulse layout (the gradient class). Class c, the feature programs, is
    refused through the API: see `FEATURES_REFUSED`.
 3. **the cell** (`allowed`): the family, class, size, precision and device against the
-   table, which also says which observables the cell supports. A cell that failed a test is
-   refused by name (`REFUSED`).
+   table, which also says which observables the cell supports. A cell that failed a test, or
+   whose test wasn't run, is refused by name (`REFUSED`; on CUDA, `CUDA_REFUSED`), and on CUDA
+   a step runs only inside the base program it was tested in (`CUDA_STEP_BASES`).
 
 The numbers are round 5's (its raw records, `bench/stage6b-feasibility-5/programs5.json` and
 `results_box/results/*.json`) and the 6b exits'.
@@ -67,6 +68,8 @@ TIME_TOLERANCE = 1e-9
 sampling's own tolerance, `_schedule.DT_TOLERANCE`)."""
 SWEEP_TIMES = (0.0, 0.5, 3.5, 4.0)
 """µs: the sweep's breakpoints (the constant drive has none inside)."""
+SWEEP, CONSTANT = "sweep", "constant"
+"""A base program's drive (`Program.drive`): the sweep or the constant drive."""
 
 TRI_SHAPES = {9: (3, 3), 12: (3, 4), 16: (4, 4), 20: (4, 5), 24: (4, 6)}
 TRI_SHAPES.update({28: (4, 7), 30: (5, 6), 32: (4, 8), 35: (5, 7)})
@@ -142,7 +145,6 @@ CUDA_CELLS: Mapping[tuple[str, str], frozenset[int]] = {
     ("tri", "a"): frozenset({24, 28, 32}),
     ("tri", "b"): frozenset({24, 28, 30, 32}),
     ("tri", "e"): frozenset({24}),
-    ("square", "a"): frozenset({24}),
     ("square", "e"): frozenset({24}),
     ("kings", "d"): frozenset({24}),
     ("kings", "e"): frozenset({24}),
@@ -151,7 +153,27 @@ CUDA_CELLS: Mapping[tuple[str, str], frozenset[int]] = {
 """complex128 on CUDA: the cells the GPU session passed (production against round 5's
 prototype rerun on the same box and its stored numbers, within 1e-8; kings 4x6's gradients
 against the CPU's Jacobian), all at N >= 24; chain b 25-27 by D65. Smaller registers run on the
-CPU; tri 35, the tri sweep at 30 and the chain sweep at 25-28 weren't run on CUDA."""
+CPU; tri 35, the tri sweep at 30 and the chain sweep at 25-28 weren't run on CUDA. Square e at
+24 passed its case, but its base, the square 4x6 sweep, is refused on CUDA (`CUDA_REFUSED`), so
+it is refused all the same; a step runs only inside its tested base (`CUDA_STEP_BASES`)."""
+CUDA_REFUSED: Mapping[tuple[str, str, int], str] = {
+    ("square", "a", 24): (
+        "the GPU session ran no case of its own: its only square 4x6 case was round 5's P5 "
+        "sweep, whose branches all step the phase at 2 µs, so the sweep without a step was "
+        "compared only up to 2 µs"
+    ),
+}
+"""complex128 cells refused on CUDA by name (fix audit M1); they stay allowed on the CPU."""
+CUDA_STEP_BASES: Mapping[str, tuple[str, str]] = {
+    "chain": ("b", CONSTANT),
+    "tri": ("b", CONSTANT),
+    "square": ("a", SWEEP),
+    "kings": ("d", CONSTANT),
+}
+"""Class e on CUDA, per family: the base program (kind, drive) the GPU session's step case ran
+in (round 5's P5 at N = 24: the constant drive on chain, tri and kings, the sweep on square).
+The other base's cases weren't run on CUDA (their lane produced nothing), so a step inside it is
+refused there (fix audit m1)."""
 KINGS_ONLY_FIRST_PAIR = frozenset({"e", "f"})
 """Kings classes tested only at (4.8 µm, 3.4): the phase step (P5) and gradients (P3 FD)."""
 
@@ -163,6 +185,13 @@ CLASS_NAMES = {
     "e": "one phase step (class e)",
     "f": "the gradient layout (class f)",
 }
+BASE_NAMES: Mapping[tuple[str, str], str] = {
+    ("a", SWEEP): "the sweep (class a)",
+    ("b", CONSTANT): "the constant drive (class b)",
+    ("d", SWEEP): "the kings sweep (class d)",
+    ("d", CONSTANT): "the kings constant drive (class d)",
+}
+"""The base programs a step can sit inside, (kind, drive) -> name."""
 
 # Class f: round 4's Q1 layout (`q1.OMK`, `q1.DEK`), knot values within the tested pulses'.
 F_OMEGA_TIMES = (0.0, 0.5, 2.0, 3.5, 4.0)
@@ -325,10 +354,12 @@ def recognise(positions: Floats, blockade: str | None) -> Shape:
 @dataclass(frozen=True)
 class Program:
     """A batch row's class: `kind` is a, b, d or f; `step` is class e's δφ (inside a, b or
-    d), None otherwise."""
+    d), None otherwise; `drive` is the program a, b or d draws, `SWEEP` or `CONSTANT` (kings d
+    is either), None for f."""
 
     kind: str
     step: float | None = None
+    drive: str | None = None
 
     @property
     def cell(self) -> str:
@@ -398,9 +429,9 @@ def classify(schedule: Schedule, row: int, shape: Shape, gradient: bool = False)
         )
     layout = _near(amplitude.times, F_OMEGA_TIMES) and _near(detuning.times, F_DELTA_TIMES)
     if not (gradient and layout):
-        kind = _base(schedule, row, shape)
-        if kind is not None:
-            return Program(kind, step)
+        base = _base(schedule, row, shape)
+        if base is not None:
+            return Program(base[0], step, base[1])
     if layout:
         if step is not None:
             raise CapabilityError(
@@ -435,25 +466,32 @@ def _step(schedule: Schedule, row: int, where: str) -> float | None:
     return dphi
 
 
-def _base(schedule: Schedule, row: int, shape: Shape) -> str | None:
-    """a, b or d when the row's Ω and Δ are that class's program at every time, else None."""
+def _base(schedule: Schedule, row: int, shape: Shape) -> tuple[str, str] | None:
+    """(a, b or d, its drive) when the row's Ω and Δ are that class's program at every time,
+    else None."""
     omega = shape.omega
-    targets: list[tuple[str, Callable[[Floats], tuple[Floats, Floats]]]]
+    targets: list[tuple[str, str, Callable[[Floats], tuple[Floats, Floats]]]]
     if shape.family == "kings":
         s = kings_scale(shape.spacing, omega)
-        targets = [("d", lambda t: sweep(t, omega, s)), ("d", lambda t: constant(t, omega))]
+        targets = [
+            ("d", SWEEP, lambda t: sweep(t, omega, s)),
+            ("d", CONSTANT, lambda t: constant(t, omega)),
+        ]
     else:
-        targets = [("a", lambda t: sweep(t, omega)), ("b", lambda t: constant(t, omega))]
+        targets = [
+            ("a", SWEEP, lambda t: sweep(t, omega)),
+            ("b", CONSTANT, lambda t: constant(t, omega)),
+        ]
     amplitude, detuning = schedule.channels["amplitude"], schedule.channels["detuning"]
     # Both sides are linear between consecutive points of this union, so their largest
     # difference is at one of its points.
     t = np.union1d(np.union1d(amplitude.times, detuning.times), SWEEP_TIMES)
     om = _interp(t, amplitude.times, amplitude.values[row].detach().cpu().numpy())
     de = _interp(t, detuning.times, detuning.values[row].detach().cpu().numpy())
-    for kind, program in targets:
+    for kind, drive, program in targets:
         want_om, want_de = program(t)
         if max(np.abs(om - want_om).max(), np.abs(de - want_de).max()) <= VALUE_TOLERANCE:
-            return kind
+            return kind, drive
     return None
 
 
@@ -502,7 +540,8 @@ def _unknown(shape: Shape) -> str:
 
 def allowed(shape: Shape, program: Program, single: bool, cuda: bool) -> str:
     """The cell's observables (ALL or DENSITY), or CapabilityError naming the limit. A phase
-    step (class e) runs only inside a program that is allowed on its own at the same cell."""
+    step (class e) runs only inside a program that is allowed on its own at the same cell, and
+    on CUDA only inside the base program it was tested in."""
     if program.step is not None:
         _base_allowed(shape, program, single, cuda)
     cell = program.cell
@@ -529,19 +568,40 @@ def allowed(shape: Shape, program: Program, single: bool, cuda: bool) -> str:
                 f"{label}: complex64 (precision='single') runs only on CUDA, where it was tested"
             )
         level = c64[shape.n]
-    elif cuda and shape.n not in CUDA_CELLS.get(key, frozenset()):
-        tested = sorted(CUDA_CELLS.get(key, frozenset()))
+    elif cuda:
+        _cuda_allowed(shape, program, label)
+    return level
+
+
+def _cuda_allowed(shape: Shape, program: Program, label: str) -> None:
+    """complex128 on CUDA: a cell the GPU session passed, not refused by name, and a step only
+    inside the base program it was tested in."""
+    cell = program.cell
+    reason = CUDA_REFUSED.get((shape.family, cell, shape.n))
+    if reason is not None:
+        raise CapabilityError(f"{label} is refused on CUDA: {reason}; fix: device='cpu'")
+    tested = sorted(CUDA_CELLS.get((shape.family, cell), frozenset()))
+    if shape.n not in tested:
         where = f"at N {_listed(dict.fromkeys(tested, ALL))} only" if tested else "nowhere"
         raise CapabilityError(
             f"{label}: on CUDA it was tested {where} (the GPU session ran N >= 24); fix: "
             "device='cpu'"
         )
-    return level
+    if program.step is None:
+        return
+    base = CUDA_STEP_BASES[shape.family]
+    inside = (program.kind, program.drive or "")
+    if inside != base:
+        raise CapabilityError(
+            f"{label}: on CUDA it was tested only inside {BASE_NAMES[base]} (round 5's P5 at "
+            f"N = 24), not inside {BASE_NAMES.get(inside, CLASS_NAMES[program.kind])}; fix: "
+            "device='cpu'"
+        )
 
 
 def _base_allowed(shape: Shape, program: Program, single: bool, cuda: bool) -> None:
     try:
-        allowed(shape, Program(program.kind), single, cuda)
+        allowed(shape, Program(program.kind, drive=program.drive), single, cuda)
     except CapabilityError as error:
         raise CapabilityError(
             f"one phase step (class e) on {shape.name} runs only inside a program allowed there "

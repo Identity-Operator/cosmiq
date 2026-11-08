@@ -16,12 +16,18 @@ features:
     row passes the regime check (κ = 10) and, with a phase step, the 1e-4 jump rule before any
     row runs. Gradients of final densities with respect to the gradient layout's six knots come
     from autograd, checkpointed cell by cell. complex128 runs on the CPU at every cell, and on
-    CUDA only at the cells the GPU validation session passed (N >= 24); complex64 runs on CUDA
-    only, in densities only, at chain 24-28 (the sweep at 24 only) and tri 24, 28 and 32. T3
-    readout errors are the only noise.
+    CUDA only at the cells the GPU validation session passed (N >= 24), with a phase step only
+    inside the program it was tested in there (the constant drive on chain, tri and kings); on
+    CUDA, square 4x6's sweep and a step inside it are refused by name (the sweep had no case of
+    its own there), so nothing runs on square registers on CUDA. complex64 runs on CUDA only, in
+    densities only, at chain 24-28 (the sweep at 24 only) and tri 24, 28 and 32. T3 readout
+    errors are the only noise, and on the CPU only (refused on CUDA).
 other:
   - |
     The feature programs of round 5 (class c) aren't open through the API: they carried φ ramps
     and per-atom Ω weights, which a cosmiq program can't express (its phase is piecewise-constant,
     R16), so a local detuning is refused in ``space="blockade"``. The 20 ns step's own error was
-    measured at N <= 12 and at N = 16 only; elsewhere it is not claimed.
+    measured at N <= 12, at N = 16 (18 programs) and at N = 20 (one program: kings 4x5 at
+    (4.8 µm, Ω 3.4), the gradient layout on round 4's pulse r2) only; elsewhere it is not
+    claimed. Time and peak memory on CUDA were measured at one cap only (the chain 28 sweep in
+    complex128); at the other caps they are not measured.

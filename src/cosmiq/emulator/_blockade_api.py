@@ -58,8 +58,10 @@ TESTED_CHAINS = {
     "f": (8, 12, 16),
 }
 """The chain sizes round 5 ran, per class; the others in between are allowed by interpolation
-(D65). complex64: 24 and 28."""
-TESTED_C64_CHAINS = (24, 28)
+(D65)."""
+TESTED_CUDA_CHAINS = (24, 28)
+"""The chain sizes the GPU session ran, on CUDA in complex128 and in complex64 (the constant
+drive; the sweep and the step at 24 only)."""
 DENSITY_ONLY = (
     "this cell was tested in densities only (the sweeps at 25-35 atoms, and complex64, which was "
     "compared with complex128 in densities)"
@@ -214,7 +216,7 @@ def run(
             for labels, pre, post in shot_rows
         )
     used, unused = _accounting(model, False, shots is not None, notes)
-    notes += _notes(shape, programs, sub, min(gaps), level, chosen, single)
+    notes += _notes(shape, programs, sub, min(gaps), level, chosen, single, device.type == "cuda")
     seconds = time.perf_counter() - start
     info = EngineInfo(
         method="blockade",
@@ -433,6 +435,7 @@ def _notes(
     level: str,
     chosen: list[Observable],
     single: bool,
+    cuda: bool,
 ) -> list[str]:
     cells = sorted({p.cell for p in programs})
     classes = [envelope.CLASS_NAMES[cell] for cell in cells]
@@ -444,13 +447,14 @@ def _notes(
         NO_ESTIMATE,
     ]
     if shape.family == "chain":
+        where = " in complex64 on CUDA" if single else " on CUDA" if cuda else ""
         for cell in cells:
-            tested = TESTED_C64_CHAINS if single else TESTED_CHAINS[cell]
+            tested = TESTED_CUDA_CHAINS if single or cuda else TESTED_CHAINS[cell]
             if shape.n not in tested:
                 listed = ", ".join(str(n) for n in tested)
                 notes.append(
-                    f"chain {shape.n}: {envelope.CLASS_NAMES[cell]} was tested at N = {listed}; "
-                    "in-between chain sizes are allowed by interpolation"
+                    f"chain {shape.n}: {envelope.CLASS_NAMES[cell]} was tested{where} at N = "
+                    f"{listed}; in-between chain sizes are allowed by interpolation"
                 )
     if level == envelope.DENSITY:
         notes.append(DENSITY_ONLY)
