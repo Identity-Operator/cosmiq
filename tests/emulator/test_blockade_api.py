@@ -22,6 +22,7 @@ from cosmiq.emulator import (
     probabilities,
     projector,
 )
+from cosmiq.emulator import _blockade as engine
 from reference._schedules import spec_with
 
 REF = get("cosmiq-ref-1")
@@ -139,13 +140,13 @@ def test_every_rows_checks_come_before_any_row_runs(monkeypatch: pytest.MonkeyPa
     """A batch whose row 1 fails the regime check, or the jump rule, is refused before row 0
     evolves (M5): the checks come first for every row."""
     ran: list[int] = []
-    real = _blockade_api.engine.evolve
+    real = engine.evolve
 
     def evolve(*args: Any, **kwargs: Any) -> Any:
         ran.append(1)
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(_blockade_api.engine, "evolve", evolve)
+    monkeypatch.setattr(engine, "evolve", evolve)  # the module _blockade_api runs
     emulator = Emulator(space="blockade", blockade="kings")
     late = torch.tensor([0.0, 25.5], dtype=F64)
     hot = layout([3.4, 3.4, 3.4, -99.0, late, late])

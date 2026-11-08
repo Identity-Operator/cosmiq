@@ -328,7 +328,7 @@ class Program:
         return "e" if self.step is not None else self.kind
 
 
-def _interp(t: Floats, times: npt.ArrayLike, values: npt.ArrayLike) -> Floats:
+def _interp(t: Floats, times: Sequence[float] | Floats, values: Sequence[float] | Floats) -> Floats:
     out: Floats = np.interp(t, times, values)
     return out
 
