@@ -15,6 +15,9 @@ already applied to the other groups don't change it, since they act on both ψ a
 sweep carries ψ̄, the conjugated state, so that GEMM has no conjugate operand to copy.
 """
 
+from collections.abc import Callable
+from typing import Protocol
+
 import torch
 
 GROUP = 5
@@ -48,14 +51,28 @@ def kron_factors(u: torch.Tensor, plan: list[tuple[int, int]]) -> list[torch.Ten
     return out
 
 
+class Reduction(Protocol):
+    """G_g += λᵀ·ψ̄ over one group's spectator bits, from its [B, Y, K] views of the pair."""
+
+    def into(self, acc: torch.Tensor) -> None:
+        """Add this layer's G_g [B, K, K] to `acc` (complex128)."""
+
+
 class Cyclic:
     """A state and a spare buffer, with the views that run a plan's GEMMs between them.
 
     `state` is [R, D], or [2, B, D] for the backward sweep's pair (ψ̄, λ), whose GEMMs then
     take [2B, K, K] matrices (ψ̄'s rows first). The views are made once, so a step is only its
-    GEMMs, and for the pair its reductions."""
+    GEMMs, and for the pair its reductions: `reduction(ψ̄, λ)` per group and layout, from the
+    group's [B, Y, K] views (torch-kron's `_Reduction`, or `_triton`'s kernel)."""
 
-    def __init__(self, state: torch.Tensor, plan: list[tuple[int, int]]) -> None:
+    def __init__(
+        self,
+        state: torch.Tensor,
+        plan: list[tuple[int, int]],
+        reduction: Callable[[torch.Tensor, torch.Tensor], Reduction] | None = None,
+    ) -> None:
+        make = _Reduction if reduction is None else reduction
         self.buffers = (state, torch.empty_like(state))
         self.current = 0
         self.flips = len(plan) % 2
@@ -63,7 +80,7 @@ class Cyclic:
         rows = state.numel() // size
         order = list(range(len(plan) - 1, -1, -1))
         self.gemms: list[list[tuple[int, torch.Tensor, torch.Tensor]]] = []
-        self.reductions: list[list[_Reduction]] = []
+        self.reductions: list[list[Reduction]] = []
         for first in (0, 1):
             gemms, reductions = [], []
             for t, g in enumerate(order):
@@ -75,7 +92,7 @@ class Cyclic:
                 )
                 if state.dim() == 3:
                     view = src.view(2, state.shape[1], size // k, k)
-                    reductions.append(_Reduction(view[0], view[1]))
+                    reductions.append(make(view[0], view[1]))
             self.gemms.append(gemms)
             self.reductions.append(reductions)
 
