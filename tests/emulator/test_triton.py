@@ -602,7 +602,7 @@ def test_an_explicit_triton_gradient_has_triton_reductions_on_the_gpu(
     omega = (8.0 * torch.rand(2, 6, 14, generator=g, dtype=F64)).cuda()
     weights = torch.rand(2, 1 << 14, generator=g, dtype=F64).cuda()
     precision: Literal["single", "double"] = "single" if dtype == C64 else "double"
-    options = EngineOptions(method="split", backend="triton", precision=precision, n_sub=3)
+    options = EngineOptions(method="split", backend="triton", precision=precision, n_sub=3, order=2)
     real_gate = _triton.reduction_gate
     chosen: list[bool] = []
     grads = []
