@@ -128,7 +128,7 @@ def test_the_emulator_refuses_other_methods_and_triton(kw: dict[str, Any], messa
         Emulator(gradient="trajectory", **kw)
 
 
-def test_it_needs_t2_or_loss_under_hardware_and_at_most_ten_atoms() -> None:
+def test_it_needs_t2_or_loss_under_hardware_and_at_most_max_atoms() -> None:
     prog = program()
     message = "needs noise='hardware'"
     ramps = {k: v.value for k, v in REF.calibration.values.items() if k.startswith("ramp.")}
@@ -137,12 +137,13 @@ def test_it_needs_t2_or_loss_under_hardware_and_at_most_ten_atoms() -> None:
             strang().run(prog(), spec=REF, noise=noise, observables=[density()])
     with pytest.raises(FormatError, match=message):
         strang().run(prog(), spec=REF, noise=NoiseModel(ramps, hardware=True))
-    with pytest.raises(FormatError, match="at most 10 atoms"):
-        strang().run(program(11)(), spec=REF, noise=BOTH, observables=[density()])
+    over = _trajectory.MAX_ATOMS + 1
+    with pytest.raises(FormatError, match=f"at most {_trajectory.MAX_ATOMS} atoms"):
+        strang().run(program(over)(), spec=REF, noise=BOTH, observables=[density()])
     # Forward-only noise="hardware" is unchanged for the other gradients.
-    with pytest.raises(FormatError, match="forward-only until Stage 6"):
+    with pytest.raises(FormatError, match="takes gradients only under method='density_matrix'"):
         Emulator().run(prog(), spec=REF, noise=BOTH, observables=[density()], seed=1)
-    with pytest.raises(FormatError, match="forward-only until Stage 6"):
+    with pytest.raises(FormatError, match="takes gradients only under method='density_matrix'"):
         Emulator().vjp(prog().to_data(), [density()], {"density": np.ones((1, 2))}, noise=BOTH)
 
 
@@ -184,10 +185,10 @@ def test_the_engine_refuses_what_the_trajectory_gradient_doesnt_take() -> None:
         )
     with pytest.raises(FormatError, match="backend='triton' doesn't run damping"):
         _engine.evolve(problem, dataclasses.replace(options, backend="triton"))
-    with pytest.raises(FormatError, match="forward-only until Stage 6"):
+    with pytest.raises(FormatError, match="take gradients only under gradient='trajectory'"):
         _engine.evolve(problem, dataclasses.replace(options, gradient="auto"))
-    big, _ = recorded(rows=1, atoms=11, cells=1)
-    with pytest.raises(FormatError, match="at most 10 atoms"):
+    big, _ = recorded(rows=1, atoms=_trajectory.MAX_ATOMS + 1, cells=1)
+    with pytest.raises(FormatError, match=f"at most {_trajectory.MAX_ATOMS} atoms"):
         _engine.evolve(big, options)
     with pytest.raises(FormatError, match="record must be a Record"):
         dataclasses.replace(problem, record=object())  # type: ignore[arg-type]
@@ -250,6 +251,30 @@ def test_the_record_and_the_replay() -> None:
     assert evolution.score.dtype == F64
     assert evolution.score.shape == (64,)
     assert any(_trajectory.NOTE in n for n in evolution.info.notes)
+
+
+def test_the_record_pass_and_the_replay_are_strang(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both run Strang, the order they're tested at (audit M2): with order 4 the only one the
+    error control would weigh, the record pass still takes Strang and the replay reproduces it;
+    order=4 is refused, and so is precision='single' (tested on CPU only, in complex128)."""
+    monkeypatch.setattr(_engine, "ORDERS", (4,))
+    problem, _ = recorded()
+    evolution = _engine.evolve(problem, EngineOptions(gradient="trajectory"))
+    assert evolution.info.order == 2
+    assert any("records and replays Strang only" in n for n in evolution.info.notes)
+    fresh, _ = recorded()
+    with torch.no_grad():
+        plain = _engine.evolve(
+            dataclasses.replace(fresh, omega=fresh.omega.detach(), record=None),
+            EngineOptions(n_sub=int(evolution.info.n_sub or 0), order=2),
+        )
+    assert float((evolution.state.detach() - plain.state).abs().max()) < 1e-14
+    with pytest.raises(FormatError, match="order=4 is refused"):
+        _engine.evolve(problem, EngineOptions(gradient="trajectory", n_sub=1, order=4))
+    with pytest.raises(FormatError, match="tested on CPU only"):
+        _engine.evolve(problem, EngineOptions(gradient="trajectory", precision="single"))
+    with pytest.raises(FormatError, match="tested on CPU only"):
+        Emulator(gradient="trajectory", precision="single")
 
 
 def _expm(a: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:

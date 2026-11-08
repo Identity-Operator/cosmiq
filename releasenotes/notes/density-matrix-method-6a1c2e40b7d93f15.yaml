@@ -3,8 +3,8 @@ features:
   - |
     ``Emulator(method="density_matrix")`` evolves the density matrix, so ``noise="hardware"``'s
     T2 and mid-sequence loss are exact channels instead of quantum-jump trajectories (Stage 6a,
-    contracts §A1). Up to 12 atoms forward and 10 with a gradient, in complex128, on
-    ``torch-kron`` or ``torch-ref``. Each substep is D(τ/2)·Strang(τ)·D(τ/2) on ρ held as a
+    contracts §A1). Up to 12 atoms forward and 10 with a gradient, in complex128, on the CPU
+    (it's tested on CPU only), on ``torch-kron`` or ``torch-ref``. Each substep is D(τ/2)·Strang(τ)·D(τ/2) on ρ held as a
     2N-atom state, with D the exact single-atom relaxation and dephasing channels; the error
     control is split's, on the full problem, in the Hilbert-Schmidt norm. T2 alone runs one row
     (K = 1); T0, T1 and the lost atoms are drawn per row as before. A lost atom gets the
@@ -18,5 +18,7 @@ other:
     it; ``split``'s forward-only ``noise="hardware"`` runs still detach it, as before.
   - |
     ``method="density_matrix"`` refuses ``backend="triton"``, ``precision="single"``,
-    ``order=4``, ``gradient="adjoint"`` and ``"checkpoint"``, and ``keep_state=True``. The job
-    format and the virtual QPU don't take it.
+    ``order=4``, ``gradient="adjoint"`` and ``"checkpoint"``, ``keep_state=True``, and any
+    device but the CPU. Above its atom limits, ``run`` raises the FormatError that names the
+    limit before it estimates memory. The job format and the
+    virtual QPU don't take it.

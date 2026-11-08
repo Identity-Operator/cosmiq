@@ -173,6 +173,8 @@ def memory_estimate(
     _check_options(options)
     dtype = storage_dtype(options.precision, device)
     method = options.method
+    if method == "density_matrix":
+        _density.check_size(n_atoms, requires_grad)
     if method in ("dense", "density_matrix"):
         dtype = torch.complex128
     elif method == "auto":
@@ -231,6 +233,7 @@ def _evolve_density(
     _density.check_problem(problem, grad)
     device = problem.omega.device
     storage_dtype(options.precision, device)  # refuses "mps"
+    check_cpu(device, "method='density_matrix'")
     tol = default_tol(C128) if options.tol is None else options.tol
     if not tol >= finest_tol(C128):
         raise FormatError(f"tol must be at least {finest_tol(C128):.1e} in complex128, got {tol!r}")
@@ -312,6 +315,7 @@ def _evolve_trajectory(problem: Problem, options: EngineOptions, start: float) -
     own forward without autograd (its callback fills `problem.record`), then the replay under
     autograd at that pass's n_sub, scheme, backend and dtype, with each row's log p(record)."""
     record = cast(Record, problem.record)  # `_check_open` checked it
+    check_cpu(problem.omega.device, "gradient='trajectory'")
     with torch.no_grad():
         detached = replace(
             problem,
@@ -328,7 +332,7 @@ def _evolve_trajectory(problem: Problem, options: EngineOptions, start: float) -
             " is refused (a measure-zero event for a state that depends on the parameters)"
         )
     budget = _Memory.of(options, problem.omega.device)
-    scheme = _split.FOURTH if info.order == 4 else _split.STRANG
+    scheme = _split.STRANG  # the record pass's: `_order` and `_check_options` keep it there
     dtype = C128 if info.dtype == "complex128" else torch.complex64
     need = _memory.trajectory(
         problem.n_atoms,
@@ -402,7 +406,17 @@ def _split_or_krylov(
     )
     psi0 = initial_state(problem, dtype).detach()
     bound = _split.drive_bound(omega, detuning, local_field(problem.positions, problem.c6))
-    scheme, guesses = _order(problem, bound, tol, dtype, grad, estimator.name, budget, notes)
+    scheme, guesses = _order(
+        problem,
+        bound,
+        tol,
+        dtype,
+        grad,
+        estimator.name,
+        budget,
+        notes,
+        strang_only=options.gradient == "trajectory",
+    )
     _fits(problem, "split", estimator.name, dtype, grad, budget.limit, scheme)
     least = _split.least_n(scheme, problem.dt, bound)
     first = guesses[scheme.order]
@@ -516,13 +530,16 @@ def _order(
     backend: str,
     budget: "_Memory",
     notes: list[str],
+    *,
+    strang_only: bool = False,
 ) -> tuple[_split.Scheme, dict[int, int]]:
     """The split order, and each order's guess at its kept run's n, from the drive bound and the
     problem (`_split.guess`, at least `_split.least_n`), without probing either: the order
     guessed to cost fewer rotation layers a cell (order 4 on a tie). The cost is the first
     probe pair's two runs (`_split.pair_for`), and in a gradient run BACKWARD times the kept
     run's, the coarse one when the guess says it meets tol. Order 4 falls back to Strang when
-    only Strang fits max_memory, the budget `_fits` enforces."""
+    only Strang fits max_memory, the budget `_fits` enforces. `strang_only`
+    (`gradient="trajectory"`): Strang, the order its record pass and replay are tested at."""
     strang, fourth = _split.STRANG, _split.FOURTH
     guesses, layers = {}, {}
     for s in (strang, fourth):
@@ -534,6 +551,12 @@ def _order(
         kept = coarse if grad and guess <= coarse else fine
         guesses[s.order] = max(least, guess)
         layers[s.order] = s.stages * (coarse + fine + (BACKWARD * kept if grad else 0))
+    if strang_only:
+        notes.append(
+            f"order 2 (Strang): gradient='trajectory' records and replays Strang only; guessed"
+            f" {guesses[2]} substeps a cell"
+        )
+        return strang, guesses
     four = 4 in ORDERS and (2 not in ORDERS or layers[4] <= layers[2])
     if four and 2 in ORDERS:
         need = _need(problem, "split", backend, dtype, grad, fourth)
@@ -840,6 +863,16 @@ def _peak(device: torch.device) -> int | None:
     return None
 
 
+def check_cpu(device: torch.device, what: str) -> None:
+    """FormatError off the CPU for `what` (`method="density_matrix"`, `gradient="trajectory"`):
+    they ran only on CPUs, in complex128, so far."""
+    if device.type != "cpu":
+        raise FormatError(
+            f"{what} is tested on CPU only, not on {device.type}; fix: run it on the CPU"
+            " (device='cpu')"
+        )
+
+
 def _check_options(options: EngineOptions) -> None:
     for name, value, allowed in (
         ("method", options.method, _METHODS),
@@ -875,6 +908,7 @@ def _check_options(options: EngineOptions) -> None:
                 f" tol={options.tol!r}; fix: drop tol, or n_sub and order for the error control"
             )
     _density.check_options(options)
+    _trajectory.check_options(options)
 
 
 def _check_open(options: EngineOptions, grad: bool, problem: Problem) -> None:
@@ -882,8 +916,9 @@ def _check_open(options: EngineOptions, grad: bool, problem: Problem) -> None:
     with a gradient only under `gradient="trajectory"` (`_trajectory.check`)."""
     if grad and options.gradient != "trajectory":
         raise FormatError(
-            "damping and a per-cell callback (noise='hardware') are forward-only until Stage 6:"
-            " the problem's inputs can't require grad"
+            "damping and a per-cell callback (noise='hardware') take gradients only under"
+            " gradient='trajectory' (experimental); method='density_matrix' takes T2 and losses"
+            " as channels instead: the problem's inputs can't require grad here"
         )
     if options.method in ("krylov", "dense"):
         raise FormatError(

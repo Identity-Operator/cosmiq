@@ -44,6 +44,7 @@ from cosmiq.emulator._contracts import (
     MEASURED_R,
     RELAXATION,
     EngineInfo,
+    EngineOptions,
     Problem,
     Record,
 )
@@ -61,6 +62,24 @@ NOTE = "experimental: trajectory gradient"
 
 Events = dict[int, list[tuple[int, int, int]]]
 """Boundary k → (row, atom, kind), in the record's order."""
+
+
+def check_options(options: EngineOptions) -> None:
+    """FormatError for the options `gradient="trajectory"` doesn't take: order 4 (the record
+    pass and the replay are tested at Strang only) and complex64 (tested on CPU only, in
+    complex128)."""
+    if options.gradient != "trajectory":
+        return
+    if options.order == 4:
+        raise FormatError(
+            "gradient='trajectory' records and replays Strang only (order 2): order=4 is"
+            " refused; fix: order=2, or neither n_sub nor order"
+        )
+    if options.precision == "single":
+        raise FormatError(
+            "gradient='trajectory' is tested on CPU only, in complex128: precision='single' is"
+            " refused; fix: precision='auto' or 'double'"
+        )
 
 
 def check(problem: Problem) -> None:
@@ -83,7 +102,7 @@ def replay(problem: Problem, info: EngineInfo) -> tuple[torch.Tensor, torch.Tens
     """(ψ(T) [B, D], log p(record) [B] float64) of the record pass `info` reports, with
     autograd (the module docstring)."""
     record = cast(Record, problem.record)  # `check` checked it
-    scheme = _split.FOURTH if info.order == 4 else _split.STRANG
+    scheme = _split.STRANG  # the record pass's, always (`_engine._order`)
     n_sub = int(info.n_sub or 1)
     dtype = torch.complex128 if info.dtype == "complex128" else torch.complex64
     atoms = problem.n_atoms

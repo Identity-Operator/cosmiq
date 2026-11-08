@@ -86,8 +86,20 @@ def check_options(options: EngineOptions) -> None:
 
 def check_problem(problem: Problem, grad: bool) -> None:
     """FormatError for a problem `density_matrix` refuses: too many atoms (forward or
-    gradient), or the state vector's damping and callback in place of `channels`."""
-    atoms = problem.n_atoms
+    gradient, `check_size`), or the state vector's damping and callback in place of
+    `channels`."""
+    check_size(problem.n_atoms, grad)
+    if problem.open:
+        raise FormatError(
+            "method='density_matrix' takes T2 and losses as Problem.channels, not damping or a"
+            " per-cell callback (the state vector's forms)"
+        )
+
+
+def check_size(atoms: int, grad: bool) -> None:
+    """FormatError above `MAX_ATOMS`, or above `GRADIENT_ATOMS` with a gradient: the front
+    end and `memory_estimate` call it before they size any chunk, so that a run too large
+    always meets this error, never a MemoryError (contracts §A1)."""
     if atoms > MAX_ATOMS:
         raise FormatError(
             f"method='density_matrix' takes at most {MAX_ATOMS} atoms (rho is"
@@ -98,11 +110,6 @@ def check_problem(problem: Problem, grad: bool) -> None:
             f"method='density_matrix' takes gradients for at most {GRADIENT_ATOMS} atoms;"
             f" this problem has {atoms}, with inputs that require grad; fix: run it forward"
             " (torch.no_grad()), or with fewer atoms"
-        )
-    if problem.open:
-        raise FormatError(
-            "method='density_matrix' takes T2 and losses as Problem.channels, not damping or a"
-            " per-cell callback (the state vector's forms)"
         )
 
 
@@ -138,8 +145,10 @@ class Channel:
     each relaxing atom's transfer of its rr entries into gg. With mᵢ = (1, c, c, e) on
     (gg, gr, rg, rr) of atom i (e = e^{-Γ₁t}, c = e^{-(Γ₁/2 + Γ_φ)t}), the table is Πᵢ mᵢ, and
     after it the transfer adds (e^{Γ₁t} - 1)·rr to gg, so that each atom gets
-    rho_gg + (1 - e)·rho_rr; the atoms' channels commute. An atom whose e underflows (Γ₁t beyond
-    `EXPLICIT`) is applied on its own instead (`damp_`, `damp`)."""
+    rho_gg + (1 - e)·rho_rr; the atoms' channels commute. The table's smallest entry that a
+    transfer reads, rr on every relaxing atom, is Πᵢ eᵢ = e^{-ΣΓ₁t}: atoms are tabled while that
+    sum stays within `EXPLICIT`, and the rest are applied one by one instead (`damp_`, `damp`),
+    so that no product underflows before its transfer scales it back."""
 
     def __init__(self, problem: Problem, t: float) -> None:
         atoms = problem.n_atoms
@@ -147,15 +156,18 @@ class Channel:
         self.explicit: Factors = []
         tabled: list[tuple[int, float, float]] = []  # (atom, log c, log e)
         self.transfers: list[tuple[int, float]] = []
+        total = 0.0  # Σ Γ₁t over the tabled atoms: -log of the table's rr…rr entry
         channels = problem.channels
         if channels is not None:
             for i, (relax, dephase) in enumerate(
                 zip(channels.relaxation.tolist(), channels.dephasing.tolist(), strict=True)
             ):
-                if relax * t > EXPLICIT:
-                    self.explicit.append((i, 0.0, math.exp(-(relax / 2 + dephase) * t)))
+                coherence = -(relax / 2 + dephase) * t
+                if total + relax * t > EXPLICIT:
+                    self.explicit.append((i, math.exp(-relax * t), math.exp(coherence)))
                 elif relax > 0 or dephase > 0:
-                    tabled.append((i, -(relax / 2 + dephase) * t, -relax * t))
+                    tabled.append((i, coherence, -relax * t))
+                    total += relax * t
                     if relax > 0:
                         self.transfers.append((i, math.expm1(relax * t)))
         self.mask = None if not tabled else _table(tabled, atoms, problem.omega.device)
@@ -182,7 +194,8 @@ class Channel:
 
 
 EXPLICIT = 700.0
-"""Γ₁t above which e^{-Γ₁t} underflows towards 0 and its atom's channel isn't tabled."""
+"""The most Σ Γ₁t over the tabled atoms (`Channel`): beyond it e^{-ΣΓ₁t} nears float64's
+underflow (about e^{-708}), so the atom that would pass it goes atom by atom instead."""
 
 
 def _table(

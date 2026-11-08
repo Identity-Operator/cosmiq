@@ -264,7 +264,10 @@ def test_the_report_lists_the_hardware_keys_and_notes() -> None:
 
 def test_hardware_is_forward_only() -> None:
     model = program()
-    message = r"noise='hardware' \(T2, ramps, mid-sequence loss\) is forward-only until Stage 6"
+    message = (
+        r"noise='hardware' \(T2, ramps, mid-sequence loss\) takes gradients only under"
+        r" method='density_matrix' \(exact, at most 10 atoms\) or gradient='trajectory'"
+    )
     with pytest.raises(FormatError, match=message):
         Emulator().run(model(), observables=[density()], noise="hardware", seed=1)
     sigma = torch.tensor(0.01, dtype=F64, requires_grad=True)
@@ -319,7 +322,7 @@ def test_the_engine_refuses_an_open_problem_off_split_or_with_gradients() -> Non
         with pytest.raises(FormatError, match=message):
             _engine.evolve(problem, options)
     leaf = omega.clone().requires_grad_(True)
-    with pytest.raises(FormatError, match="forward-only until Stage 6"):
+    with pytest.raises(FormatError, match="take gradients only under gradient='trajectory'"):
         _engine.evolve(Problem(omega=leaf, **base), EngineOptions())  # type: ignore[arg-type]
     # auto: split, never krylov, and torch, never Triton.
     evolution = _engine.evolve(problem, EngineOptions())

@@ -286,9 +286,9 @@ so T2 needs no trajectories: it's the Lindblad equation of the cell model, solve
 integrator's `tol`. It takes every noise model, `"hardware"` included.
 
 - **Limits.** Up to 12 atoms forward (ρ is 268 MB a row there) and 10 with a gradient; above
-  either, FormatError names the limit. complex128 only: `precision="single"` is refused, and
-  `"auto"` is complex128 on CUDA too. CPU or CUDA, on `torch-kron` or `torch-ref`
-  (`backend="triton"` is refused). `keep_state=True` is refused (there's no ψ); `initial=` takes
+  either, FormatError names the limit, before any memory estimate. complex128 only:
+  `precision="single"` is refused. CPU only: it's tested on CPU only, so another device is
+  refused. On `torch-kron` or `torch-ref` (`backend="triton"` is refused). `keep_state=True` is refused (there's no ψ); `initial=` takes
   a state vector, which starts ρ = |ψ⟩⟨ψ| (noiseless runs, as for every method).
 - **The scheme.** ρ is held as a state of 2N "atoms" (its ket and bra bits), so a rotation layer
   is (⊗uᵢ) ⊗ (⊗ūᵢ) and the interaction phase is e^{−icτ·(V(a) − V(b))}, on `split`'s own

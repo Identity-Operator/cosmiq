@@ -203,6 +203,39 @@ def test_the_size_limits_name_themselves() -> None:
         Emulator(method="density_matrix").vjp(data, [density()], {"density": np.ones((1, 11))})
 
 
+def test_the_front_end_names_the_limits_before_it_sizes_a_chunk() -> None:
+    """Above a limit, `run` and `memory_estimate` raise the FormatError that names it,
+    whatever the memory budget: a budget too small for one row would otherwise raise a
+    MemoryError first (audit M1). Within the limits, that MemoryError doesn't advise
+    precision='single', which density_matrix refuses."""
+    tiny = Emulator(method="density_matrix", max_memory=1)
+    with pytest.raises(FormatError, match="at most 12 atoms"):
+        tiny.run(constant(chain(13), 0.004), spec=REF, observables=[density()])
+    with pytest.raises(FormatError, match="gradients for at most 10 atoms"):
+        tiny.run(program(11, targeted=False)(), spec=REF, observables=[density()])
+    for atoms, grad in ((13, False), (11, True)):
+        with pytest.raises(FormatError, match="at most"):
+            _engine.memory_estimate(
+                atoms,
+                1,
+                shared_positions=True,
+                requires_grad=grad,
+                options=options(),
+                device=torch.device("cpu"),
+            )
+    with pytest.raises(MemoryError, match="budget") as refused:
+        tiny.run(constant(chain(2), 0.004), spec=REF, observables=[density()])
+    assert "precision='single'" not in str(refused.value)
+
+
+def test_it_is_tested_on_cpu_only() -> None:
+    """density_matrix and the trajectory gradient ran only on CPUs, in complex128 (audit
+    m2): another device is refused, by name."""
+    _engine.check_cpu(torch.device("cpu"), "method='density_matrix'")
+    with pytest.raises(FormatError, match="method='density_matrix' is tested on CPU only"):
+        _engine.check_cpu(torch.device("cuda"), "method='density_matrix'")
+
+
 def test_the_contracts_extension_is_checked() -> None:
     base = problem(2, 3)
     good = Channels(torch.zeros(2, dtype=F64), torch.zeros(2, dtype=F64))
@@ -255,13 +288,20 @@ def test_keep_state_is_refused_and_initial_is_a_pure_state() -> None:
 
 @pytest.mark.parametrize(
     ("atoms", "cells", "relaxation", "dephasing"),
-    [(1, 6, 1 / 0.8, 0.0), (2, 4, 0.0, 1.0), (3, 3, 1 / 1.5, 0.5), (4, 2, 1 / 1.5, 0.5)],
+    [
+        (1, 6, 1 / 0.8, 0.0),
+        (2, 4, 0.0, 1.0),
+        (3, 3, 1 / 1.5, 0.5),
+        (4, 2, 1 / 1.5, 0.5),
+        (6, 1, 1 / 1.5, 0.5),
+    ],
 )
 def test_density_matrix_equals_lindblad(
     atoms: int, cells: int, relaxation: float, dephasing: float
 ) -> None:
-    """Exit A4.1: rho(T) within 1e-10 of the dense Lindblad reference at tol 1e-11, in the
-    Hilbert-Schmidt norm and, as a diagnostic, the trace norm; trace 1 and positive."""
+    """Exit A4.1 (N ≤ 4), and N = 6 for the trace-norm diagnostic (contracts §A1): rho(T)
+    within 1e-10 of the dense Lindblad reference at tol 1e-11, in the Hilbert-Schmidt norm and
+    the trace norm; trace 1 and positive."""
     p = problem(atoms, cells, relaxation=relaxation, dephasing=dephasing, seed=atoms)
     evolution = _engine.evolve(p, options(tol=1e-11))
     rho, ref = matrix(evolution.state), lindblad(p)
@@ -400,6 +440,31 @@ def test_the_tabled_channel_is_the_atom_by_atom_one() -> None:
     assert not none.transfers
     assert not none.explicit
     assert torch.equal(none.apply(x), x)
+
+
+def test_the_tables_product_doesnt_underflow() -> None:
+    """Two atoms at Γ₁t = 400 each: tabled together, the rr…rr entry would be e^{-800} = 0 in
+    float64, and the transfers couldn't move rho_rr,rr into gg (the trace would drop by it). The
+    second atom goes atom by atom instead, and the trace stays 1 (audit m1)."""
+    atoms, t = 2, 1.0
+    relax = torch.full((atoms,), 400.0, dtype=F64)
+    p = dataclasses.replace(
+        problem(atoms, 1), channels=Channels(relax, torch.zeros(atoms, dtype=F64))
+    )
+    channel = _density.Channel(p, t)
+    assert [i for i, _ in channel.transfers] == [0]
+    assert [i for i, *_ in channel.explicit] == [1]
+    x = torch.full((1, 16), 0.25, dtype=C128)  # |++⟩⟨++|, rho_rr,rr = 1/4
+    factors = [(i, math.exp(-400.0), math.exp(-200.0)) for i in range(atoms)]
+    expected = x.clone()
+    _density.damp_(expected, atoms, factors)
+    inplace = x.clone()
+    channel.apply_(inplace)
+    for got in (inplace, channel.apply(x)):
+        rho = matrix(got)
+        assert abs(np.trace(rho) - 1) < 1e-15
+        assert rho[0, 0].real == pytest.approx(1.0, abs=1e-15)
+        assert float((got - expected).abs().max()) < 1e-15
 
 
 def _propagator(omega: list[float], atoms: list[tuple[float, float]]) -> np.ndarray[Any, Any]:

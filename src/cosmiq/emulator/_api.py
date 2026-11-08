@@ -77,8 +77,10 @@ _GRADIENTS = ("auto", "adjoint", "checkpoint", "none", "trajectory")
 Noise = Literal["device", "hardware"] | NoiseModel | None
 
 FORWARD_ONLY = (
-    "noise='hardware' (T2, ramps, mid-sequence loss) is forward-only until Stage 6; for gradients"
-    " use noise='device'"
+    "noise='hardware' (T2, ramps, mid-sequence loss) takes gradients only under"
+    f" method='density_matrix' (exact, at most {_density.GRADIENT_ATOMS} atoms) or"
+    f" gradient='trajectory' (experimental, at most {_trajectory.MAX_ATOMS} atoms); fix: one"
+    " of those, or noise='device'"
 )
 
 
@@ -191,6 +193,7 @@ class Emulator(torch.nn.Module):
             raise FormatError(f"max_memory is a number of bytes >= 1, not {max_memory!r}")
         self.options = EngineOptions(method, backend, precision, gradient, tol, max_memory)
         _density.check_options(self.options)
+        _trajectory.check_options(self.options)
         if gradient == "trajectory" and (method in ("krylov", "dense") or backend == "triton"):
             raise FormatError(
                 "gradient='trajectory' runs on method='split' (or 'auto') with backend"
@@ -460,6 +463,11 @@ class Emulator(torch.nn.Module):
             extra += size * initial.element_size()  # each chunk's rows of it
         kept = (batch * size * 16 if keep_state else 0) + held
         n_cells = int(samples.t.shape[0])
+        if density:  # its limits name themselves before any chunk is sized (contracts §A1)
+            _density.check_size(n_atoms, grad)
+            _engine.check_cpu(device, "method='density_matrix'")
+        if trajectory and grad:
+            _engine.check_cpu(device, "gradient='trajectory'")
         chunk = self._chunk(
             n_atoms, total, n_cells, draws.positions is None, grad, device, extra, kept
         )
@@ -631,10 +639,14 @@ class Emulator(torch.nn.Module):
         if need(total) <= budget:
             return total
         if need(1) > budget:
+            complex128 = self.options.method == "density_matrix" or (
+                self.options.gradient == "trajectory"
+            )  # neither takes complex64
+            single = "" if complex128 else "use precision='single', "
             raise MemoryError(
                 f"one trajectory of {n_atoms} atoms needs about {_size(need(1))}, above the "
-                f"{_size(max(budget, 0))} budget; fix: raise max_memory, use "
-                f"precision='single', or emulate fewer atoms"
+                f"{_size(max(budget, 0))} budget; fix: raise max_memory, {single}or emulate"
+                " fewer atoms"
             )
         low, high = 1, total  # need(low) fits, need(high) doesn't
         while high - low > 1:
