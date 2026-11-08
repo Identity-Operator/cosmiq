@@ -482,7 +482,11 @@ def test_the_gradient_agrees_with_the_density_method() -> None:
                 seed=40 + group,
             )
             torch.autograd.backward(torch.nanmean(result.expectations["density"]))
-            grads.append(torch.stack([p.grad * p.detach() for p in prog.parameters()]))
+            scaled = []
+            for p in prog.parameters():
+                assert p.grad is not None
+                scaled.append(p.grad * p.detach())
+            grads.append(torch.stack(scaled))
         differences.append(grads[0] - grads[1])
     d = torch.stack(differences)
     mean, se = d.mean(0), d.std(0) / 4
