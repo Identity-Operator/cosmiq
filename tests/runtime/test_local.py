@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 import cosmiq as cq
-from cosmiq.runtime import RefusedError, _env, _local, _store, steps
+from cosmiq.runtime import RefusedError, _checkpoint, _env, _local, _store, steps
 
 from ._helpers import committed, in_thread, inside, marker_pid, status_event
 from .fixtures import toy
@@ -297,7 +297,7 @@ def test_a_file_that_breaks_the_decoder_otherwise_falls_back(
 ) -> None:
     source = tmp_path / "source"
     make_run(source, monkeypatch)
-    real = _local._checkpoint.decode
+    real = _checkpoint.decode
     calls: list[int] = []
 
     def decode(data: bytes) -> Any:
@@ -306,7 +306,7 @@ def test_a_file_that_breaks_the_decoder_otherwise_falls_back(
             raise ValueError("something a malformed file raises")
         return real(data)
 
-    monkeypatch.setattr(_local._checkpoint, "decode", decode)
+    monkeypatch.setattr(_checkpoint, "decode", decode)
     picked = _local.pick(source)
     assert picked["step"] == 3
     assert [(f["step"], f["code"]) for f in picked["fallbacks"]] == [(5, "CHECKPOINT_HEADER")]

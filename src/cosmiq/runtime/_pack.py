@@ -473,8 +473,11 @@ def _scan(
             scan.image.add(top)
         else:
             why = next(
-                (f" (it was excluded: {p}, {c})" for p, c in excluded.items()
-                 if p in (f"{top}.py", f"{top}/")),
+                (
+                    f" (it was excluded: {p}, {c})"
+                    for p, c in excluded.items()
+                    if p in (f"{top}.py", f"{top}/")
+                ),
                 "",
             )
             raise RefusedError(
