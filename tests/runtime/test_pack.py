@@ -190,7 +190,7 @@ def test_git_ignored_files_are_excluded_in_a_work_tree(project: Project) -> None
         "PKG/__init__.py": "",
         "PKG/train.py": TRAIN,
         "PKG/ignored.py": "",
-        "PKG/secrets.py": "",  # ignored by git: excluded, not refused
+        "PKG/secrets.py": "",  # on the deny-list too, which comes first
         "PKG/build/x.py": "",
         "PKG/build/link": "",
     }
@@ -203,7 +203,7 @@ def test_git_ignored_files_are_excluded_in_a_work_tree(project: Project) -> None
     assert excluded == {
         f"{project.name}/build/": "EXCLUDED_GITIGNORE",
         f"{project.name}/ignored.py": "EXCLUDED_GITIGNORE",
-        f"{project.name}/secrets.py": "EXCLUDED_GITIGNORE",
+        f"{project.name}/secrets.py": "EXCLUDED_DENYLIST",
     }
     assert package.manifest["gitignore"] == "applied"
     named = _pack.pack(project.load("PKG.train"), [f"{project.name}/ignored.py"], IMAGE)
@@ -269,6 +269,7 @@ WIDENED = [
     "app.keystore",
     "prod.tfvars",
     "local_settings.py",
+    "secrets.py",
     "api_keys.py",
     ".kube/config",
     ".docker/config.json",
@@ -291,19 +292,74 @@ def test_the_widened_deny_list(project: Project) -> None:
     assert f"{name}/sort_keys_util.py" in [f["path"] for f in package.manifest["files"]]
 
 
-def test_a_secrets_module_is_refused_by_name(project: Project) -> None:
-    files = {"PKG/__init__.py": "", "PKG/train.py": TRAIN, "PKG/Secrets.py": "TOKEN = 1\n"}
-    assert "shadow" in refused("SECRETS_MODULE", project, files, "PKG.train", ["PKG"])
-    project.write({"secrets.py": "TOKEN = 1\n"})
-    with pytest.raises(RefusedError, match="SECRETS_MODULE"):
-        _pack.pack(project.load("PKG.train"), ["secrets.py"], IMAGE)
+def test_denied_names_match_any_case_and_after_normalising(project: Project) -> None:
+    """m21: an upper-case denied name, and a `..` path that normalises to one."""
+    files = {
+        "PKG/__init__.py": "",
+        "PKG/train.py": TRAIN,
+        "PKG/ID_RSA": "k",
+        "PKG/Token.JSON": "{}",
+        ".GIT/config": "x",
+        ".git/config": "x",
+    }
+    package = project.pack(files, "PKG.train", ["PKG", ".GIT/config", "sub/../.git/config"])
+    excluded = {f["path"]: f["code"] for f in package.manifest["excluded"]}
+    excluded.pop(f"{project.name}/__pycache__/", None)
+    assert excluded == {
+        f"{project.name}/ID_RSA": "EXCLUDED_DENYLIST",
+        f"{project.name}/Token.JSON": "EXCLUDED_DENYLIST",
+        ".GIT/config": "EXCLUDED_DENYLIST",
+        ".git/config": "EXCLUDED_DENYLIST",
+    }
 
 
-def test_an_import_of_an_excluded_module_says_so(project: Project) -> None:
-    body = "def train(cfg):\n    import api_keys\n"
-    files = {"PKG/__init__.py": "", "PKG/train.py": body, "api_keys.py": "KEY = 1\n"}
-    detail = refused("NOT_IN_IMAGE", project, files, "PKG.train", ["api_keys.py"])
-    assert "excluded: api_keys.py, EXCLUDED_DENYLIST" in detail
+IMPORTS_OF_EXCLUDED = [
+    ("import secrets", "secrets.py", "secrets"),  # the stdlib's name, and a local one excluded
+    ("import PKG.secrets", "PKG/secrets.py", "PKG.secrets"),
+    ("from PKG import secrets", "PKG/secrets.py", "PKG.secrets"),
+    ("from . import secrets", "PKG/secrets.py", "PKG.secrets"),
+    ("from .credentials import KEY", "PKG/credentials.py", "PKG.credentials"),
+    ("import api_keys", "api_keys.py", "api_keys"),
+]
+
+
+@pytest.mark.parametrize(("line", "excluded", "module"), IMPORTS_OF_EXCLUDED)
+def test_an_import_of_an_excluded_module_is_refused(
+    project: Project, line: str, excluded: str, module: str
+) -> None:
+    files = {
+        "PKG/__init__.py": "",
+        "PKG/train.py": f"def train(cfg):\n    {line}\n",
+        excluded: "KEY = 1\n",
+    }
+    include = ["PKG"] if "/" in excluded else ["PKG", excluded]
+    detail = refused("NOT_IN_PACKAGE", project, files, "PKG.train", include)
+    name = project.name
+    assert f"imports {module.replace('PKG', name)}, whose file was excluded" in detail
+    assert f"({excluded.replace('PKG', name)}, EXCLUDED_DENYLIST)" in detail
+
+
+def test_which_excluded_paths_are_modules() -> None:
+    excluded = {
+        "a/__init__.py": "EXCLUDED_GITIGNORE",
+        "b/": "EXCLUDED_DENYLIST",
+        "c.txt": "EXCLUDED_DENYLIST",
+        "d/.git/": "EXCLUDED_DENYLIST",
+        "e/f.py": "EXCLUDED_DENYLIST",
+    }
+    assert _pack.excluded_modules(excluded) == {
+        "a": "a/__init__.py, EXCLUDED_GITIGNORE",
+        "b": "b/, EXCLUDED_DENYLIST",
+        "e.f": "e/f.py, EXCLUDED_DENYLIST",
+    }
+
+
+def test_the_stdlib_secrets_is_fine_and_a_guarded_import_isnt_refused(project: Project) -> None:
+    body = "import secrets\ntry:\n    import local_settings\nexcept ImportError:\n    pass\n"
+    files = {"PKG/__init__.py": "", "PKG/train.py": body + TRAIN, "local_settings.py": "X = 1\n"}
+    package = project.pack(files, "PKG.train", ["local_settings.py"])
+    assert package.manifest["imports"]["image"] == ["secrets"]
+    assert package.manifest["imports"]["optional"] == ["local_settings"]
 
 
 def test_a_deep_syntax_tree_is_scanned_or_refused_by_name(

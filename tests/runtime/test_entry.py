@@ -206,7 +206,12 @@ def test_the_early_hold_is_the_runtime_childs_only() -> None:
 def test_outside_the_function_a_sigint_only_asks_for_a_stop(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _entry._on_sigint(signal.SIGINT, None)  # no runtime process yet: nothing to do
+    _context.reset()
+    try:
+        _entry._on_sigint(signal.SIGINT, None)  # no runtime process yet: held (m19)
+        assert cosmiq._entry.held == [signal.SIGINT]
+    finally:
+        cosmiq._entry.held.clear()
     made = Run(tmp_path, monkeypatch, 0)
     process = _context.Process(made.dir, Events(None), _NoUpload())
     _context.install(process)

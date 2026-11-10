@@ -27,7 +27,7 @@ import platform
 import random
 import re
 import struct
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -128,7 +128,48 @@ def typename(value: object) -> str:
     return kind.__name__ if kind.__module__ == "builtins" else f"{kind.__module__}.{kind.__name__}"
 
 
-def _refuse_type(path: str, value: object) -> RefusedError:
+SHOWN = 80
+"""The longest key or index a refusal shows of a path, in characters."""
+
+
+class _At:
+    """A place in a tree: a chain of (parent, part), one O(1) step per level, rendered
+    (`state['a'][3]`) only when a refusal names it. So a long key over a long list costs no
+    copying (code audit M4)."""
+
+    __slots__ = ("literal", "parent", "part")
+
+    def __init__(self, parent: "_At | None", part: object, literal: bool = False) -> None:
+        self.parent = parent
+        self.part = part
+        self.literal = literal
+
+    @classmethod
+    def root(cls, name: str) -> "_At":
+        return cls(None, name, True)
+
+    def key(self, key: object) -> "_At":
+        """The child at a dict's key or a list's index."""
+        return _At(self, key)
+
+    def then(self, text: str) -> "_At":
+        """The child named by `text`, as written (".state")."""
+        return _At(self, text, True)
+
+    def __str__(self) -> str:
+        parts: list[str] = []
+        node: _At | None = self
+        while node is not None:
+            if node.literal:
+                parts.append(str(node.part))
+            else:
+                shown = repr(node.part)
+                parts.append(f"[{shown if len(shown) <= SHOWN else shown[: SHOWN - 3] + '...'}]")
+            node = node.parent
+        return "".join(reversed(parts))
+
+
+def _refuse_type(path: object, value: object) -> RefusedError:
     return RefusedError("CHECKPOINT_TYPE", f"{path} is a {typename(value)}")
 
 
@@ -258,7 +299,7 @@ class _Encoder:
         self.parts: list[bytes] = []
         self.size = 0
 
-    def add(self, data: bytes, path: str) -> int:
+    def add(self, data: bytes, path: _At) -> int:
         """Place `data` in the blob at the next 64-aligned offset (0 when it's empty)."""
         if not data:
             return 0
@@ -273,7 +314,7 @@ class _Encoder:
         self.size = offset + len(data)
         return offset
 
-    def tree(self, value: object, path: str, nest: int = 0) -> object:
+    def tree(self, value: object, path: _At, nest: int = 0) -> object:
         if nest > MAX_DEPTH:
             raise RefusedError("CHECKPOINT_TYPE", f"{path} nests deeper than {MAX_DEPTH} levels")
         if value is None or type(value) in (bool, str):
@@ -287,10 +328,10 @@ class _Encoder:
         if isinstance(value, dict):
             pairs = []
             for key, item in value.items():
-                pairs.append([self.key(key, path), self.tree(item, f"{path}[{key!r}]", nest + 1)])
+                pairs.append([self.key(key, path), self.tree(item, path.key(key), nest + 1)])
             return {"$dict": pairs}
         if isinstance(value, list | tuple) and type(value) in (list, tuple):
-            items = [self.tree(item, f"{path}[{i}]", nest + 1) for i, item in enumerate(value)]
+            items = [self.tree(item, path.key(i), nest + 1) for i, item in enumerate(value)]
             return items if type(value) is list else {"$tuple": items}
         if isinstance(value, torch.Tensor):
             return self.tensor(value, path)
@@ -302,14 +343,14 @@ class _Encoder:
             return self.torch_generator(value, path)
         raise _refuse_type(path, value)
 
-    def key(self, key: object, path: str) -> object:
+    def key(self, key: object, path: _At) -> object:
         if isinstance(key, str) and type(key) is str:
             return key
         if isinstance(key, int) and type(key) is int:
             return _int_json(key)
         raise RefusedError("CHECKPOINT_TYPE", f"{path} has a {typename(key)} key, {key!r}")
 
-    def tensor(self, value: torch.Tensor, path: str) -> object:
+    def tensor(self, value: torch.Tensor, path: _At) -> object:
         name = TORCH_NAMES.get(value.dtype)
         dense = value.layout == torch.strided and not value.is_meta and not value.is_nested
         plain = type(value) in (torch.Tensor, torch.nn.Parameter) and value.dim() <= MAX_DIMS
@@ -332,7 +373,7 @@ class _Encoder:
             }
         }
 
-    def ndarray(self, value: object, path: str) -> object:
+    def ndarray(self, value: object, path: _At) -> object:
         if type(value) is not np.ndarray and not isinstance(value, np.generic):
             raise _refuse_type(path, value)
         array = np.asarray(value)
@@ -354,7 +395,7 @@ class _Encoder:
             }
         }
 
-    def np_generator(self, value: np.random.Generator, path: str, nest: int) -> object:
+    def np_generator(self, value: np.random.Generator, path: _At, nest: int) -> object:
         bit_generator = value.bit_generator
         name = type(bit_generator).__name__
         if name not in BIT_GENERATORS or type(bit_generator) is not getattr(np.random, name):
@@ -363,17 +404,17 @@ class _Encoder:
                 f"{path} is a numpy Generator over a {typename(bit_generator)}: a checkpoint "
                 f"holds {', '.join(BIT_GENERATORS)}",
             )
-        state = self.tree(bit_generator.state, f"{path}.bit_generator.state", nest + 2)
+        state = self.tree(bit_generator.state, path.then(".bit_generator.state"), nest + 2)
         return {"$np_generator": {"bit_generator": name, "state": state}}
 
-    def torch_generator(self, value: torch.Generator, path: str) -> object:
+    def torch_generator(self, value: torch.Generator, path: _At) -> object:
         if value.device.type != "cpu":
             raise RefusedError(
                 "CHECKPOINT_TYPE",
                 f"{path} is a {value.device.type} torch.Generator: a checkpoint holds CPU "
                 "generators (each CUDA device's state is saved with the run's RNG states)",
             )
-        state = self.tensor(value.get_state(), f"{path}.get_state()")
+        state = self.tensor(value.get_state(), path.then(".get_state()"))
         return {"$torch_generator": {"device": "cpu", "state": state}}
 
 
@@ -393,8 +434,8 @@ def encode(
     `capture_rng()`'s, `header` is `header_fields()`'. CHECKPOINT_TYPE for a value of a kind
     R1.3 doesn't list, CHECKPOINT_TOO_LARGE past 32 MiB."""
     encoder = _Encoder()
-    state_tree = encoder.tree(dict(state), "state")
-    rng_tree = {key: encoder.tree(rng[key], f"rng[{key!r}]", 1) for key in RNG_KEYS}
+    state_tree = encoder.tree(dict(state), _At.root("state"))
+    rng_tree = {key: encoder.tree(rng[key], _At.root(f"rng[{key!r}]"), 1) for key in RNG_KEYS}
     doc: dict[str, object] = {"format": FORMAT}
     for key in HEADER_KEYS[1:9]:
         doc[key] = header[key]
@@ -422,7 +463,7 @@ def digest(value: object, path: str = "state") -> str:
     """The sha256 of a tree's encoding: equal for bitwise-equal trees, so the state saved at a
     boundary, the decoded checkpoint and the state restored from it can be compared."""
     encoder = _Encoder()
-    tree = encoder.tree(value, path)
+    tree = encoder.tree(value, _At.root(path))
     hasher = hashlib.sha256(_dumps(tree))
     for part in encoder.parts:
         hasher.update(part)
@@ -492,29 +533,33 @@ def decode(data: bytes) -> Checkpoint:
     _check_leaves(doc, blob_bytes)
     builder = _Builder(memoryview(data)[blob_start : blob_start + blob_bytes])
     try:
-        state = builder.build(doc["state"], "state")
-        rng = {key: builder.build(doc["rng"][key], f"rng[{key!r}]") for key in RNG_KEYS}
+        state = builder.build(doc["state"], _At.root("state"))
+        rng = {key: builder.build(doc["rng"][key], _At.root(f"rng[{key!r}]")) for key in RNG_KEYS}
     except (ValueError, TypeError, OverflowError, RuntimeError, IndexError, KeyError) as error:
         raise RefusedError("CHECKPOINT_HEADER", f"a leaf doesn't decode: {error}") from None
     header = {key: doc[key] for key in HEADER_KEYS[:10]}
     return Checkpoint(header=header, state=state, rng=rng)
 
 
+_END = object()
+_PLAIN = (bool, str, int, float)
+"""The types of a parsed JSON value that hold nothing below them (None aside)."""
+
+
 def _nesting(value: object) -> int:
-    """How deep a parsed JSON value's objects and arrays nest (the top one is 1), counted with
-    a stack, so a deep value can't overflow Python's."""
+    """How deep a parsed JSON value's objects and arrays nest (the top one is 1), walked with a
+    stack of iterators, so memory grows with the depth only (m16); it stops past MAX_DEPTH."""
     deepest = 0
-    stack: list[tuple[object, int]] = [(value, 1)]
+    stack: list[Iterator[object]] = [iter((value,))]
     while stack:
-        node, level = stack.pop()
-        if isinstance(node, dict):
-            children: Iterable[object] = node.values()
-        elif isinstance(node, list):
-            children = node
-        else:
-            continue
-        deepest = max(deepest, level)
-        stack.extend((child, level + 1) for child in children)
+        node = next(stack[-1], _END)
+        if node is _END:
+            stack.pop()
+        elif isinstance(node, dict | list):
+            stack.append(iter(node.values() if isinstance(node, dict) else node))
+            deepest = max(deepest, len(stack) - 1)
+            if deepest > MAX_DEPTH:
+                break
     return deepest
 
 
@@ -522,9 +567,11 @@ class _HeaderError(ValueError):
     """A header rule broken while checking (turned into CHECKPOINT_HEADER)."""
 
 
-def _expect(condition: bool, rule: str) -> None:
+def _expect(condition: bool, rule: str, *args: object) -> None:
+    """Raise `rule` unless `condition` holds. It's formatted with `args` (paths) only then, so a
+    check that passes builds no message."""
     if not condition:
-        raise _HeaderError(rule)
+        raise _HeaderError(rule.format(*args) if args else rule)
 
 
 def _pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -546,6 +593,8 @@ def _float(text: str) -> float:
 
 
 def _int(text: str) -> int:
+    if len(text.lstrip("-")) > 16:  # past 2**53 by its length, before int()'s conversion (m17)
+        raise ValueError(f"a plain number of {len(text)} characters is past 2**53")
     value = int(text)
     if abs(value) >= SAFE_INT:
         raise ValueError(f"{text} is a plain number past 2**53")
@@ -596,7 +645,7 @@ def _check_header(doc: object) -> None:
     )
     state = doc["state"]
     _expect(_is_tag(state, "$dict"), "state is a $dict")
-    _check_tree(state, "state")
+    _check_tree(state, _At.root("state"))
     _expect(all(type(pair[0]) is str for pair in state["$dict"]), "state's keys are strings")
     _check_rng(doc["rng"])
 
@@ -609,65 +658,68 @@ def _is_tag(node: object, tag: str) -> bool:
     return isinstance(node, dict) and tuple(node) == (tag,)
 
 
-def _check_tree(node: object, path: str) -> None:
+def _check_tree(node: object, path: _At) -> None:
     """R1.3's schema: plain JSON values, and objects that are exactly one known tag."""
-    if node is None or type(node) in (bool, str, int, float):
+    if node is None or type(node) in _PLAIN:
         return
     if isinstance(node, list):
         for i, item in enumerate(node):
-            _check_tree(item, f"{path}[{i}]")
+            if item is not None and type(item) not in _PLAIN:
+                _check_tree(item, path.key(i))
         return
     if not isinstance(node, dict) or len(node) != 1:
         raise _HeaderError(f"{path} is a value or one tag")
     ((tag, body),) = node.items()
-    _expect(tag in TAGS, f"{path} has an unknown tag {tag!r}")
+    _expect(tag in TAGS, "{0} has an unknown tag {1!r}", path, tag)
     _CHECKS[tag](body, path)
 
 
-def _check_int(body: object, path: str) -> None:
+def _check_int(body: object, path: _At) -> None:
     _expect(
         isinstance(body, str)
         and re.fullmatch(r"-?[1-9][0-9]*", body) is not None
         and len(body) <= MAX_INT_DIGITS
         and abs(int(body)) >= SAFE_INT,
-        f"{path}: a $int is the decimal of an integer of magnitude >= 2**53",
+        "{0}: a $int is the decimal of an integer of magnitude >= 2**53",
+        path,
     )
 
 
-def _check_f64(body: object, path: str) -> None:
+def _check_f64(body: object, path: _At) -> None:
     _expect(
         isinstance(body, str)
         and re.fullmatch(r"[0-9a-f]{16}", body) is not None
         and not math.isfinite(struct.unpack(">d", bytes.fromhex(body))[0]),
-        f"{path}: a $f64 is the 16 hex digits of a NaN or an infinity",
+        "{0}: a $f64 is the 16 hex digits of a NaN or an infinity",
+        path,
     )
 
 
-def _check_dict(body: object, path: str) -> None:
+def _check_dict(body: object, path: _At) -> None:
     if not isinstance(body, list):
         raise _HeaderError(f"{path}: a $dict holds a list of [key, value] pairs")
     keys: set[tuple[str, object]] = set()
     for i, pair in enumerate(body):
         if not isinstance(pair, list) or len(pair) != 2:
-            raise _HeaderError(f"{path}[{i}] is a [key, value] pair")
+            raise _HeaderError(f"{path.key(i)} is a [key, value] pair")
         key, value = pair
         if _is_tag(key, "$int"):
-            _check_int(key["$int"], f"{path}[{i}]'s key")
+            _check_int(key["$int"], path.key(i).then("'s key"))
             name: tuple[str, object] = ("int", int(key["$int"]))
         else:
-            _expect(type(key) in (str, int), f"{path}[{i}]'s key is a string or an integer")
+            _expect(type(key) in (str, int), "{0}'s key is a string or an integer", path.key(i))
             name = (type(key).__name__, key)
-        _expect(name not in keys, f"{path} has the key {name[1]!r} twice")
+        _expect(name not in keys, "{0} has the key {1!r} twice", path, name[1])
         keys.add(name)
-        _check_tree(value, f"{path}[{name[1]!r}]")
+        _check_tree(value, path.key(name[1]))
 
 
-def _check_tuple(body: object, path: str) -> None:
-    _expect(isinstance(body, list), f"{path}: a $tuple holds a list")
+def _check_tuple(body: object, path: _At) -> None:
+    _expect(isinstance(body, list), "{0}: a $tuple holds a list", path)
     _check_tree(body, path)
 
 
-def _check_array(body: object, path: str, keys: tuple[str, ...], dtypes: tuple[str, ...]) -> None:
+def _check_array(body: object, path: _At, keys: tuple[str, ...], dtypes: tuple[str, ...]) -> None:
     _expect(
         isinstance(body, dict)
         and tuple(body) == keys
@@ -677,29 +729,33 @@ def _check_array(body: object, path: str, keys: tuple[str, ...], dtypes: tuple[s
         and all(_count(n) for n in body["shape"])
         and _count(body["offset"])
         and _count(body["nbytes"]),
-        f"{path}: an array leaf holds {list(keys)}, with a known dtype, at most {MAX_DIMS} "
-        "dimensions and counts",
+        "{0}: an array leaf holds {1}, with a known dtype, at most {2} dimensions and counts",
+        path,
+        list(keys),
+        MAX_DIMS,
     )
 
 
-def _check_tensor(body: object, path: str) -> None:
+def _check_tensor(body: object, path: _At) -> None:
     _check_array(body, path, TENSOR_KEYS, tuple(TORCH_DTYPES))
     fields = cast(dict[str, Any], body)
     _expect(
         type(fields["requires_grad"]) is bool and type(fields["parameter"]) is bool,
-        f"{path}: requires_grad and parameter are booleans",
+        "{0}: requires_grad and parameter are booleans",
+        path,
     )
     _expect(
         not fields["requires_grad"] or fields["dtype"] in GRAD_DTYPES,
-        f"{path}: only floating-point and complex tensors require grad",
+        "{0}: only floating-point and complex tensors require grad",
+        path,
     )
 
 
-def _check_ndarray(body: object, path: str) -> None:
+def _check_ndarray(body: object, path: _At) -> None:
     _check_array(body, path, NDARRAY_KEYS, NUMPY_NAMES)
 
 
-def _check_np_generator(body: object, path: str) -> None:
+def _check_np_generator(body: object, path: _At) -> None:
     if (
         not isinstance(body, dict)
         or tuple(body) != ("bit_generator", "state")
@@ -708,14 +764,14 @@ def _check_np_generator(body: object, path: str) -> None:
         raise _HeaderError(
             f"{path}: a $np_generator holds bit_generator (one of {list(BIT_GENERATORS)}) and state"
         )
-    _check_tree(body["state"], f"{path}.state")
+    _check_tree(body["state"], path.then(".state"))
 
 
-def _check_torch_generator(body: object, path: str) -> None:
+def _check_torch_generator(body: object, path: _At) -> None:
     if not isinstance(body, dict) or tuple(body) != ("device", "state") or body["device"] != "cpu":
         raise _HeaderError(f"{path}: a $torch_generator holds device 'cpu' and state")
-    _check_tree(body["state"], f"{path}.state")
-    _expect(_is_bytes_tensor(body["state"]), f"{path}.state is a uint8 vector")
+    _check_tree(body["state"], path.then(".state"))
+    _expect(_is_bytes_tensor(body["state"]), "{0}.state is a uint8 vector", path)
 
 
 def _is_bytes_tensor(node: object) -> bool:
@@ -726,7 +782,7 @@ def _is_bytes_tensor(node: object) -> bool:
     return bool(body["dtype"] == "uint8" and len(body["shape"]) == 1)
 
 
-_CHECKS: dict[str, Callable[[object, str], None]] = {
+_CHECKS: dict[str, Callable[[object, _At], None]] = {
     "$int": _check_int,
     "$f64": _check_f64,
     "$dict": _check_dict,
@@ -742,7 +798,7 @@ def _check_rng(rng: object) -> None:
     if not isinstance(rng, dict) or tuple(rng) != RNG_KEYS:
         raise _HeaderError(f"rng holds {list(RNG_KEYS)} in that order")
     for key in RNG_KEYS:
-        _check_tree(rng[key], f"rng[{key!r}]")
+        _check_tree(rng[key], _At.root(f"rng[{key!r}]"))
     python = rng["python"]
     _expect(
         _is_tag(python, "$tuple")
@@ -782,11 +838,12 @@ def _check_rng(rng: object) -> None:
     )
 
 
-def _leaves(node: object, path: str) -> Iterator[tuple[str, dict[str, Any], int]]:
+def _leaves(node: object, path: _At) -> Iterator[tuple[_At, dict[str, Any], int]]:
     """Every array leaf of a checked tree: (path, its fields, its itemsize)."""
     if isinstance(node, list):
         for i, item in enumerate(node):
-            yield from _leaves(item, f"{path}[{i}]")
+            if isinstance(item, list | dict):
+                yield from _leaves(item, path.key(i))
     elif isinstance(node, dict):
         ((tag, body),) = node.items()
         if tag == "$tensor":
@@ -795,16 +852,20 @@ def _leaves(node: object, path: str) -> Iterator[tuple[str, dict[str, Any], int]
             yield path, body, np.dtype(body["dtype"]).itemsize
         elif tag == "$dict":
             for key, value in body:
-                yield from _leaves(value, f"{path}[{key!r}]")
+                if isinstance(value, list | dict):
+                    yield from _leaves(value, path.key(_key(key)))
         elif tag == "$tuple":
             yield from _leaves(body, path)
         elif tag in ("$np_generator", "$torch_generator"):
-            yield from _leaves(body["state"], f"{path}.state")
+            yield from _leaves(body["state"], path.then(".state"))
 
 
 def _check_leaves(doc: dict[str, Any], blob_bytes: int) -> None:
-    sections = [("state", doc["state"]), *((f"rng[{k!r}]", doc["rng"][k]) for k in RNG_KEYS)]
-    spans = []
+    sections = [
+        (_At.root("state"), doc["state"]),
+        *((_At.root(f"rng[{k!r}]"), doc["rng"][k]) for k in RNG_KEYS),
+    ]
+    spans: list[tuple[int, int, _At]] = []
     for name, section in sections:
         for path, body, itemsize in _leaves(section, name):
             offset, nbytes = body["offset"], body["nbytes"]
@@ -822,7 +883,7 @@ def _check_leaves(doc: dict[str, Any], blob_bytes: int) -> None:
                 )
             if nbytes:
                 spans.append((offset, offset + nbytes, path))
-    spans.sort()
+    spans.sort(key=lambda span: (span[0], span[1]))
     for (_, end, first), (start, _, second) in itertools.pairwise(spans):
         if start < end:
             raise RefusedError("CHECKPOINT_LEAF", f"{second} overlaps {first} in the blob")
@@ -834,9 +895,12 @@ class _Builder:
     def __init__(self, blob: memoryview) -> None:
         self.blob = blob
 
-    def build(self, node: object, path: str) -> Any:
+    def build(self, node: object, path: _At) -> Any:
         if isinstance(node, list):
-            return [self.build(item, f"{path}[{i}]") for i, item in enumerate(node)]
+            return [
+                item if item is None or type(item) in _PLAIN else self.build(item, path.key(i))
+                for i, item in enumerate(node)
+            ]
         if not isinstance(node, dict):
             return node
         ((tag, body),) = node.items()
@@ -845,9 +909,9 @@ class _Builder:
         if tag == "$f64":
             return struct.unpack(">d", bytes.fromhex(body))[0]
         if tag == "$dict":
-            return {_key(key): self.build(value, f"{path}[{key!r}]") for key, value in body}
+            return {_key(key): self.build(value, path.key(_key(key))) for key, value in body}
         if tag == "$tuple":
-            return tuple(self.build(item, f"{path}[{i}]") for i, item in enumerate(body))
+            return tuple(self.build(body, path))
         if tag == "$tensor":
             return self.tensor(body)
         if tag == "$ndarray":
@@ -874,18 +938,18 @@ class _Builder:
             return torch.nn.Parameter(value, requires_grad=body["requires_grad"])
         return value.requires_grad_(body["requires_grad"])
 
-    def np_generator(self, body: dict[str, Any], path: str) -> np.random.Generator:
+    def np_generator(self, body: dict[str, Any], path: _At) -> np.random.Generator:
         name = body["bit_generator"]
         generator = np.random.Generator(getattr(np.random, name)())
         try:
-            generator.bit_generator.state = self.build(body["state"], f"{path}.state")
+            generator.bit_generator.state = self.build(body["state"], path.then(".state"))
         except (TypeError, ValueError, KeyError, OverflowError) as error:
             raise RefusedError(
                 "CHECKPOINT_HEADER", f"{path}: not a {name} state ({error})"
             ) from None
         return generator
 
-    def torch_generator(self, body: dict[str, Any], path: str) -> torch.Generator:
+    def torch_generator(self, body: dict[str, Any], path: _At) -> torch.Generator:
         generator = torch.Generator()
         try:
             generator.set_state(self.tensor(body["state"]["$tensor"]))

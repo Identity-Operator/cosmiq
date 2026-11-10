@@ -44,9 +44,10 @@ SECRET = re.compile(
     re.IGNORECASE,
 )
 """Environment names the child doesn't get (R4.2, widened after the code audit)."""
-CREDENTIALED_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^/?#\s@]+@")
+CREDENTIALED_URL = re.compile(r"://[^/?#\s@]+@")
 """A value holding a URL with credentials in it (`scheme://user:password@host`, or a token as
-the user): the child doesn't get the variable."""
+the user): the child doesn't get the variable. It starts at the literal `://`, so it's linear in
+the value's length (a leading scheme pattern rescanned from every position: m18)."""
 
 
 class _NoDeps:

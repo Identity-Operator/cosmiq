@@ -61,6 +61,8 @@ def _on_sigint(signum: int, frame: object) -> None:
     process = _context.installed()
     if process is not None:
         process.stop_requested = True
+    else:  # before run() installs it: held, as during the imports, and turned into a stop (m19)
+        _early.held.append(signum)
     if _calling[0]:
         raise KeyboardInterrupt
 

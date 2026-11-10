@@ -22,7 +22,6 @@ CODES = frozenset(
         "PACK_TOO_LARGE",
         "PACK_TOO_MANY_FILES",
         "VERSION_SKEW",
-        "SECRETS_MODULE",
         "CHECKPOINT_TYPE",
         "CHECKPOINT_TOO_LARGE",
         "CHECKPOINT_TRUNCATED",

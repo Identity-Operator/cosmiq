@@ -63,6 +63,7 @@ DENY_NAMES = (
     "service-account*.json",
     "token.json",
     "local_settings.py",
+    "secrets.py",
     "*_keys.py",
     ".netrc",
     ".pypirc",
@@ -79,10 +80,7 @@ DENY_NAMES = (
 )
 """Names never packed, matched without regard to case against every component of a path (so a
 file named inside `.git`, `.ssh` or `.aws` is excluded too); the contract's list (R3.2), widened
-after the code audit."""
-SECRETS_MODULE = "secrets.py"
-"""Refused by name rather than excluded: it reads as a store of secrets, and at the root it would
-shadow the standard library's `secrets` in the run."""
+after the code audit. Code that imports an excluded module is refused (NOT_IN_PACKAGE)."""
 
 GIT_TIMEOUT = 60.0
 
@@ -120,16 +118,6 @@ def excluded_path(path: str) -> str | None:
         if code is not None:
             return code
     return None
-
-
-def _refuse_secrets_module(relative: str) -> None:
-    if PurePosixPath(relative).name.lower() == SECRETS_MODULE:
-        raise RefusedError(
-            "SECRETS_MODULE",
-            f"{relative}: a module named secrets.py reads as a store of secrets, and at the root "
-            "it would shadow the standard library's secrets; rename it, and keep secrets out of "
-            "the package (or let git ignore it)",
-        )
 
 
 def excluded_name(name: str) -> str | None:
@@ -290,7 +278,6 @@ def _walk(root: Path, top: str, selection: _Selection) -> Iterator[str]:
             if stat.S_ISDIR(_kind(root / relative, relative).st_mode):
                 dirs.append(name)
             elif name.endswith(".py"):
-                _refuse_secrets_module(relative)
                 yield relative
 
 
@@ -303,7 +290,6 @@ def _take_file(root: Path, relative: str, selection: _Selection) -> bool:
         selection.excluded[relative] = code
         return False
     _kind(root / relative, relative)
-    _refuse_secrets_module(relative)
     selection.files[relative] = root / relative
     return True
 
@@ -438,6 +424,36 @@ class _Scan:
     optional: set[str]
 
 
+def excluded_modules(excluded: dict[str, str]) -> dict[str, str]:
+    """The dotted modules (and packages) whose files were excluded: name → "path, code"."""
+    out: dict[str, str] = {}
+    for path, code in excluded.items():
+        parts = list(PurePosixPath(path.rstrip("/")).parts)
+        if not path.endswith("/"):
+            if not parts[-1].endswith(".py"):
+                continue
+            parts[-1] = parts[-1].removesuffix(".py")
+            if parts[-1] == "__init__":
+                parts.pop()
+        if parts and all(part.isidentifier() for part in parts):
+            out[".".join(parts)] = f"{path}, {code}"
+    return out
+
+
+def _imported(file: PurePosixPath, found: _Import) -> list[str]:
+    """The dotted modules an import would load: each prefix of its module, and each name it
+    takes from it (a submodule, maybe), relative ones from the importing file's package."""
+    if found.level:
+        package = list(file.parent.parts)
+        base = package[: max(0, len(package) - (found.level - 1))]
+    else:
+        base = []
+    module = [*base, *(found.module.split(".") if found.module else [])]
+    named = [[*module, name] for name in found.names if name != "*"]
+    prefixes = [".".join(module[:n]) for n in range(1, len(module) + 1)]
+    return prefixes + [".".join(parts) for parts in named]
+
+
 def _scan(
     file: str,
     data: bytes,
@@ -457,6 +473,13 @@ def _scan(
     tops = {PurePosixPath(p).parts[0].removesuffix(".py") for p in files if p.endswith(".py")}
     for found in found_imports:
         text = f"{file}:{found.line}: {'.' * found.level}{found.module or ''}"
+        gone = [m for m in _imported(PurePosixPath(file), found) if m in excluded]
+        if gone and not found.optional:
+            raise RefusedError(
+                "NOT_IN_PACKAGE",
+                f"{text} imports {gone[0]}, whose file was excluded ({excluded[gone[0]]}): the "
+                "run wouldn't have it (or would get another module of that name)",
+            )
         if found.level:
             if _resolves(PurePosixPath(file), found, files):
                 continue
@@ -472,18 +495,10 @@ def _scan(
         elif image.has(top):
             scan.image.add(top)
         else:
-            why = next(
-                (
-                    f" (it was excluded: {p}, {c})"
-                    for p, c in excluded.items()
-                    if p in (f"{top}.py", f"{top}/")
-                ),
-                "",
-            )
             raise RefusedError(
                 "NOT_IN_IMAGE",
-                f"{text}: {top} is neither in the package nor installed in the image{why} (add "
-                "its directory to include; packages can't be installed in v1)",
+                f"{text}: {top} is neither in the package nor installed in the image (add its "
+                "directory to include; packages can't be installed in v1)",
             )
 
 
@@ -507,9 +522,10 @@ def pack(function: Callable[..., object], include: Sequence[str], image: ImageMa
         contents[relative] = data
     scan = _Scan(set(), set(), set())
     names = set(contents)
+    gone = excluded_modules(selection.excluded)
     for relative, data in contents.items():
         if relative.endswith(".py"):
-            _scan(relative, data, names, image, scan, selection.excluded)
+            _scan(relative, data, names, image, scan, gone)
     manifest: dict[str, Any] = {
         "format": FORMAT,
         "entry": entry,

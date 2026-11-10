@@ -97,6 +97,17 @@ def test_the_childs_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
         shutil.rmtree(run.run_dir)
 
 
+def test_the_url_scrub_is_linear(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """m18: values of 131,072 characters (Linux's longest), letters only or after a `://`."""
+    monkeypatch.setenv("LETTERS", "a" * 131_072)
+    monkeypatch.setenv("AFTER_SCHEME", "x://" + "a" * 131_068)
+    began = time.perf_counter()
+    env = _local.child_env(tmp_path)
+    took = time.perf_counter() - began
+    assert took < 1.0, took
+    assert "LETTERS" in env and "AFTER_SCHEME" in env
+
+
 def test_cfg_and_run_dir_are_checked_first(tmp_path: Path) -> None:
     with pytest.raises(RefusedError, match="NOT_JSON"):
         toy.train.local({"x": {1, 2}})

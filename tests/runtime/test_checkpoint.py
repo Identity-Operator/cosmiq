@@ -437,6 +437,7 @@ def test_a_header_that_breaks_the_schema_is_refused(path: list[Any], value: obje
         b'{"format": NaN}',
         b'{"format": 1e400}',
         b'{"format": 9007199254740993}',
+        b'{"format": 123456789012345678901234567890}',  # refused by its length (m17)
         b'{"format": 1, "format": 2}',
     ],
 )
@@ -450,6 +451,35 @@ def test_unterminated_strings_are_refused_in_linear_time() -> None:
         began = time.perf_counter()
         refused("CHECKPOINT_HEADER", craft(text))
         assert time.perf_counter() - began < 1.0
+
+
+def long_key_over_a_long_list(scale: int) -> bytes:
+    """Code audit M4's file: a valid checkpoint whose state is one key of `scale` MiB over a list
+    of `scale` × 524,288 zeros."""
+    doc, blob = split(checkpoint({"a": [0]}))
+    doc["state"] = {"$dict": [["k" * (scale << 20), [0] * (scale * 524_288)]]}
+    return craft(doc, blob)
+
+
+def timed_load(data: bytes) -> tuple[float, object]:
+    began = time.perf_counter()
+    loaded = load_checkpoint(data)
+    return time.perf_counter() - began, loaded
+
+
+def test_a_long_key_over_a_long_list_loads_in_linear_time() -> None:
+    """M4's rules (a) and (c), fixed before the fix: the 1× file loads (or is refused by name) in
+    under 2.0 s, each of 3 times; the 4× file's time (the least of 3) is at most 6 times the 1×
+    file's (the least of 3)."""
+    one, four = long_key_over_a_long_list(1), long_key_over_a_long_list(4)
+    ones = [timed_load(one) for _ in range(3)]
+    fours = [timed_load(four) for _ in range(3)]
+    times_one, times_four = [t for t, _ in ones], [t for t, _ in fours]
+    assert all(t < 2.0 for t in times_one), times_one
+    loaded = ones[0][1]
+    assert isinstance(loaded, ck.Checkpoint)
+    assert len(loaded.state["k" * (1 << 20)]) == 524_288
+    assert min(times_four) <= 6 * min(times_one), (times_one, times_four)
 
 
 def test_a_leaf_that_doesnt_decode_is_refused_by_name(monkeypatch: pytest.MonkeyPatch) -> None:

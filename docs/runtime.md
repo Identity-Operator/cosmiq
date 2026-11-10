@@ -107,7 +107,7 @@ The root is the directory your function's top-level package (or module) is in. T
 **Excluded, and listed as such** (`EXCLUDED_DENYLIST`): any path with a component (file or
 directory, any case) named `.env*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.ppk`, `*.jks`,
 `*.keystore`, `*.tfvars`, `id_rsa*`, `id_dsa*`, `id_ecdsa*`, `id_ed25519*`, `credentials*`,
-`service-account*.json`, `token.json`, `local_settings.py`, `*_keys.py`, `.netrc`, `.pypirc`,
+`service-account*.json`, `token.json`, `local_settings.py`, `secrets.py`, `*_keys.py`, `.netrc`, `.pypirc`,
 `.npmrc`, `.pgpass`, `.htpasswd`, `.git-credentials`, `.git`, `.ssh`, `.aws`, `.kube`, `.docker` or
 `.gnupg`, so naming a file inside `.git` doesn't ship it either;
 `__pycache__` and `*.pyc` (`EXCLUDED_PYCACHE`); and, when `git` is installed and the root is in a
@@ -120,11 +120,10 @@ work tree, what git ignores (`EXCLUDED_GITIGNORE`; tracked files are never ignor
 | `NOT_A_MODULE` | the function is defined inside another, isn't its module's attribute, or isn't in a `.py` file (a notebook, the REPL) |
 | `NOT_REGULAR` | any symlink (to a file or a directory), FIFO, socket or device the walk meets |
 | `BAD_PATH` | an `include` path outside the root or absolute, a name that isn't UTF-8, a component over 255 bytes |
-| `SECRETS_MODULE` | a file named `secrets.py` that would be packed: it reads as a store of secrets, and at the root it would shadow the standard library's `secrets` (rename it, or let git ignore it) |
 | `PACK_TOO_MANY_FILES` | more than 2,000 files |
 | `PACK_TOO_LARGE` | more than 64 MiB unpacked or 16 MiB compressed |
 | `PACK_SYNTAX` | a `.py` file that doesn't parse (`path:line`) |
-| `NOT_IN_PACKAGE` | a relative import that resolves to no file of the package; an excluded entry file |
+| `NOT_IN_PACKAGE` | a relative import that resolves to no file of the package; an excluded entry file; an import, at any depth, of a module whose file was excluded (`import secrets` with a local `secrets.py`, `from pkg import credentials`), unless it's guarded |
 | `NOT_IN_IMAGE` | an import found neither in the package nor in the image |
 | `VERSION_SKEW` | this cosmiq isn't the image's |
 
@@ -223,7 +222,7 @@ device:
 
 | Device | Claim |
 | --- | --- |
-| CPU | A resumed run continues bitwise identical to an uninterrupted run started with the same seeds (Python, NumPy, torch), on the same machine, thread count and versions. Tested on the exit model (10 Nov 2026, an AMD Ryzen 7 3700X box, 2 threads, torch 2.14.1+cpu): two fresh runs of 200 steps and one stopped at step 99 and resumed, all bitwise equal in state, generators and result. Seed all three yourself (above): without that, the model's state still matched in that test, but the generators' states didn't |
+| CPU | A resumed run continues bitwise identical to an uninterrupted run started with the same seeds (Python, NumPy, torch), on the same machine, thread count and versions. Tested on the exit model, 10 Nov 2026, 2 threads a run, torch 2.14.1+cpu: two fresh runs of 200 steps and one stopped at step 99 and resumed, all bitwise equal in state, generators and result (an AMD Ryzen 7 3700X box); and the 2,000-step stops (SIGINT at steps 963, 608 and 1108), kills (SIGKILL after the commits at 699, 899 and 999, after a failed commit at 1099, and with a byte flipped in the newest checkpoint) and the plain run against `train.local`, every continued run bitwise equal to the uninterrupted one in state, generators and result (an AMD EPYC 7V12 box). Seed all three yourself (above): without that, the model's state still matched in the 200-step test, but the generators' states didn't |
 | CUDA | No claim: not tested yet. It is tested when the remote runtime first runs on a real GPU box |
 
 **Step times, measured** (so you can size a run; not a promise for your model):
