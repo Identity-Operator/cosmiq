@@ -7,6 +7,7 @@ held-out check (the estimate against the measured peak RSS) run on the gate box:
 bench/stage6c/memory_peaks.py."""
 
 import math
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -276,7 +277,7 @@ def test_the_default_budget_is_the_smaller_of_half_the_ram_and_whats_free(
     assert memory.default_budget(cpu) == 1000
     assert memory.default_budget(cuda) == 1000  # 80% of the free CUDA memory, as before
     pages = {"SC_PAGE_SIZE": 4096, "SC_AVPHYS_PAGES": 3}
-    monkeypatch.setattr(memory.os, "sysconf", lambda name: pages[name])
+    monkeypatch.setattr(os, "sysconf", lambda name: pages[name])
     meminfo.write_text("MemTotal:       1000 kB\n")  # no MemAvailable: the free pages
     assert memory.available() == 3 * 4096
     monkeypatch.setattr(memory, "MEMINFO", tmp_path / "missing")
@@ -285,7 +286,7 @@ def test_the_default_budget_is_the_smaller_of_half_the_ram_and_whats_free(
     def unsaid(name: str) -> int:
         raise ValueError(name)
 
-    monkeypatch.setattr(memory.os, "sysconf", unsaid)
+    monkeypatch.setattr(os, "sysconf", unsaid)
     assert memory.available() == sys.maxsize
 
 

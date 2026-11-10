@@ -404,7 +404,7 @@ def cell_terms(
         np.stack([om.reshape(-1), de.reshape(-1)], 1), axis=0, return_inverse=True
     )
     ks = np.array([_terms(s, float(a), float(b), dt) for a, b in pairs], dtype=np.int64)
-    return int(ks[inverse.reshape(-1)].sum()), int(ks.max(initial=0))
+    return int(ks[inverse.reshape(-1)].sum()), max(map(int, ks), default=0)
 
 
 def estimate_bytes(
