@@ -467,8 +467,8 @@ def long_key_over_a_long_list(scale: int) -> bytes:
 @contextmanager
 def untraced() -> Iterator[None]:
     """Time the decoder, not the tracer: check_all's branch coverage makes these pure-Python
-    loops about 4.5 times slower (on the gate box, under the same load: 0.73 s a load plain, 3.3 s
-    traced; bench/stage7a/box-out3/m4_cov_probe.txt). Without coverage, it does nothing."""
+    loops about 4.5 times slower (measured on the gate box, under the same load: 0.73 s a load
+    plain, 3.3 s traced). Without coverage, it does nothing."""
     measuring = coverage.Coverage.current()
     if measuring is None:
         yield
