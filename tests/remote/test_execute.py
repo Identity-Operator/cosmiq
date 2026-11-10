@@ -346,7 +346,7 @@ def test_refusals_are_error_objects() -> None:
     cases.append((off_grid, "run_error", "not a whole number of dt = 0.003 µs"))
     memory = job()
     memory["emulator"]["max_memory"] = 1
-    cases.append((memory, "run_error", "MemoryError: one trajectory"))
+    cases.append((memory, "run_error", "[ENG_MEMORY] one trajectory"))
     for doc, expected, text in cases:
         answer = execute(doc)
         assert code(answer) == expected, (answer, text)
