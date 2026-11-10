@@ -51,19 +51,8 @@ if TYPE_CHECKING:
 
 READOUT_KEYS = frozenset({"spam.false_positive", "spam.false_negative"})
 """T3, the only noise allowed: an exact classical map on the bitstrings (round 4's Q6)."""
-TESTED_CHAINS = {
-    "a": (8, 12, 16, 20, 24, 28),
-    "b": (8, 12, 16, 20, 24, 28),
-    "e": (12, 16, 20, 24),
-    "f": (8, 12, 16),
-}
-"""The chain sizes round 5 ran, per class; the others in between are allowed by interpolation
-(D65)."""
-TESTED_CUDA_CHAINS = (24, 28)
-"""The chain sizes the GPU session ran, on CUDA in complex128 and in complex64 (the constant
-drive; the sweep and the step at 24 only)."""
 DENSITY_ONLY = (
-    "this cell was tested in densities only (the sweeps at 25-35 atoms, and complex64, which was "
+    "this cell was tested in densities only (the sweeps at 28-35 atoms, and complex64, which was "
     "compared with complex128 in densities)"
 )
 NO_ESTIMATE = (
@@ -216,7 +205,7 @@ def run(
             for labels, pre, post in shot_rows
         )
     used, unused = _accounting(model, False, shots is not None, notes)
-    notes += _notes(shape, programs, sub, min(gaps), level, chosen, single, device.type == "cuda")
+    notes += _notes(shape, programs, sub, min(gaps), level, chosen)
     seconds = time.perf_counter() - start
     info = EngineInfo(
         method="blockade",
@@ -434,8 +423,6 @@ def _notes(
     gap: float,
     level: str,
     chosen: list[Observable],
-    single: bool,
-    cuda: bool,
 ) -> list[str]:
     cells = sorted({p.cell for p in programs})
     classes = [envelope.CLASS_NAMES[cell] for cell in cells]
@@ -446,16 +433,6 @@ def _notes(
         f"regime check: min G/(Ω·w) = {gap:.4g} (κ = {engine.KAPPA:g})",
         NO_ESTIMATE,
     ]
-    if shape.family == "chain":
-        where = " in complex64 on CUDA" if single else " on CUDA" if cuda else ""
-        for cell in cells:
-            tested = TESTED_CUDA_CHAINS if single or cuda else TESTED_CHAINS[cell]
-            if shape.n not in tested:
-                listed = ", ".join(str(n) for n in tested)
-                notes.append(
-                    f"chain {shape.n}: {envelope.CLASS_NAMES[cell]} was tested{where} at N = "
-                    f"{listed}; in-between chain sizes are allowed by interpolation"
-                )
     if level == envelope.DENSITY:
         notes.append(DENSITY_ONLY)
     if any(isinstance(o, _Correlation) for o in chosen):

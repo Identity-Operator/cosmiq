@@ -4,8 +4,9 @@ features:
     ``Emulator(space="blockade")``, the blockade fast mode (Stage 6b, contracts §B): local SW3 at
     r_c = 2 in the blockade subspace, one Chebyshev expansion per 20 ns cell (not the device's
     4 ns clock), read in the lab frame through the first-order e^{-S1}. It runs only on the
-    cells that were tested and passed (D64, D66): chains of 8-28 atoms, the triangular patches
-    3x3 to 5x7 and the square lattices 3x4 to 4x6 at 4.8 µm, and ``blockade="kings"`` on 3x3 to
+    cells that were tested and passed (D64, D66): chains of 8, 12, 16, 20, 24 and 28 atoms (no
+    lengths in between, D67), the triangular patches 3x3 to 5x7 and the square lattices 3x4 to
+    4x6 at 4.8 µm, and ``blockade="kings"`` on 3x3 to
     4x6 at (4.8 µm, Ω 3.4), (5.2, 2.2) and (5.6, 1.4); round 1's sweep, the constant drive, the
     kings programs, one phase step at exactly 2 µs and round 4's gradient layout, each at its
     tested sizes, precisions and observables (the table in docs/emulator.md). A program matches
@@ -20,8 +21,11 @@ features:
     inside the program it was tested in there (the constant drive on chain, tri and kings); on
     CUDA, square 4x6's sweep and a step inside it are refused by name (the sweep had no case of
     its own there), so nothing runs on square registers on CUDA. complex64 runs on CUDA only, in
-    densities only, at chain 24-28 (the sweep at 24 only) and tri 24, 28 and 32. T3 readout
-    errors are the only noise, and on the CPU only (refused on CUDA).
+    densities only, at chain 24 and 28 (the sweep at 24 only) and tri 24, 28 and 32. T3 readout
+    errors are the only noise, and on the CPU only (refused on CUDA). It runs only through
+    ``Emulator.run`` in your process: a job carries no space, so ``cq.remote`` sessions (and
+    ``cq.remote.local()``) and the ``cosmiq.remote`` PennyLane device refuse an
+    ``Emulator(space="blockade")`` with a ``RemoteError`` of code ``blockade_local_only``.
 other:
   - |
     The feature programs of round 5 (class c) aren't open through the API: they carried φ ramps

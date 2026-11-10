@@ -390,6 +390,9 @@ result = emu.run(cq.Schedule.from_drive(reg, cq.Drive(drive)), spec=device, obse
   other than 0.02, `method=`, `backend=`, `tol=` and `max_memory=` other than their defaults,
   `samples_only=True`, gradients other than `"auto"`, `"checkpoint"` or `"none"`, and a device
   whose C6 isn't 5420158.53 rad·µm⁶/µs.
+- **Only in your process:** a job carries no space, so a session (`cq.remote.session`,
+  `cq.remote.local()`) or the `cosmiq.remote` PennyLane device given `space="blockade"` refuses
+  it (`RemoteError`, code `blockade_local_only`) rather than run the full space.
 - **How a program matches a class.** As a function of time, not on the 20 ns cells: Ω and Δ
   (piecewise linear) must equal the class's within 1e-6 rad/µs at every time, whatever their
   breakpoints (they are compared at every breakpoint of either, between which both are
@@ -423,13 +426,14 @@ The contract's table, with the corrections of the 6b code audit and the GPU sess
 tri 3×3's and square 4×6's gradients refused, complex64 in densities only and without tri 30,
 and correlations named by the pairs that were tested. On CUDA, square 4×6's sweep and its step
 are refused too, and a step runs only inside the program it was tested in (the 6b fix audit).
+Chains run only at their tested lengths (D67).
 
 **Spacing:** 4.8 µm only. Kings are allowed only at its three (a µm, peak Ω rad/µs) pairs:
 (4.8, 3.4), (5.2, 2.2) and (5.6, 1.4). The 5.15–5.45 µm band is refused.
 
 **Shapes.** These are whitelists. Every atom must be within 0.01 µm (Euclidean) of its
 position, after a translation. Rotated or reflected registers don't match.
-- **chain:** N atoms in a line.
+- **chain:** N atoms in a line, N = 8, 12, 16, 20, 24 or 28 only (D67: no lengths in between).
 - **tri:** the row-offset patch, odd rows shifted by +a/2, as round 1's `tri`. Allowed shapes:
   3×3, 3×4, 4×4, 4×5, 4×6, 4×7, 5×6, 4×8 and 5×7.
 - **square:** 3×4, 4×4, 4×5 and 4×6.
@@ -458,7 +462,7 @@ position, after a translation. Rotated or reflected registers don't match.
 
 | Family (shapes) | a. sweep | b. constant | c. features | d. kings | e. one step | f. gradients | c64 (CUDA) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| chain | N 8–24, all observables†; 25–28, density only | 8–28, all† | refused | — | 12–24 | 8–16 | a at 24; b at 24–28; densities only |
+| chain (8, 12, 16, 20, 24, 28) | N 8, 12, 16, 20 and 24, all observables†; 28, density only | all six, all† | refused | — | 12, 16, 20 and 24 | 8, 12 and 16 | a at 24; b at 24 and 28; densities only |
 | tri | 9–24 all†; 28, 30, 32, 35 density only | 9–35, all† | refused | — | 12–24 | 12–16 (3×3 refused) | a and b at 24, 28 and 32; densities only |
 | square (3×4–4×6) | 12–24, all† | — | refused | — | 12–24 (on a only) | 12–20 (4×6 refused) | — |
 | kings (3×3–4×6) | — | — | refused | its three pairs, 9–24 | (4.8, 3.4), 12–24 | (4.8, 3.4), 12–24 | — |
@@ -476,15 +480,14 @@ position, after a translation. Rotated or reflected registers don't match.
 - **Refused:** T0, T1 and T2 in the subspace, and T3 on CUDA (the GPU session ran without
   readout errors).
 
-**Sizes in between (D65, chains only):** a chain size between two tested chain sizes is allowed
-in the same class, precision and observables, when every tested size in that range passed.
-Example: the constant drive at 26. **It is an interpolation, not a direct test.** The tested
-chain sizes: a at 8, 12, 16, 20, 24 (all observables) and 28 (densities); b at 8, 12, 16, 20,
-24 and 28; e at 12, 16, 20 and 24; f at 8, 12 and 16; on CUDA and in complex64, b at 24 and 28
-(a only at 24). No interpolation applies to 2D shapes.
+**Chain lengths (D67):** only the tested ones, with no interpolation between them: a at 8, 12,
+16, 20 and 24 (all observables) and 28 (densities); b at 8, 12, 16, 20, 24 and 28; e at 12, 16,
+20 and 24; f at 8, 12 and 16; on CUDA and in complex64, b at 24 and 28, and a at 24. Any other
+length is refused as an untested shape.
 
 **Refused, with named messages:** anything outside the table, including:
 - every feature program (class c) and any local detuning;
+- chains of any length but 8, 12, 16, 20, 24 and 28 (D67);
 - tri 3×3 gradients (class f): against the full space on the device's 4 ns clock its
   densities missed the 1e-3 rule (1.0022708198137997e-3, round 4's random pulse r2);
 - square 4×6 gradients (class f): their Jacobians against round 5's stored reference
@@ -504,7 +507,7 @@ chain sizes: a at 8, 12, 16, 20, 24 (all observables) and 28 (densities); b at 8
   GPU session ran neither at N < 24, nor on tri 5×7, nor the chain sweep above 24 (nor
   complex128's tri sweep at 30).
 
-**complex128 on CUDA:** chain a at 24; chain b at 24–28 (25–27 by interpolation); chain e at
+**complex128 on CUDA:** chain a at 24; chain b at 24 and 28; chain e at
 24, inside the constant drive; tri a at 24, 28 and 32; tri b at 24, 28, 30 and 32; tri e at 24,
 inside the constant drive; kings d at 24 at its three pairs; kings e at 24 at (4.8, 3.4), inside
 the kings constant drive; kings f at 24 at (4.8, 3.4). Nothing on square registers: square 4×6's
@@ -520,8 +523,8 @@ beyond the sampling SE within 1e-2, complex64 within 1e-4 of complex128.
 
 | Cell | Worst numbers (density / NN / TVD) |
 | --- | --- |
-| chain 8-28, constant drive | 3.9e-5 / 1.6e-5 / 3.2e-4 |
-| chain 8-24, sweep (28: density) | 6.1e-5 / 5.6e-5 / 1.2e-4 (28: 4.0e-5) |
+| chain 8, 12, 16, 20, 24, 28, constant drive | 3.9e-5 / 1.6e-5 / 3.2e-4 |
+| chain 8, 12, 16, 20, 24, sweep (28: density) | 6.1e-5 / 5.6e-5 / 1.2e-4 (28: 4.0e-5) |
 | tri 9-35, constant drive | 8.7e-5 / 1.3e-5 / 9.7e-4 |
 | tri 9-24, sweep (28-35: density) | 4.5e-5 / 3.7e-5 / 3.4e-5 (28-35: 5.9e-5) |
 | tri 4x8 / square 4x6 / kings 4x6 features, 20 programs each (class c: refused through the API) | 7.1e-5 / 6.8e-5 / 7.9e-5 |
@@ -551,9 +554,9 @@ pairs at 5.2 and 5.6 µm above N = 12 included), the step error is not measured,
 claimed.**
 
 **The GPU validation session** (one RTX 3090; the production code on CUDA, torch 2.14):
-- **complex128 on CUDA** (its cells above): one round 5 case of its own per cell (chain b at
-  25–27 by interpolation), every branch, run through the production engine cell by cell (not
-  through `Emulator.run`, except on kings 4×6, below): densities and NN correlations every 200 ns against round 5's stored numbers
+- **complex128 on CUDA** (its cells above): one round 5 case of its own per cell, every
+  branch, run through the production engine cell by cell (not through `Emulator.run`, except
+  on kings 4×6, below): densities and NN correlations every 200 ns against round 5's stored numbers
   within 2.5979218776228663e-14, and against round 5's prototype rerun on the same box within
   7.105427357601002e-15, the final distribution included (rule 1e-8). The phase step ran inside
   one program per family: the constant drive on chain, tri and kings, the sweep on square.
@@ -579,8 +582,7 @@ claimed.**
   complex64, gradients) the time and memory are not measured, and none is claimed.
 
 T3 readout is an exact classical map on bitstrings, checked in round 4 (full SW3, N <= 12).
-Chain sizes between the tested ones are allowed by interpolation (D65), which is not a direct
-test.
+Chains run only at the lengths tested here (D67).
 
 ## Shots
 

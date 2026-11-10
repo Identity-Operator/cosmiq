@@ -174,7 +174,9 @@ and stays inside 1 MiB, so a very large evaluation takes several jobs, sent toge
   - the client's own: `network` (no answer after the retries), `tls`, `credentials`, `bad_url`,
     `bad_response` (including a reused session of the other kind), `session_failed` (the box
     failed to boot), `session_closed`, `result_gone` (results are kept 24 hours after they are
-    first fetched), and `mismatched_result`.
+    first fetched), `mismatched_result`, and `blockade_local_only` (an
+    `Emulator(space="blockade")` given to a session or to the `cosmiq.remote` device: a job
+    carries no space, so it runs only through `Emulator.run` in your process).
 
 **Every result is checked against its job**: its `job_digest` must be the sha256 of the job's
 bytes as sent (the site serves them byte for byte), and every job view must be the awaited

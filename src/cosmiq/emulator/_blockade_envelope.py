@@ -83,10 +83,11 @@ ALL = "all"
 """A cell's observables: densities, correlations (the blockade graph's pairs claimed), the
 bitstring distribution, projectors (not claimed) and shots."""
 DENSITY = "density"
-"""A cell's observables: densities only (the stored sweeps at 25-35, which ran no P6, and
+"""A cell's observables: densities only (the stored sweeps at 28-35, which ran no P6, and
 complex64, compared with complex128 in densities only)."""
 
-_CHAIN = range(8, 29)
+CHAIN_SIZES = (8, 12, 16, 20, 24, 28)
+"""The chain lengths round 5 ran; no other length is allowed (D67: no interpolation)."""
 
 
 def _sizes(levels: Mapping[int, str], sizes: Sequence[int] | range, level: str) -> dict[int, str]:
@@ -94,12 +95,11 @@ def _sizes(levels: Mapping[int, str], sizes: Sequence[int] | range, level: str) 
 
 
 CELLS: Mapping[tuple[str, str], Mapping[int, str]] = {
-    # Chains: tested at N = 8, 12, 16, 20, 24, 28; in-between chain sizes are allowed by
-    # interpolation (D65), in the same class, precision and observables.
-    ("chain", "a"): _sizes(dict.fromkeys(range(8, 25), ALL), range(25, 29), DENSITY),
-    ("chain", "b"): dict.fromkeys(_CHAIN, ALL),
-    ("chain", "e"): dict.fromkeys(range(12, 25), ALL),
-    ("chain", "f"): dict.fromkeys(range(8, 17), ALL),
+    # Chains: only at the tested lengths (D67 drops D65's in-between sizes).
+    ("chain", "a"): _sizes(dict.fromkeys((8, 12, 16, 20, 24), ALL), (28,), DENSITY),
+    ("chain", "b"): dict.fromkeys(CHAIN_SIZES, ALL),
+    ("chain", "e"): dict.fromkeys((12, 16, 20, 24), ALL),
+    ("chain", "f"): dict.fromkeys((8, 12, 16), ALL),
     ("tri", "a"): _sizes(dict.fromkeys((9, 12, 16, 20, 24), ALL), (28, 30, 32, 35), DENSITY),
     ("tri", "b"): dict.fromkeys(TRI_SHAPES, ALL),
     ("tri", "c"): {32: ALL},
@@ -131,16 +131,16 @@ REFUSED: Mapping[tuple[str, str, int], str] = {
 (D66)."""
 C64_CELLS: Mapping[tuple[str, str], Mapping[int, str]] = {
     ("chain", "a"): {24: DENSITY},
-    ("chain", "b"): dict.fromkeys(range(24, 29), DENSITY),
+    ("chain", "b"): dict.fromkeys((24, 28), DENSITY),
     ("tri", "a"): dict.fromkeys((24, 28, 32), DENSITY),
     ("tri", "b"): dict.fromkeys((24, 28, 32), DENSITY),
 }
 """complex64 cells, on CUDA only, densities only: the cells the GPU session passed in complex64
-against complex128 (densities within 1e-4, forward-then-reverse drift within 1e-4); chain b
-25-27 by D65. Not run there, so refused: the chain sweep at 28 (and 25-27), tri 35."""
+against complex128 (densities within 1e-4, forward-then-reverse drift within 1e-4). Not run
+there, so refused: the chain sweep at 28, tri 35."""
 CUDA_CELLS: Mapping[tuple[str, str], frozenset[int]] = {
     ("chain", "a"): frozenset({24}),
-    ("chain", "b"): frozenset(range(24, 29)),
+    ("chain", "b"): frozenset({24, 28}),
     ("chain", "e"): frozenset({24}),
     ("tri", "a"): frozenset({24, 28, 32}),
     ("tri", "b"): frozenset({24, 28, 30, 32}),
@@ -152,10 +152,10 @@ CUDA_CELLS: Mapping[tuple[str, str], frozenset[int]] = {
 }
 """complex128 on CUDA: the cells the GPU session passed (production against round 5's
 prototype rerun on the same box and its stored numbers, within 1e-8; kings 4x6's gradients
-against the CPU's Jacobian), all at N >= 24; chain b 25-27 by D65. Smaller registers run on the
-CPU; tri 35, the tri sweep at 30 and the chain sweep at 25-28 weren't run on CUDA. Square e at
-24 passed its case, but its base, the square 4x6 sweep, is refused on CUDA (`CUDA_REFUSED`), so
-it is refused all the same; a step runs only inside its tested base (`CUDA_STEP_BASES`)."""
+against the CPU's Jacobian), all at N >= 24. Smaller registers run on the CPU; tri 35, the tri
+sweep at 30 and the chain sweep at 28 weren't run on CUDA. Square e at 24 passed its case, but
+its base, the square 4x6 sweep, is refused on CUDA (`CUDA_REFUSED`), so it is refused all the
+same; a step runs only inside its tested base (`CUDA_STEP_BASES`)."""
 CUDA_REFUSED: Mapping[tuple[str, str, int], str] = {
     ("square", "a", 24): (
         "the GPU session ran no case of its own: its only square 4x6 case was round 5's P5 "
@@ -308,7 +308,7 @@ def _candidates(n: int, kings: bool) -> list[tuple[str, int, int, float]]:
     if kings:
         rc = KINGS_SHAPES.get(n)
         return [("kings", *rc, a) for a, _ in KINGS_PAIRS] if rc else []
-    out = [("chain", 1, n, SPACING)] if n in _CHAIN else []
+    out = [("chain", 1, n, SPACING)] if n in CHAIN_SIZES else []
     for family, table in (("tri", TRI_SHAPES), ("square", SQUARE_SHAPES)):
         if n in table:
             out.append((family, *table[n], SPACING))
@@ -336,10 +336,10 @@ def recognise(positions: Floats, blockade: str | None) -> Shape:
         )
     else:
         allowed = (
-            "space='blockade' takes chains of 8-28 atoms (Register.chain), the triangular "
-            "patches 3x3, 3x4, 4x4, 4x5, 4x6, 4x7, 5x6, 4x8 and 5x7 (rows x columns, "
-            "Register.triangular) and the square lattices 3x4, 4x4, 4x5 and 4x6 "
-            "(Register.rectangular), all at 4.8 µm"
+            "space='blockade' takes chains of 8, 12, 16, 20, 24 or 28 atoms (Register.chain; "
+            "no lengths in between), the triangular patches 3x3, 3x4, 4x4, 4x5, 4x6, 4x7, 5x6, "
+            "4x8 and 5x7 (rows x columns, Register.triangular) and the square lattices 3x4, "
+            "4x4, 4x5 and 4x6 (Register.rectangular), all at 4.8 µm"
         )
     raise CapabilityError(
         f"this register of {n} atoms (nearest neighbours {nearest:.3f} µm{band}) isn't a "

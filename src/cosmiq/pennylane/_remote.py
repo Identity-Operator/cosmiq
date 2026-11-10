@@ -61,7 +61,7 @@ from cosmiq.pennylane._device import (
     _targeted,
 )
 from cosmiq.pennylane._operation import RydbergEvolution
-from cosmiq.remote._build import emulator_options
+from cosmiq.remote._build import emulator_options, refuse_blockade
 from cosmiq.remote._errors import RemoteError
 from cosmiq.remote._session import _Session
 
@@ -143,6 +143,7 @@ class RemoteDevice(EmulatorDevice):
         super().__init__(
             wires=wires, target=target, emulator=session.emulator if emulator is None else emulator
         )
+        refuse_blockade(self._emulator)  # a job carries no space (fix audit m8)
         self._session = session
         self._sent_spec = None if isinstance(target, str) else self.target
         self._spec_digest = _canonical.sha256(self.target.model_dump(mode="json"))

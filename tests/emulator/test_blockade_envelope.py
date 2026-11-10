@@ -66,16 +66,19 @@ def classify(
 # --- the register ------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("n", range(8, 29))
+@pytest.mark.parametrize("n", [8, 12, 16, 20, 24, 28])
 def test_every_tested_chain_is_recognised(n: int) -> None:
     shape = env.recognise(cq.Register.chain(n, 4.8).positions, None)
     assert (shape.family, shape.n, shape.name) == ("chain", n, f"chain {n}")
 
 
-@pytest.mark.parametrize("n", [1, 7, 29, 30])
-def test_chains_outside_8_to_28_are_refused(n: int) -> None:
+@pytest.mark.parametrize("n", [1, 7, 9, 10, 13, 25, 26, 27, 29, 30])
+def test_chains_of_untested_lengths_are_refused(n: int) -> None:
+    """Only the tested lengths, none in between (D67 drops D65's interpolation)."""
     with pytest.raises(
-        CapabilityError, match="isn't a tested shape: space='blockade' takes chains"
+        CapabilityError,
+        match=r"isn't a tested shape: space='blockade' takes chains of 8, 12, 16, 20, 24 or 28 "
+        r"atoms \(Register.chain; no lengths in between\)",
     ):
         env.recognise(cq.Register.chain(n, 4.8).positions, None)
 
@@ -363,10 +366,10 @@ def test_a_gradient_takes_the_layout_even_on_a_class_programs_knots() -> None:
 # --- the cells (exit B3.4: every boundary of the table) -------------------------------------
 
 EXPECTED_C128 = {
-    ("chain", "a"): {**dict.fromkeys(range(8, 25), ALL), **dict.fromkeys(range(25, 29), DENSITY)},
-    ("chain", "b"): dict.fromkeys(range(8, 29), ALL),
-    ("chain", "e"): dict.fromkeys(range(12, 25), ALL),
-    ("chain", "f"): dict.fromkeys(range(8, 17), ALL),
+    ("chain", "a"): {8: ALL, 12: ALL, 16: ALL, 20: ALL, 24: ALL, 28: DENSITY},
+    ("chain", "b"): dict.fromkeys((8, 12, 16, 20, 24, 28), ALL),
+    ("chain", "e"): dict.fromkeys((12, 16, 20, 24), ALL),
+    ("chain", "f"): dict.fromkeys((8, 12, 16), ALL),
     ("tri", "a"): {
         9: ALL,
         12: ALL,
@@ -391,18 +394,18 @@ EXPECTED_C128 = {
     ("kings", "e"): dict.fromkeys((12, 16, 20, 24), ALL),
     ("kings", "f"): dict.fromkeys((12, 16, 20, 24), ALL),
 }
-"""contracts §B2's table, written out by hand (chains with D65's in-between sizes), less tri
-3x3's and square 4x6's class f (refused by name, D66)."""
+"""contracts §B2's table, written out by hand (chains at their tested lengths only, D67), less
+tri 3x3's and square 4x6's class f (refused by name, D66)."""
 EXPECTED_C64 = {
     ("chain", "a"): {24: DENSITY},
-    ("chain", "b"): dict.fromkeys(range(24, 29), DENSITY),
+    ("chain", "b"): {24: DENSITY, 28: DENSITY},
     ("tri", "a"): {24: DENSITY, 28: DENSITY, 32: DENSITY},
     ("tri", "b"): dict.fromkeys((24, 28, 32), DENSITY),
 }
-"""complex64 on CUDA: densities only, the GPU session's passed cells (chain b 25-27 by D65)."""
+"""complex64 on CUDA: densities only, the GPU session's passed cells."""
 EXPECTED_CUDA = {
     ("chain", "a"): {24},
-    ("chain", "b"): {24, 25, 26, 27, 28},
+    ("chain", "b"): {24, 28},
     ("chain", "e"): {24},
     ("tri", "a"): {24, 28, 32},
     ("tri", "b"): {24, 28, 30, 32},
@@ -423,7 +426,7 @@ EXPECTED_CUDA_STEP = {
 }
 """Class e on CUDA: only inside the base program its GPU case stepped (fix audit m1)."""
 SIZES = {
-    "chain": list(range(8, 29)),
+    "chain": [8, 12, 16, 20, 24, 28],
     "tri": list(env.TRI_SHAPES),
     "square": list(env.SQUARE_SHAPES),
     "kings": list(env.KINGS_SHAPES),
@@ -504,7 +507,7 @@ def test_the_refusals_name_the_limit() -> None:
     chain = shape_of("chain", 20)
     with pytest.raises(
         CapabilityError,
-        match=r"gradient layout \(class f\) on chain 20: tested only at N 8-16; got N = 20",
+        match=r"gradient layout \(class f\) on chain 20: tested only at N 8, 12, 16; got N = 20",
     ):
         env.allowed(chain, Program("f"), False, False)
     with pytest.raises(CapabilityError, match="this class wasn't tested on chain registers"):

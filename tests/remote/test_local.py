@@ -4,6 +4,7 @@ paths; the size rule; and what 4a doesn't carry, refused."""
 
 import json
 import math
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -23,7 +24,7 @@ from cosmiq.emulator import (
     projector,
 )
 from cosmiq.formats import _ndarray
-from cosmiq.remote import LocalSession, RemoteError, RemoteJob, _session, execute, local
+from cosmiq.remote import LocalSession, RemoteError, RemoteJob, _build, _session, execute, local
 from cosmiq.remote._decode import decode, per_group
 from reference._schedules import amplitude, schedule
 
@@ -248,6 +249,36 @@ def test_arguments_are_checked_before_anything_is_sent() -> None:
         request(emulator="fast")  # type: ignore[arg-type]
     single = box.run(schedule_, observables=density())
     assert list(single.expectations) == ["density"]
+
+
+def test_space_blockade_is_refused_on_every_session_path() -> None:
+    """A job carries no space, so a session given Emulator(space="blockade") would run the full
+    space without a word (fix audit m8): every session path refuses it first, by its code."""
+    blockade = Emulator(space="blockade")
+    kings = Emulator(space="blockade", blockade="kings")
+    box = local()
+    with torch.no_grad():
+        schedule_ = make(2)()
+
+    def assign() -> None:
+        box.emulator = kings
+
+    attempts: list[Callable[[], object]] = [
+        lambda: local(emulator=blockade),
+        assign,
+        lambda: box.run(schedule_, emulator=blockade),
+        lambda: box.submit(schedule_, emulator=kings),
+        lambda: request(emulator=blockade),
+        lambda: _build.emulator_options(kings, "emu:gpu"),
+    ]
+    for attempt in attempts:
+        with pytest.raises(
+            RemoteError, match=r"^space='blockade' runs only in this process"
+        ) as info:
+            attempt()
+        assert info.value.code == "blockade_local_only"
+    assert box.emulator.space == "full"  # the refused emulator wasn't kept
+    assert box.run(schedule_, observables=[density()]).expectations["density"].shape == (1, 2)
 
 
 def test_dt_and_trajectories_and_diagonal_weights_are_carried() -> None:

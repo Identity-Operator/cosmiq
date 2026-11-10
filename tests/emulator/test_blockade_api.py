@@ -2,8 +2,8 @@
 runs on small allowed cells, and the subspace against the full space on them (a slice of exit
 B3.3, which runs on the CPU box at every family's N <= 12)."""
 
-from types import SimpleNamespace
-from typing import Any, cast
+import re
+from typing import Any
 
 import numpy as np
 import pytest
@@ -286,48 +286,40 @@ def test_kings_and_a_phase_step_against_the_full_space() -> None:
         assert tvd(got.expectations["probabilities"], full.expectations["probabilities"]) < 1e-2
 
 
-def test_an_in_between_chain_and_a_batch() -> None:
+def test_a_batch() -> None:
     om = torch.tensor([0.0, OM], dtype=F64)
     de = torch.tensor([-40.0, 0.0], dtype=F64)
     drive = cq.GlobalDrive(
         cq.pwl([0.0, 0.5, 3.5, 4.0], [om, OM, OM, om]), cq.pwl([0.0, 4.0], [de, -de * DM / 40.0])
     )
     result = BLOCKADE.run(
-        chain(9, drive), spec=REF, observables=[density()], trajectories=5, shots=3
+        chain(8, drive), spec=REF, observables=[density()], trajectories=5, shots=3
     )
-    assert result.expectations["density"].shape == (2, 9)
+    assert result.expectations["density"].shape == (2, 8)
     assert result.report.seed is not None  # drawn for the shots
     assert result.shots is not None
     assert len(result.shots) == 2
     notes = " ".join(result.report.notes)
-    assert (
-        "chain 9: the sweep (class a) was tested at N = 8, 12, 16, 20, 24, 28; in-between chain "
-        "sizes are allowed by interpolation" in notes
-    )
-    assert "chain 9: the constant drive (class b) was tested at N = 8, 12" in notes
+    assert "interpolation" not in notes
     assert "20 ns cells (not the device's 4 ns clock)" in notes
     assert "the sweep (class a), the constant drive (class b)" in notes
     assert "trajectories=5 ignored" in notes
-    single = BLOCKADE.run(chain(9, constant()), spec=REF, observables=[density()])
+    single = BLOCKADE.run(chain(8, constant()), spec=REF, observables=[density()])
     torch.testing.assert_close(single.expectations["density"][0], result.expectations["density"][1])
 
 
-def test_the_in_between_chain_note_names_the_sizes_tested_there() -> None:
-    """On CUDA and in complex64 an in-between chain names the sizes the GPU session ran, not
-    the CPU's (fix audit m5)."""
-    shape = _blockade_envelope.recognise(cq.Register.chain(26, 4.8).positions, None)
-    programs = [_blockade_envelope.Program("b", drive=_blockade_envelope.CONSTANT)]
-    sub = cast(engine.Subspace, SimpleNamespace(dp=1, dq=2))
-
-    def notes(single: bool, cuda: bool) -> str:
-        level = _blockade_envelope.DENSITY if single else _blockade_envelope.ALL
-        return " ".join(_blockade_api._notes(shape, programs, sub, 20.0, level, [], single, cuda))
-
-    head = "chain 26: the constant drive (class b) was tested"
-    tail = "; in-between chain sizes are allowed by interpolation"
-    assert f"{head} at N = 8, 12, 16, 20, 24, 28{tail}" in notes(False, False)
-    assert f"{head} on CUDA at N = 24, 28{tail}" in notes(False, True)
-    assert f"{head} in complex64 on CUDA at N = 24, 28{tail}" in notes(True, True)
+def test_chains_run_only_at_their_tested_lengths(monkeypatch: pytest.MonkeyPatch) -> None:
+    """D67 drops D65's in-between chain sizes: a chain runs only at a length round 5 ran, on the
+    CPU, on CUDA and in complex64 (the device check mocked: the refusal comes first)."""
+    tested = "takes chains of 8, 12, 16, 20, 24 or 28 atoms (Register.chain; no lengths in between)"
+    for n in (9, 26):
+        with pytest.raises(CapabilityError, match=re.escape(tested)):
+            BLOCKADE.run(chain(n, constant()), spec=REF, observables=[density()])
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    double = Emulator(device="cuda", space="blockade")
+    for emulator in (double, Emulator(device="cuda", space="blockade", precision="single")):
+        with pytest.raises(CapabilityError, match=re.escape(tested)):
+            emulator.run(chain(26, constant()), spec=REF, observables=[density()])
 
 
 def test_a_class_f_gradient_matches_finite_differences() -> None:

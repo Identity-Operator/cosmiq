@@ -32,6 +32,7 @@ from cosmiq.emulator._observables import (
     _Projector,
 )
 from cosmiq.formats import _canonical, _document, _jobs, _ndarray
+from cosmiq.remote._errors import RemoteError
 
 Target = Literal[
     "emu:cpu", "emu:gpu", "vqpu:cosmiq-ref-1", "vqpu:cosmiq-ref-1-ideal", "vqpu:cosmiq-ref-1-future"
@@ -209,9 +210,28 @@ def build(
     )
 
 
+BLOCKADE_LOCAL_ONLY = "blockade_local_only"
+"""RemoteError's code for an Emulator(space="blockade") given to a session (fix audit m8)."""
+
+
+def refuse_blockade(emulator: Emulator) -> None:
+    """A job carries no `space` or `blockade`, so a session (remote or `local()`) would run the
+    full space without a word: `space="blockade"` is refused on every session path."""
+    if emulator.space != "full" or emulator.blockade is not None:
+        raise RemoteError(
+            f"space={emulator.space!r} runs only in this process, through Emulator.run: a "
+            "session's job (remote or local()) carries no space, so the box would run the full "
+            "space instead; fix: run Emulator(space='blockade') here, or give the session an "
+            "Emulator with space='full'",
+            code=BLOCKADE_LOCAL_ONLY,
+        )
+
+
 def emulator_options(emulator: Emulator, target: Target) -> dict[str, Any]:
     """A job's `emulator` section: the options as the box will run them, `precision="auto"`
-    resolved as the box would (double on the CPU, single on CUDA)."""
+    resolved as the box would (double on the CPU, single on CUDA). `space="blockade"` is
+    refused (`refuse_blockade`): the section has no field for it."""
+    refuse_blockade(emulator)
     options = emulator.options
     precision = options.precision
     if precision == "auto":
