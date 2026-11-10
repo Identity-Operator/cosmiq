@@ -500,6 +500,34 @@ def test_a_long_key_over_a_long_list_loads_in_linear_time() -> None:
     assert min(times_four) <= 6 * min(times_one), (times_one, times_four)
 
 
+def long_key_over_containers(scale: int, kind: str) -> bytes:
+    """7a code audit m24's files: one key of `scale` MiB over items that are containers, so the
+    path branches run for every item: `scale` x 131,072 empty lists, or a `$dict` of `scale` x
+    65,536 pairs (fewer: a pair is longer, and the 4-MiB file must stay under 32 MiB)."""
+    doc, blob = split(checkpoint({"a": [0]}))
+    if kind == "lists":
+        items: object = [[] for _ in range(scale * 131_072)]
+    else:
+        items = {"$dict": [[f"k{i}", 0] for i in range(scale * 65_536)]}
+    doc["state"] = {"$dict": [["k" * (scale << 20), items]]}
+    return craft(doc, blob)
+
+
+@pytest.mark.parametrize("kind", ["lists", "pairs"])
+def test_a_long_key_over_containers_loads_in_linear_time(kind: str) -> None:
+    """m24: M4's rules (a) and (c), unchanged, on items that are containers (a list of lists, a
+    `$dict` of pairs): the 1-MiB file loads in under 2.0 s, each of 3 times; the 4-MiB file's
+    least time is at most 6 times the 1-MiB file's."""
+    one, four = long_key_over_containers(1, kind), long_key_over_containers(4, kind)
+    loaded = load_checkpoint(one)  # untimed, under coverage if it's on
+    assert len(loaded.state["k" * (1 << 20)]) == (131_072 if kind == "lists" else 65_536)
+    with untraced():
+        times_one = [timed_load(one) for _ in range(3)]
+        times_four = [timed_load(four) for _ in range(3)]
+    assert all(t < 2.0 for t in times_one), times_one
+    assert min(times_four) <= 6 * min(times_one), (times_one, times_four)
+
+
 def test_a_leaf_that_doesnt_decode_is_refused_by_name(monkeypatch: pytest.MonkeyPatch) -> None:
     good = checkpoint({"x": torch.ones(2)})
 

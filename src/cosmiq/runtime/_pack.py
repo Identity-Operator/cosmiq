@@ -424,8 +424,12 @@ class _Scan:
     optional: set[str]
 
 
-def excluded_modules(excluded: dict[str, str]) -> dict[str, str]:
-    """The dotted modules (and packages) whose files were excluded: name → "path, code"."""
+def excluded_modules(excluded: dict[str, str], root: Path | None = None) -> dict[str, str]:
+    """The dotted modules (and packages) whose files were excluded: name → "path, code". Given
+    the `root`, an excluded directory counts only when it's a regular package (it holds an
+    `__init__.py`): one without is at most a namespace portion, which an installed package of
+    that name wins over at import, so a gitignored `wandb/`, `venv/` or `build/` doesn't make
+    `import wandb` refused (7a code audit m22). A module that's missing is still NOT_IN_IMAGE."""
     out: dict[str, str] = {}
     for path, code in excluded.items():
         parts = list(PurePosixPath(path.rstrip("/")).parts)
@@ -435,6 +439,8 @@ def excluded_modules(excluded: dict[str, str]) -> dict[str, str]:
             parts[-1] = parts[-1].removesuffix(".py")
             if parts[-1] == "__init__":
                 parts.pop()
+        elif root is not None and not (root / path / "__init__.py").is_file():
+            continue
         if parts and all(part.isidentifier() for part in parts):
             out[".".join(parts)] = f"{path}, {code}"
     return out
@@ -522,7 +528,7 @@ def pack(function: Callable[..., object], include: Sequence[str], image: ImageMa
         contents[relative] = data
     scan = _Scan(set(), set(), set())
     names = set(contents)
-    gone = excluded_modules(selection.excluded)
+    gone = excluded_modules(selection.excluded, root)
     for relative, data in contents.items():
         if relative.endswith(".py"):
             _scan(relative, data, names, image, scan, gone)

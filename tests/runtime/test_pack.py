@@ -354,6 +354,37 @@ def test_which_excluded_paths_are_modules() -> None:
     }
 
 
+def test_an_ignored_directory_is_a_module_only_with_an_init(
+    project: Project, tmp_path: Path
+) -> None:
+    """7a code audit m22: a gitignored `venv/` (or `wandb/`, `build/`) with no `__init__.py` is
+    at most a namespace portion, which the installed module of that name wins over at import:
+    importing it isn't refused. An ignored regular package still is (NOT_IN_PACKAGE)."""
+    git(project.root, "init", "-q")
+    files = {
+        ".gitignore": "venv/\nmylib/\n",
+        "PKG/__init__.py": "",
+        "PKG/train.py": "import venv\n" + TRAIN,
+        "venv/bin.py": "",
+        "mylib/__init__.py": "",
+    }
+    package = project.pack(files, "PKG.train", ["."])
+    excluded = {f["path"]: f["code"] for f in package.manifest["excluded"]}
+    assert excluded["venv/"] == excluded["mylib/"] == "EXCLUDED_GITIGNORE"
+    assert "venv" in package.manifest["imports"]["image"]
+    project.clean()
+    files["PKG/train.py"] = "import mylib\n" + TRAIN
+    detail = refused("NOT_IN_PACKAGE", project, files, "PKG.train", ["."])
+    assert "imports mylib, whose file was excluded (mylib/, EXCLUDED_GITIGNORE)" in detail
+    root = tmp_path / "root"
+    (root / "pkg").mkdir(parents=True)
+    (root / "pkg" / "__init__.py").write_text("")
+    (root / "loose").mkdir()
+    both = {"pkg/": "EXCLUDED_GITIGNORE", "loose/": "EXCLUDED_GITIGNORE"}
+    assert _pack.excluded_modules(both, root) == {"pkg": "pkg/, EXCLUDED_GITIGNORE"}
+    sys.modules.pop("mylib", None)
+
+
 def test_the_stdlib_secrets_is_fine_and_a_guarded_import_isnt_refused(project: Project) -> None:
     body = "import secrets\ntry:\n    import local_settings\nexcept ImportError:\n    pass\n"
     files = {"PKG/__init__.py": "", "PKG/train.py": body + TRAIN, "local_settings.py": "X = 1\n"}
