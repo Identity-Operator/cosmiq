@@ -750,7 +750,47 @@ The backward pass's bound assumes every Schrieffer-Wolff denominator is at least
 the regime check enforces for the first order only; near a third-order (two-photon) resonance a
 gradient run can need more memory than estimated.
 
-MEASURED_PLACEHOLDER
+#### Checked against the measured peak (exit 7c)
+
+The 6c-1 gate ran each fixed cell in a fresh process on a rented CPU box (AMD Ryzen Threadripper
+2970WX, 48 CPUs, 125.8 GiB RAM, torch 2.14.1+cpu, this release's run path; two cells at a time, 4
+threads each) and compared its peak RSS, less the RSS just before the call, with the guard's
+estimate for the same call; the budget was half the box's RAM. Forward runs are class a and
+gradient runs the class f layout; cells outside the tested table ran through an unverified
+emulator, which measures memory, not accuracy. The rule is estimate ≥ peak; the ratio is reported,
+not a rule. All 14 measured cells hold. Forward estimates are 1.94 to 9.79 times the peak and
+gradient estimates 6.02 to 15.26 times: each category is a worst case, and the gradient's graph
+allowance and Chebyshev term count are generous. The 7 cells marked "not run (box time)" didn't fit
+the gate's box time and claim nothing; their estimates are listed. The 3 cells marked "refused,
+peak not measured" have estimates over the box's budget, so the guard refuses them there; they
+weren't started.
+
+| Cell | Run | Batch | D_P | Estimate (GiB) | Peak RSS (GiB) | Estimate/peak | Holds | Seconds |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| chain 16 | forward | 1 | 2584 | 0.278 | 0.030 | 9.19 | yes | 2.8 |
+| chain 16 | forward | 8 | 2584 | 0.278 | 0.028 | 9.79 | yes | 22.4 |
+| chain 16 | gradient | 1 | 2584 | 4.026 | 0.514 | 7.83 | yes | 27.3 |
+| chain 16 | gradient | 8 | 2584 | 30.117 | 3.267 | 9.22 | yes | 196.4 |
+| chain 24 | forward | 1 | 121393 | 2.362 | 1.219 | 1.94 | yes | 298.8 |
+| chain 24 | forward | 8 | 121393 | | not run (box time); estimate 2.362 GiB | | | |
+| chain 24 | gradient | 1 | 121393 | 12.669 | 2.105 | 6.02 | yes | 2416.5 |
+| chain 24 | gradient | 8 | 121393 | 75.219 | refused, peak not measured (estimate over the budget, 62.884 GiB) | | | |
+| chain 28 | forward | 1 | 832040 | | not run (box time); estimate 14.649 GiB | | | |
+| chain 28 | forward | 8 | 832040 | | not run (box time); estimate 14.649 GiB | | | |
+| chain 28 | gradient | 1 | 832040 | | not run (box time); estimate 54.561 GiB | | | |
+| chain 28 | gradient | 8 | 832040 | 258.650 | refused, peak not measured (estimate over the budget, 62.884 GiB) | | | |
+| tri 4x6 | forward | 1 | 9945 | 0.564 | 0.217 | 2.60 | yes | 13.1 |
+| tri 4x6 | forward | 8 | 9945 | 0.564 | 0.217 | 2.60 | yes | 119.2 |
+| tri 4x6 | gradient | 1 | 9945 | 7.151 | 0.696 | 10.28 | yes | 85.8 |
+| tri 4x6 | gradient | 8 | 9945 | 51.957 | 3.918 | 13.26 | yes | 1936.0 |
+| tri 4x8 | forward | 1 | 178193 | | not run (box time); estimate 8.116 GiB | | | |
+| tri 4x8 | forward | 8 | 178193 | | not run (box time); estimate 8.116 GiB | | | |
+| tri 4x8 | gradient | 1 | 178193 | | not run (box time); estimate 29.759 GiB | | | |
+| tri 4x8 | gradient | 8 | 178193 | 149.574 | refused, peak not measured (estimate over the budget, 62.884 GiB) | | | |
+| kings 4x6 at (4.8, 3.4) | forward | 1 | 4375 | 0.363 | 0.079 | 4.60 | yes | 3.8 |
+| kings 4x6 at (4.8, 3.4) | forward | 8 | 4375 | 0.363 | 0.088 | 4.14 | yes | 31.4 |
+| kings 4x6 at (4.8, 3.4) | gradient | 1 | 4375 | 5.316 | 0.436 | 12.19 | yes | 30.0 |
+| kings 4x6 at (4.8, 3.4) | gradient | 8 | 4375 | 39.589 | 2.594 | 15.26 | yes | 357.2 |
 
 ## Shots
 
