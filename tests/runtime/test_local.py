@@ -105,7 +105,8 @@ def test_the_url_scrub_is_linear(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     env = _local.child_env(tmp_path)
     took = time.perf_counter() - began
     assert took < 1.0, took
-    assert "LETTERS" in env and "AFTER_SCHEME" in env
+    assert "LETTERS" in env
+    assert "AFTER_SCHEME" in env
 
 
 def test_cfg_and_run_dir_are_checked_first(tmp_path: Path) -> None:

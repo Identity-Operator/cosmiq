@@ -455,7 +455,7 @@ def test_unterminated_strings_are_refused_in_linear_time() -> None:
 
 def long_key_over_a_long_list(scale: int) -> bytes:
     """Code audit M4's file: a valid checkpoint whose state is one key of `scale` MiB over a list
-    of `scale` × 524,288 zeros."""
+    of `scale` times 524,288 zeros."""
     doc, blob = split(checkpoint({"a": [0]}))
     doc["state"] = {"$dict": [["k" * (scale << 20), [0] * (scale * 524_288)]]}
     return craft(doc, blob)
@@ -468,9 +468,9 @@ def timed_load(data: bytes) -> tuple[float, object]:
 
 
 def test_a_long_key_over_a_long_list_loads_in_linear_time() -> None:
-    """M4's rules (a) and (c), fixed before the fix: the 1× file loads (or is refused by name) in
-    under 2.0 s, each of 3 times; the 4× file's time (the least of 3) is at most 6 times the 1×
-    file's (the least of 3)."""
+    """M4's rules (a) and (c), fixed before the fix: the 1-MiB file loads (or is refused by name)
+    in under 2.0 s, each of 3 times; the 4-MiB file's time (the least of 3) is at most 6 times the
+    1-MiB file's (the least of 3)."""
     one, four = long_key_over_a_long_list(1), long_key_over_a_long_list(4)
     ones = [timed_load(one) for _ in range(3)]
     fours = [timed_load(four) for _ in range(3)]
