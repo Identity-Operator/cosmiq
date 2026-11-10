@@ -4,7 +4,7 @@
   runs must also end bitwise equal, as a test of the restore itself; and E1e on the exit model
   at 20 steps (R6).
 - **On the box** (`COSMIQ_RUNTIME_EXITS=1`): the exit model at 2,000 steps, the record written to
-  `COSMIQ_RUNTIME_EXITS_OUT`. The CPU claim is `EXIT_CLAIM` (F1, A1.2)."""
+  `COSMIQ_RUNTIME_EXITS_OUT`. The CPU claim is `EXIT_CLAIM` (D77)."""
 
 import dataclasses
 import json
@@ -17,10 +17,11 @@ import pytest
 from ._exits import Plan, _e1e, plain, run, run_exits
 from .fixtures import exit_model, toy
 
-EXIT_CLAIM = False
-"""F1 on the A1 model (A1.2): False until its two fresh runs and its split run end bitwise
-equal on the build box; then the CPU claim row reads "claimed, same machine, thread count and
-versions"."""
+EXIT_CLAIM = True
+"""The CPU claim (D77): a resumed run continues bitwise identical to an uninterrupted run started
+with the same seeds (Python, NumPy, torch), on the same machine, thread count and versions. So
+E1b-L, E1c-L and E1e grade each continued run's final state, generators and result against the
+uninterrupted reference (R8, per R6's claim)."""
 
 TOY = Plan(
     name="toy",

@@ -58,8 +58,24 @@ def test_the_childs_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("PYTHONPATH", "/nowhere")
     monkeypatch.setenv(_env.RESUME, "/nowhere")
     monkeypatch.setenv("COSMIQ_KEPT", "1")
+    dropped = {
+        "GH_AUTH": "x",
+        "oauth_client": "x",
+        "SERVICE_CREDENTIALS": "x",
+        "MYSQL_PASSWD": "x",
+        "SESSION_COOKIE": "x",
+        "PRIVATE_THING": "x",
+        "DB_PASS": "x",
+        "DATABASE_URL": "postgres://user:hunter2@db.example.com/app",
+        "REPO": "https://ghp_token123@github.com/org/repo.git",
+    }
+    kept = {"HOMEPAGE": "https://example.com/a@b", "COMPASS": "north", "BYPASS_CACHE": "1"}
+    for name, value in {**dropped, **kept}.items():
+        monkeypatch.setenv(name, value)
     env = _local.child_env(tmp_path)
     assert {"MY_API_TOKEN", "aws_secret_access_key", "DB_PASSWORD", "PYTHONPATH"}.isdisjoint(env)
+    assert set(dropped).isdisjoint(env)
+    assert all(env[name] == value for name, value in kept.items())
     assert env["COSMIQ_KEPT"] == "1"
     assert _env.RESUME not in env
     assert env[_env.RUNTIME] == "local"
@@ -75,6 +91,7 @@ def test_the_childs_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
         assert "PYTHONPATH" not in names
         assert "COSMIQ_KEPT" in names
         assert run.result["path"] == str(run.run_dir / "code")
+        assert run.result["count"] == 1  # -P: the package isn't on sys.path twice
         assert run.run_dir.name.startswith("cosmiq-run-")
     finally:
         shutil.rmtree(run.run_dir)
@@ -273,6 +290,46 @@ def test_a_broken_newest_checkpoint_is_named(
     run = _local.LocalRun("lost", -9, None, source, (), False)
     with pytest.raises(RefusedError, match="CHECKPOINT_SHA256"):
         run.checkpoint()
+
+
+def test_a_file_that_breaks_the_decoder_otherwise_falls_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "source"
+    make_run(source, monkeypatch)
+    real = _local._checkpoint.decode
+    calls: list[int] = []
+
+    def decode(data: bytes) -> Any:
+        calls.append(1)
+        if len(calls) == 1:
+            raise ValueError("something a malformed file raises")
+        return real(data)
+
+    monkeypatch.setattr(_local._checkpoint, "decode", decode)
+    picked = _local.pick(source)
+    assert picked["step"] == 3
+    assert [(f["step"], f["code"]) for f in picked["fallbacks"]] == [(5, "CHECKPOINT_HEADER")]
+
+
+def test_a_bypassing_call_inside_a_run_sets_all_three_labels(tmp_path: Path) -> None:
+    """R7's gate item: the checkpoints' header, the `unverified` event (once) and the status."""
+    run = toy.train.local({"steps": 6, "bypass": True}, run_dir=tmp_path / "bypassed")
+    assert run.status == "completed"
+    assert run.unverified is True
+    fired = [e for e in run.events if e["type"] == "unverified"]
+    assert len(fired) == 1
+    assert fired[0]["unverified_bypass_count"] >= 1
+    end = status_event(run)
+    assert end["unverified"] is True
+    assert end["unverified_bypass_count"] >= 1
+    checkpoint = run.checkpoint()
+    assert checkpoint is not None
+    assert checkpoint.header["unverified"] is True
+    assert checkpoint.header["unverified_bypass_count"] >= 1
+    plain = toy.train.local({"steps": 2}, run_dir=tmp_path / "plain")  # a spawned child: 0
+    assert plain.unverified is False
+    assert status_event(plain)["unverified_bypass_count"] == 0
 
 
 def test_event_lines_that_arent_events_are_kept_but_skipped(tmp_path: Path) -> None:

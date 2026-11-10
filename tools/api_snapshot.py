@@ -12,6 +12,7 @@ part starting with "_". Each line is `name: kind`, or `name: kind(parameters)`:
     cosmiq.AnalogProgram.register: property
     cosmiq.Violation.device: field=...
     cosmiq.units.MHz: value
+    cosmiq.runtime: callable(target=..., *, max_minutes, include=..., **more)
 
 - **Members:** only those a cosmiq class defines (each class in the MRO, by `__module__`), and
   not the ones a base outside cosmiq defines (object, torch's Module, pydantic's BaseModel),
@@ -20,6 +21,7 @@ part starting with "_". Each line is `name: kind`, or `name: kind(parameters)`:
   keyword-only ones, `*args`, `**kwargs`, and `=...` for a default. Annotations and default
   values aren't recorded.
 - **Fields:** pydantic's `model_fields` and dataclass fields, `=...` when they have a default.
+- **A callable module** (`cq.runtime(...)`): its `__call__`'s parameters, as `callable(...)`.
 
 One pinned environment writes the file: Linux, Python 3.12, with the pennylane extra (CI's
 `api` job checks it there). Where PennyLane can't be imported (the Intel Mac), the check
@@ -103,6 +105,9 @@ def collect() -> list[str]:
     lines: set[str] = set()
     for module_name in public_modules():
         module = importlib.import_module(module_name)
+        call = vars(type(module)).get("__call__")  # a cosmiq module class's own, if any
+        if call is not None:
+            lines.add(f"{module_name}: callable{_parameters(call, 1)}")
         for name in getattr(module, "__all__", ()):
             lines.update(_describe(f"{module_name}.{name}", getattr(module, name)))
     return sorted(lines, key=lambda line: line.partition(": ")[0])

@@ -1,6 +1,7 @@
 """The packer and the image manifest (contracts R3; exit E3's packer half): selection and every
 exclusion, every packer refusal by its code, the import scan, and a reproducible tarball."""
 
+import ast
 import importlib
 import io
 import json
@@ -185,10 +186,11 @@ def test_the_same_tree_packs_to_the_same_bytes(project: Project, tmp_path: Path)
 def test_git_ignored_files_are_excluded_in_a_work_tree(project: Project) -> None:
     git(project.root, "init", "-q")
     files = {
-        ".gitignore": "ignored.py\nbuild/\n",
+        ".gitignore": "ignored.py\nbuild/\nsecrets.py\n",
         "PKG/__init__.py": "",
         "PKG/train.py": TRAIN,
         "PKG/ignored.py": "",
+        "PKG/secrets.py": "",  # ignored by git: excluded, not refused
         "PKG/build/x.py": "",
         "PKG/build/link": "",
     }
@@ -201,6 +203,7 @@ def test_git_ignored_files_are_excluded_in_a_work_tree(project: Project) -> None
     assert excluded == {
         f"{project.name}/build/": "EXCLUDED_GITIGNORE",
         f"{project.name}/ignored.py": "EXCLUDED_GITIGNORE",
+        f"{project.name}/secrets.py": "EXCLUDED_GITIGNORE",
     }
     assert package.manifest["gitignore"] == "applied"
     named = _pack.pack(project.load("PKG.train"), [f"{project.name}/ignored.py"], IMAGE)
@@ -234,6 +237,94 @@ def test_named_files_are_taken_whatever_their_extension_unless_excluded(project:
     assert package.manifest["excluded"] == [{"path": ".env", "code": "EXCLUDED_DENYLIST"}]
     whole = _pack.pack(project.load("PKG.train"), ["."], IMAGE)
     assert f"{project.name}/__init__.py" in [f["path"] for f in whole.manifest["files"]]
+
+
+def test_files_named_inside_a_denied_directory_are_excluded(project: Project) -> None:
+    files = {
+        "PKG/__init__.py": "",
+        "PKG/train.py": TRAIN,
+        ".git/config": "[remote] url = https://token@example.com",
+        "sub/.aws/config": "x",
+        "home/.ssh/config": "x",
+    }
+    named = [".git/config", "sub/.aws/config", "./home/.ssh/config", "sub/.aws"]
+    package = project.pack(files, "PKG.train", named)
+    assert [f["path"] for f in package.manifest["files"]] == [f"{project.name}/train.py"]
+    assert {f["path"]: f["code"] for f in package.manifest["excluded"]} == {
+        ".git/config": "EXCLUDED_DENYLIST",
+        "sub/.aws/config": "EXCLUDED_DENYLIST",
+        "home/.ssh/config": "EXCLUDED_DENYLIST",
+        "sub/.aws": "EXCLUDED_DENYLIST",
+    }
+
+
+WIDENED = [
+    ".git-credentials",
+    "token.json",
+    "service-account-prod.json",
+    ".pgpass",
+    ".htpasswd",
+    "deploy.ppk",
+    "release.jks",
+    "app.keystore",
+    "prod.tfvars",
+    "local_settings.py",
+    "api_keys.py",
+    ".kube/config",
+    ".docker/config.json",
+    ".gnupg/pubring.kbx",
+]
+
+
+def test_the_widened_deny_list(project: Project) -> None:
+    files = {"PKG/__init__.py": "", "PKG/train.py": TRAIN, "PKG/sort_keys_util.py": ""}
+    files.update({f"PKG/{name}": "x" for name in WIDENED})
+    package = project.pack(files, "PKG.train", ["PKG"])
+    name = project.name
+    excluded = {f["path"]: f["code"] for f in package.manifest["excluded"]}
+    excluded.pop(f"{name}/__pycache__/", None)
+    expect = {
+        f"{name}/{w.split('/')[0]}" + ("/" if "/" in w else ""): "EXCLUDED_DENYLIST"
+        for w in WIDENED
+    }
+    assert excluded == expect
+    assert f"{name}/sort_keys_util.py" in [f["path"] for f in package.manifest["files"]]
+
+
+def test_a_secrets_module_is_refused_by_name(project: Project) -> None:
+    files = {"PKG/__init__.py": "", "PKG/train.py": TRAIN, "PKG/Secrets.py": "TOKEN = 1\n"}
+    assert "shadow" in refused("SECRETS_MODULE", project, files, "PKG.train", ["PKG"])
+    project.write({"secrets.py": "TOKEN = 1\n"})
+    with pytest.raises(RefusedError, match="SECRETS_MODULE"):
+        _pack.pack(project.load("PKG.train"), ["secrets.py"], IMAGE)
+
+
+def test_an_import_of_an_excluded_module_says_so(project: Project) -> None:
+    body = "def train(cfg):\n    import api_keys\n"
+    files = {"PKG/__init__.py": "", "PKG/train.py": body, "api_keys.py": "KEY = 1\n"}
+    detail = refused("NOT_IN_IMAGE", project, files, "PKG.train", ["api_keys.py"])
+    assert "excluded: api_keys.py, EXCLUDED_DENYLIST" in detail
+
+
+def test_a_deep_syntax_tree_is_scanned_or_refused_by_name(
+    project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deep = "import json\nTABLE = " + " + ".join(["1"] * 3000) + "\n"
+    files = {"PKG/__init__.py": "", "PKG/train.py": TRAIN, "PKG/deep.py": deep}
+    try:
+        ast.parse(deep)
+    except RecursionError:  # this Python's parser can't hold it: a named refusal then
+        refused("PACK_SYNTAX", project, files, "PKG.train", ["PKG"])
+    else:  # it parses: the scan walks it without recursion
+        package = project.pack(files, "PKG.train", ["PKG"])
+        assert package.manifest["imports"]["image"] == ["json"]
+
+    def too_deep(*args: object, **kwargs: object) -> ast.Module:
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(ast, "parse", too_deep)
+    with pytest.raises(RefusedError, match="PACK_SYNTAX"):
+        _pack.pack(project.load("PKG.train"), [project.name], IMAGE)
 
 
 def test_an_excluded_entry_file_is_refused(project: Project) -> None:

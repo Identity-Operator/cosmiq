@@ -93,6 +93,12 @@ def reset() -> None:
         _current.clear()
 
 
+def installed() -> Process | None:
+    """The installed process, or None (it makes none)."""
+    with _lock:
+        return _current[0] if _current else None
+
+
 def current() -> Process:
     """This process's runtime: the installed one, else one made now from `COSMIQ_RUNTIME_DIR`,
     with its events going nowhere."""

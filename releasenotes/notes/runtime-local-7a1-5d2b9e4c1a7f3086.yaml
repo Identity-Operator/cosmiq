@@ -14,12 +14,17 @@ features:
     arrays) and every global generator at step boundaries, commits each save with a marker,
     keeps the latest 3, and resumes from the newest committed one that verifies, falling back
     with a ``checkpoint_fallback`` event. The first Ctrl+C stops at the next boundary with a
-    committed checkpoint (``cq.runtime.Stopped``); a second stops at once. A step over 60 s gets
+    saved checkpoint, committed if that happens within 100 s (``cq.runtime.Stopped``); a second
+    stops at once. A step over 60 s gets
     one ``slow_step`` event. ``cq.runtime.log(**fields)`` records JSON values as events.
   - |
     ``cosmiq.checkpoint/1``: a JSON header and one raw blob under one sha256, with no pickle;
     ``cq.runtime.load_checkpoint(path | bytes)`` decodes one on the CPU and refuses a damaged one
     by the first rule it breaks. Every refusal is a ``cq.runtime.RefusedError`` with a ``code``.
+  - |
+    On the CPU, a resumed run continues bitwise identical to an uninterrupted run started with
+    the same seeds (Python, NumPy, torch), on the same machine, thread count and versions; seed
+    all three. There is no CUDA claim yet.
 other:
   - |
     ``cq.remote.session("emu:...")`` called inside a runtime is refused (``RUNTIME_LOCAL_ONLY``):

@@ -27,7 +27,7 @@ import platform
 import random
 import re
 import struct
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -54,6 +54,8 @@ SAFE_INT = 2**53
 """Integers of this magnitude or more are written as `{"$int": "<decimal>"}`."""
 MAX_INT_DIGITS = 4300
 """Python's own limit on turning a decimal string into an int."""
+MAX_DIMS = 32
+"""The most dimensions a tensor or array leaf may have (NumPy 1's own limit)."""
 
 HEADER_KEYS = (
     "format",
@@ -310,12 +312,13 @@ class _Encoder:
     def tensor(self, value: torch.Tensor, path: str) -> object:
         name = TORCH_NAMES.get(value.dtype)
         dense = value.layout == torch.strided and not value.is_meta and not value.is_nested
-        if type(value) not in (torch.Tensor, torch.nn.Parameter) or not dense or name is None:
+        plain = type(value) in (torch.Tensor, torch.nn.Parameter) and value.dim() <= MAX_DIMS
+        if not plain or not dense or name is None:
             raise RefusedError(
                 "CHECKPOINT_TYPE",
                 f"{path} is a {typename(value)} ({value.dtype}, {value.layout}, "
-                f"{value.device.type}): a checkpoint holds dense tensors of "
-                f"{', '.join(TORCH_DTYPES)}",
+                f"{value.device.type}): a checkpoint holds dense tensors of at most {MAX_DIMS} "
+                f"dimensions, of {', '.join(TORCH_DTYPES)}",
             )
         data = tensor_bytes(value)
         return {
@@ -334,11 +337,12 @@ class _Encoder:
             raise _refuse_type(path, value)
         array = np.asarray(value)
         dtype = array.dtype
-        if dtype.byteorder == ">" or dtype.name not in NUMPY_NAMES:
+        if dtype.byteorder == ">" or dtype.name not in NUMPY_NAMES or array.ndim > MAX_DIMS:
             raise RefusedError(
                 "CHECKPOINT_TYPE",
-                f"{path} is a numpy array of dtype {dtype.str}: a checkpoint holds "
-                f"little-endian {', '.join(NUMPY_NAMES)}",
+                f"{path} is a numpy array of dtype {dtype.str} with {array.ndim} dimensions: a "
+                f"checkpoint holds little-endian {', '.join(NUMPY_NAMES)}, at most {MAX_DIMS} "
+                "dimensions",
             )
         data = array.astype(dtype.newbyteorder("<"), copy=False).tobytes(order="C")
         return {
@@ -397,11 +401,11 @@ def encode(
     doc["blob_bytes"] = encoder.size
     doc["state"] = state_tree
     doc["rng"] = rng_tree
-    text = _dumps(doc)
-    if _depth(text) > MAX_DEPTH:
+    if _nesting(doc) > MAX_DEPTH:
         raise RefusedError(
             "CHECKPOINT_TYPE", f"the state nests deeper than a checkpoint's {MAX_DEPTH} levels"
         )
+    text = _dumps(doc)
     pad = _align(PREFIX + len(text)) - PREFIX - len(text)
     body = b"".join(
         [MAGIC, struct.pack("<HHQ", VERSION, 0, len(text)), text, bytes(pad), *encoder.parts]
@@ -487,23 +491,31 @@ def decode(data: bytes) -> Checkpoint:
         )
     _check_leaves(doc, blob_bytes)
     builder = _Builder(memoryview(data)[blob_start : blob_start + blob_bytes])
-    state = builder.build(doc["state"], "state")
-    rng = {key: builder.build(doc["rng"][key], f"rng[{key!r}]") for key in RNG_KEYS}
+    try:
+        state = builder.build(doc["state"], "state")
+        rng = {key: builder.build(doc["rng"][key], f"rng[{key!r}]") for key in RNG_KEYS}
+    except (ValueError, TypeError, OverflowError, RuntimeError, IndexError, KeyError) as error:
+        raise RefusedError("CHECKPOINT_HEADER", f"a leaf doesn't decode: {error}") from None
     header = {key: doc[key] for key in HEADER_KEYS[:10]}
     return Checkpoint(header=header, state=state, rng=rng)
 
 
-_STRING = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*"', re.DOTALL)
-
-
-def _depth(text: bytes) -> int:
-    """The deepest bracket nesting of a JSON text, strings left out, without recursion."""
-    bare = np.frombuffer(_STRING.sub(b"", text), dtype=np.uint8)
-    if bare.size == 0:
-        return 0
-    opens = (bare == ord("[")) | (bare == ord("{"))
-    closes = (bare == ord("]")) | (bare == ord("}"))
-    return int(np.cumsum(opens.astype(np.int64) - closes.astype(np.int64)).max())
+def _nesting(value: object) -> int:
+    """How deep a parsed JSON value's objects and arrays nest (the top one is 1), counted with
+    a stack, so a deep value can't overflow Python's."""
+    deepest = 0
+    stack: list[tuple[object, int]] = [(value, 1)]
+    while stack:
+        node, level = stack.pop()
+        if isinstance(node, dict):
+            children: Iterable[object] = node.values()
+        elif isinstance(node, list):
+            children = node
+        else:
+            continue
+        deepest = max(deepest, level)
+        stack.extend((child, level + 1) for child in children)
+    return deepest
 
 
 class _HeaderError(ValueError):
@@ -541,8 +553,8 @@ def _int(text: str) -> int:
 
 
 def _header(raw: bytes) -> dict[str, Any]:
-    if _depth(raw) > MAX_DEPTH:
-        raise RefusedError("CHECKPOINT_HEADER", f"it nests deeper than {MAX_DEPTH} levels")
+    """The header, parsed in one linear pass (json's own parser, which refuses nesting past
+    Python's recursion limit with a RecursionError), then its depth and schema checked."""
     try:
         doc = json.loads(
             raw.decode("utf-8"),
@@ -551,8 +563,10 @@ def _header(raw: bytes) -> dict[str, Any]:
             parse_float=_float,
             parse_int=_int,
         )
-    except ValueError as error:  # UnicodeDecodeError and JSONDecodeError are ValueErrors
+    except (ValueError, RecursionError) as error:  # UnicodeDecodeError, JSONDecodeError too
         raise RefusedError("CHECKPOINT_HEADER", f"not valid JSON: {error}") from None
+    if _nesting(doc) > MAX_DEPTH:
+        raise RefusedError("CHECKPOINT_HEADER", f"it nests deeper than {MAX_DEPTH} levels")
     try:
         _check_header(doc)
     except _HeaderError as error:
@@ -659,10 +673,12 @@ def _check_array(body: object, path: str, keys: tuple[str, ...], dtypes: tuple[s
         and tuple(body) == keys
         and body["dtype"] in dtypes
         and isinstance(body["shape"], list)
+        and len(body["shape"]) <= MAX_DIMS
         and all(_count(n) for n in body["shape"])
         and _count(body["offset"])
         and _count(body["nbytes"]),
-        f"{path}: an array leaf holds {list(keys)}, with a known dtype and counts",
+        f"{path}: an array leaf holds {list(keys)}, with a known dtype, at most {MAX_DIMS} "
+        "dimensions and counts",
     )
 
 
@@ -734,9 +750,10 @@ def _check_rng(rng: object) -> None:
         and python["$tuple"][0] == 3
         and _is_tag(python["$tuple"][1], "$tuple")
         and len(python["$tuple"][1]["$tuple"]) == MT_WORDS + 1
-        and all(_count(n) for n in python["$tuple"][1]["$tuple"])
+        and all(_count(n) and n < 2**32 for n in python["$tuple"][1]["$tuple"])
+        and python["$tuple"][1]["$tuple"][-1] <= MT_WORDS
         and (python["$tuple"][2] is None or type(python["$tuple"][2]) is float),
-        "rng['python'] is random.getstate()'s (3, its 625 words, gauss)",
+        "rng['python'] is random.getstate()'s (3, 624 words < 2**32 and an index <= 624, gauss)",
     )
     legacy = rng["numpy_legacy"]
     _expect(
@@ -747,11 +764,17 @@ def _check_rng(rng: object) -> None:
         and legacy["$tuple"][1]["$ndarray"]["dtype"] == "uint32"
         and legacy["$tuple"][1]["$ndarray"]["shape"] == [MT_WORDS]
         and _count(legacy["$tuple"][2])
-        and _count(legacy["$tuple"][3])
+        and legacy["$tuple"][2] <= MT_WORDS
+        and legacy["$tuple"][3] in (0, 1)
+        and type(legacy["$tuple"][3]) is int
         and type(legacy["$tuple"][4]) is float,
         "rng['numpy_legacy'] is numpy.random.get_state()'s (MT19937, 624 words, pos, gauss)",
     )
-    _expect(_is_bytes_tensor(rng["torch_cpu"]), "rng['torch_cpu'] is a uint8 vector")
+    _expect(
+        _is_bytes_tensor(rng["torch_cpu"])
+        and rng["torch_cpu"]["$tensor"]["shape"] == [torch.get_rng_state().numel()],
+        f"rng['torch_cpu'] is torch's CPU generator state, {torch.get_rng_state().numel()} bytes",
+    )
     cuda = rng["torch_cuda"]
     _expect(
         cuda is None or (isinstance(cuda, list) and all(_is_bytes_tensor(t) for t in cuda)),
@@ -856,7 +879,7 @@ class _Builder:
         generator = np.random.Generator(getattr(np.random, name)())
         try:
             generator.bit_generator.state = self.build(body["state"], f"{path}.state")
-        except (TypeError, ValueError, KeyError) as error:
+        except (TypeError, ValueError, KeyError, OverflowError) as error:
             raise RefusedError(
                 "CHECKPOINT_HEADER", f"{path}: not a {name} state ({error})"
             ) from None

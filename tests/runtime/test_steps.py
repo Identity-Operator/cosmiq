@@ -93,6 +93,18 @@ def test_outside_a_runtime_steps_is_range_after_its_checks(
     assert not _steps.stop_requested()
 
 
+def test_the_trial_encode_checks_nesting_and_size() -> None:
+    deep: dict[str, Any] = {}
+    here = deep
+    for _ in range(21):  # 22 nested dicts in a state value: past 64 levels of JSON
+        here["d"] = {}
+        here = here["d"]
+    with pytest.raises(RefusedError, match=r"CHECKPOINT_TYPE.*64 levels"):
+        steps(1, state={"deep": deep}, save_every=1)
+    with pytest.raises(RefusedError, match="CHECKPOINT_TOO_LARGE"):
+        steps(1, state={"big": torch.zeros(33 * 2**20, dtype=torch.uint8)}, save_every=1)
+
+
 def test_log_takes_json_only_and_at_most_4_kib() -> None:
     with pytest.raises(RefusedError, match="NOT_JSON"):
         log(loss=torch.tensor(1.0))

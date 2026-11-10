@@ -63,15 +63,19 @@ def steps(total: int, *, state: Mapping[str, object], save_every: int) -> Iterat
       (restored in place). Python's, NumPy's and torch's global generators are always saved.
     - `save_every`: save after every this many steps; also after the last, and at a stop.
 
-    FormatError for a bad argument; CHECKPOINT_TYPE (checked now, by a trial encode) for a
-    value a checkpoint can't hold; STEPS_ONCE for a second call in one run."""
+    FormatError for a bad argument; CHECKPOINT_TYPE or CHECKPOINT_TOO_LARGE (checked now, by a
+    trial encode; a state that grows, an optimizer's, can still pass 32 MiB at a later save) for
+    a state a checkpoint can't hold; STEPS_ONCE for a second call in one run."""
     if isinstance(total, bool) or not isinstance(total, int) or total < 1:
         raise FormatError(f"total is a whole number of steps >= 1, not {total!r}")
     if isinstance(save_every, bool) or not isinstance(save_every, int) or save_every < 1:
         raise FormatError(f"save_every is a whole number of steps >= 1, not {save_every!r}")
     if not isinstance(state, Mapping) or not all(isinstance(key, str) for key in state):
         raise FormatError("state is a mapping from names (str) to what a checkpoint holds")
-    _checkpoint.digest(_checkpoint.trees(state))  # the trial encode
+    # The trial encode: the whole checkpoint, so its kinds, nesting and size are checked now.
+    _checkpoint.encode(
+        _checkpoint.trees(state), _checkpoint.capture_rng(), _checkpoint.header_fields(0, 0)
+    )
     run_dir = _env.runtime_dir()
     if run_dir is None:
         return iter(range(total))

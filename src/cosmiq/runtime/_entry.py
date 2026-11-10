@@ -15,7 +15,12 @@ with the cfg. Its exit code and `status` event:
 | raised `Stopped` or KeyboardInterrupt | 130 | stopped |
 
 Before the `status` event it lets the uploader finish (10 s at most). A process killed, or one
-that ends with no `status` event, is `lost` to the parent."""
+that ends with no `status` event, is `lost` to the parent.
+
+**SIGINT, outside `steps()`'s window:** from the interpreter's start (`cosmiq._entry.guard`
+holds it until `main()` runs) to the end, a SIGINT asks the run to stop. While the function (and
+its module's import) runs, it's also a KeyboardInterrupt, as Python's own; before and after, the
+process goes on to report `stopped`. Inside the window, `steps()`'s own handler stands in."""
 
 import argparse
 import contextlib
@@ -32,6 +37,7 @@ from typing import Any
 
 import torch
 
+from cosmiq import _entry as _early
 from cosmiq._version import __version__
 from cosmiq.runtime import _context, _env, _store
 from cosmiq.runtime._checkpoint import write_bytes
@@ -44,6 +50,20 @@ CLOSE_TIMEOUT = 10.0
 MAX_MESSAGE = 200
 """Characters of an error's message kept in the `status` event (the log has it whole)."""
 
+_calling = [False]
+"""True while the user's module is imported and its function runs."""
+
+
+def _on_sigint(signum: int, frame: object) -> None:
+    """A SIGINT outside `steps()`'s window: the run is asked to stop, and, while the user's code
+    runs, interrupted (Python's KeyboardInterrupt). Elsewhere it's otherwise ignored, so the
+    process still reports its status."""
+    process = _context.installed()
+    if process is not None:
+        process.stop_requested = True
+    if _calling[0]:
+        raise KeyboardInterrupt
+
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m cosmiq.runtime._entry")
@@ -52,9 +72,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--run-dir", required=True)
     args = parser.parse_args(argv)
     run_dir = Path(args.run_dir)
-    # Python's own SIGINT handling, even when this process started with SIGINT ignored (a
-    # background job's): outside steps(), a SIGINT is a KeyboardInterrupt.
-    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    # Installed even when this process started with SIGINT ignored (a background job's).
+    previous = signal.signal(signal.SIGINT, _on_sigint)
     events_fd = os.dup(1)
     log_fd = os.open(run_dir / "log.txt", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
     os.dup2(log_fd, 1)
@@ -76,6 +95,9 @@ def run(entry: str, cfg: Path, run_dir: Path, events_fd: int | None) -> int:
     committer = _store.LocalCommitter(store, events)
     process = _context.Process(run_dir, events, committer)
     _context.install(process)
+    if _early.held:  # a SIGINT before this entry took over (during the imports)
+        process.stop_requested = True
+        _early.held.clear()
     code_dir = str(run_dir / "code")
     sys.path.insert(0, code_dir)
     try:
@@ -121,8 +143,13 @@ def _call(
 ) -> tuple[str, int, str | None, str | None]:
     """Call the function: (status, exit code, refusal code, message)."""
     try:
-        function = _resolve(entry)
-        result = function(json.loads(cfg.read_text(encoding="utf-8")))
+        value = json.loads(cfg.read_text(encoding="utf-8"))
+        _calling[0] = True
+        try:
+            function = _resolve(entry)
+            result = function(value)
+        finally:
+            _calling[0] = False
         _write_result(run_dir, result)
     except KeyboardInterrupt:  # Stopped too
         return "stopped", 130, None, None
@@ -174,32 +201,28 @@ def _finish(
     code: str | None,
     message: str | None,
 ) -> None:
-    """The uploader's last commits, then the `status` event (R4.5), with SIGINT held off: the
-    function is done, so a late Ctrl+C changes nothing, and the parent gets its status."""
-    previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
-    try:
-        process.close(CLOSE_TIMEOUT)
-        count = _env.bypass_count()
-        process.note_unverified(count)
-        committed = [record.step for record in committer.committed()]
-        process.events.emit(
-            "status",
-            {
-                "status": status,
-                "exit_code": exit_code,
-                "code": code,
-                "message": message,
-                "last_save": process.last_save,
-                "final_commit": process.last_save is not None and process.last_save in committed,
-                "committed": committed,
-                "unverified": count > 0,
-                "unverified_bypass_count": count,
-                "deterministic": torch.are_deterministic_algorithms_enabled(),
-                "events_dropped": process.events.dropped,
-            },
-        )
-    finally:
-        signal.signal(signal.SIGINT, previous)
+    """The uploader's last commits, then the `status` event (R4.5). A SIGINT now changes
+    nothing (`_on_sigint`): the function is done, and the parent gets its status."""
+    process.close(CLOSE_TIMEOUT)
+    count = _env.bypass_count()
+    process.note_unverified(count)
+    committed = [record.step for record in committer.committed()]
+    process.events.emit(
+        "status",
+        {
+            "status": status,
+            "exit_code": exit_code,
+            "code": code,
+            "message": message,
+            "last_save": process.last_save,
+            "final_commit": process.last_save is not None and process.last_save in committed,
+            "committed": committed,
+            "unverified": count > 0,
+            "unverified_bypass_count": count,
+            "deterministic": torch.are_deterministic_algorithms_enabled(),
+            "events_dropped": process.events.dropped,
+        },
+    )
 
 
 if __name__ == "__main__":  # pragma: no cover (run as a process: tests/runtime/test_local.py)

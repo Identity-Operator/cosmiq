@@ -12,7 +12,9 @@ from typing import Any
 
 import pytest
 
+import cosmiq._entry
 from cosmiq.runtime import _context, _entry, _env
+from cosmiq.runtime._events import Events
 
 FUNCTIONS = """
 import torch
@@ -177,6 +179,61 @@ def test_a_resumed_run_reports_its_fallbacks(run: Run, monkeypatch: pytest.Monke
     found = [e for e in events if e["type"] == "checkpoint_fallback"]
     assert [(e["run_dir"], e["step"], e["code"]) for e in found] == [("/r", 9, "CHECKPOINT_SHA256")]
     assert events[1]["type"] == "checkpoint_fallback"
+
+
+def test_an_early_sigint_asks_the_run_to_stop(run: Run) -> None:
+    cosmiq._entry.held.append(signal.SIGINT)  # as during the imports
+    try:
+        code, events = run("ok")
+    finally:
+        cosmiq._entry.held.clear()
+    assert (code, status(events)["status"]) == (130, "stopped")
+    assert not cosmiq._entry.held
+
+
+def test_the_early_hold_is_the_runtime_childs_only() -> None:
+    before = signal.getsignal(signal.SIGINT)
+    try:
+        assert cosmiq._entry.guard(["python", "-P", "-m", "cosmiq.runtime._entry", "m:f"])
+        assert signal.getsignal(signal.SIGINT) is cosmiq._entry._hold
+        cosmiq._entry._hold(signal.SIGINT, None)
+        assert cosmiq._entry.held == [signal.SIGINT]
+    finally:
+        signal.signal(signal.SIGINT, before)
+        cosmiq._entry.held.clear()
+
+
+def test_outside_the_function_a_sigint_only_asks_for_a_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _entry._on_sigint(signal.SIGINT, None)  # no runtime process yet: nothing to do
+    made = Run(tmp_path, monkeypatch, 0)
+    process = _context.Process(made.dir, Events(None), _NoUpload())
+    _context.install(process)
+    try:
+        _entry._on_sigint(signal.SIGINT, None)
+        assert process.stop_requested
+        _entry._calling[0] = True
+        with pytest.raises(KeyboardInterrupt):
+            _entry._on_sigint(signal.SIGINT, None)
+    finally:
+        _entry._calling[0] = False
+        _context.reset()
+        made.clean()
+
+
+class _NoUpload:
+    def submit(self, step: int, path: Path, sha256: str, nbytes: int) -> None:
+        pass
+
+    def wait_committed(self, step: int, timeout: float) -> bool:
+        return False
+
+    def committed(self) -> list[Any]:
+        return []
+
+    def close(self, timeout: float) -> None:
+        pass
 
 
 def test_main_keeps_stdout_for_events_and_logs_the_rest(

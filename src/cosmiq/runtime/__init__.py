@@ -19,6 +19,7 @@ with checkpoints a stop, a crash or a lost process can resume from.
 - `Stopped`: what a stop raises at its boundary (a KeyboardInterrupt).
 - `RefusedError`: every refusal, by code.
 - `load_checkpoint(path | bytes)`: a `cosmiq.checkpoint/1` file, decoded on the CPU.
+- `Runtime`, `LocalRun`, `Checkpoint`: what the decorator, `.local()` and `load_checkpoint` return.
 
 Remote runs (`train.submit`) come in a later stage; this one runs locally."""
 
@@ -27,9 +28,9 @@ import types
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from cosmiq.runtime._checkpoint import load_checkpoint
+from cosmiq.runtime._checkpoint import Checkpoint, load_checkpoint
 from cosmiq.runtime._errors import RefusedError
-from cosmiq.runtime._local import runtime
+from cosmiq.runtime._local import LocalRun, Runtime, runtime
 from cosmiq.runtime._steps import Stopped, log, steps
 
 
@@ -44,4 +45,14 @@ class _Module(types.ModuleType):
 
 sys.modules[__name__].__class__ = _Module
 
-__all__ = ["RefusedError", "Stopped", "load_checkpoint", "log", "runtime", "steps"]
+__all__ = [
+    "Checkpoint",
+    "LocalRun",
+    "RefusedError",
+    "Runtime",
+    "Stopped",
+    "load_checkpoint",
+    "log",
+    "runtime",
+    "steps",
+]

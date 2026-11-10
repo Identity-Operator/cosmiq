@@ -7,7 +7,8 @@
 - **The data:** 64 rows of `torch.randn` (seed 20261110), label `x0 + x1 > 0`; the features x
   0.1 x `detuning.max` are added to Δ knots 3 and 5.
 - **The batch:** each step draws `torch.randperm(64)` on the global generator and takes 8 rows.
-- **Training:** `torch.manual_seed(7)` first, then density() → Linear(12, 2) → cross-entropy,
+- **Training:** Python's, NumPy's and torch's global generators seeded with 7 first (D77), then
+  density() → Linear(12, 2) → cross-entropy,
   Adam at lr 0.02, `Emulator(precision="double", gradient="adjoint")`,
   `steps(cfg["steps"], state={"program", "head", "opt"}, save_every=100)`; 2 threads.
 
@@ -66,7 +67,10 @@ class ExitProgram(cq.AnalogProgram):
 
 
 def build() -> tuple[dict[str, object], torch.Tensor, torch.Tensor]:
-    """The state (program, head, optimizer) as a run starts it, and the data."""
+    """The state (program, head, optimizer) as a run starts it, and the data, after seeding all
+    three global generators (D77)."""
+    random.seed(INIT_SEED)
+    np.random.seed(INIT_SEED)
     torch.manual_seed(INIT_SEED)
     data = torch.Generator().manual_seed(DATA_SEED)
     features = torch.randn(ROWS, 2, generator=data, dtype=torch.float64)
@@ -80,9 +84,6 @@ def build() -> tuple[dict[str, object], torch.Tensor, torch.Tensor]:
 @runtime(target="emu:gpu", max_minutes=120, include=["runtime/fixtures"])
 def train(cfg: dict[str, Any]) -> dict[str, Any]:
     torch.set_num_threads(THREADS)
-    if cfg.get("seed_globals"):  # not R6's: Python's and NumPy's generators (F1's rerun)
-        random.seed(INIT_SEED)
-        np.random.seed(INIT_SEED)
     state, features, labels = build()
     program, head, opt = state["program"], state["head"], state["opt"]
     assert isinstance(program, ExitProgram)

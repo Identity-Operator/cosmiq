@@ -50,7 +50,8 @@ def train(cfg: dict[str, Any]) -> dict[str, Any]:
     if cfg.get("raise"):
         raise ValueError("the toy was asked to fail")
     if cfg.get("env"):
-        return {"env": sorted(os.environ), "path": sys.path[0]}
+        first = sys.path[0]
+        return {"env": sorted(os.environ), "path": first, "count": sys.path.count(first)}
     data = torch.randn(
         64, 2, generator=torch.Generator().manual_seed(20261110), dtype=torch.float64
     )
@@ -80,6 +81,7 @@ def train(cfg: dict[str, Any]) -> dict[str, Any]:
             for step in loop:
                 _hooks.body(cfg, step)
                 _hooks.probe(cfg, step)
+                _hooks.bypass(cfg, step)
                 generator, npgen = state["gen"], state["npgen"]
                 assert isinstance(generator, torch.Generator)
                 assert isinstance(npgen, np.random.Generator)

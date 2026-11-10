@@ -127,6 +127,25 @@ def audit(cfg: Mapping[str, Any]) -> Iterator[None]:
             write(directory / "audit.json", {"events": len(watcher.seen), "names": watcher.seen})
 
 
+def bypass(cfg: Mapping[str, Any], step: int) -> None:
+    """R7's gate item: in step 0, one emulator call past a refusal, through `unverified=` (a
+    blockade chain of 10, a length the blockade mode wasn't tested at)."""
+    if not cfg.get("bypass") or step != 0:
+        return
+    import cosmiq as cq
+    from cosmiq.devices import get
+    from cosmiq.emulator import _blockade_envelope as envelope
+    from cosmiq.emulator import density
+
+    omega, delta = envelope.OMEGA_MAX, envelope.DELTA_MAX
+    drive = cq.GlobalDrive(
+        cq.pwl([0.0, 0.5, 3.5, 4.0], [0.0, omega, omega, 0.0]), cq.pwl([0.0, 4.0], [-40.0, delta])
+    )
+    schedule = cq.Schedule.from_drive(cq.Register.chain(10, 4.8), cq.Drive(drive))
+    emulator = cq.Emulator(space="blockade", unverified="R7's gate item")
+    emulator.run(schedule, spec=get("cosmiq-ref-1"), observables=[density()])
+
+
 def probe(cfg: Mapping[str, Any], step: int) -> None:
     """E2-L's control: one socket made in the window, which the hook must see."""
     if cfg.get("audit_probe") and step == 0:

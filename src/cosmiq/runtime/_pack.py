@@ -51,19 +51,38 @@ DENY_NAMES = (
     "*.key",
     "*.p12",
     "*.pfx",
+    "*.ppk",
+    "*.jks",
+    "*.keystore",
+    "*.tfvars",
     "id_rsa*",
     "id_dsa*",
     "id_ecdsa*",
     "id_ed25519*",
     "credentials*",
+    "service-account*.json",
+    "token.json",
+    "local_settings.py",
+    "*_keys.py",
     ".netrc",
     ".pypirc",
     ".npmrc",
+    ".pgpass",
+    ".htpasswd",
+    ".git-credentials",
     ".git",
     ".ssh",
     ".aws",
+    ".kube",
+    ".docker",
+    ".gnupg",
 )
-"""Basenames never packed, matched without regard to case (files and directories alike)."""
+"""Names never packed, matched without regard to case against every component of a path (so a
+file named inside `.git`, `.ssh` or `.aws` is excluded too); the contract's list (R3.2), widened
+after the code audit."""
+SECRETS_MODULE = "secrets.py"
+"""Refused by name rather than excluded: it reads as a store of secrets, and at the root it would
+shadow the standard library's `secrets` in the run."""
 
 GIT_TIMEOUT = 60.0
 
@@ -92,6 +111,25 @@ def _check_name(path: str) -> None:
             raise _bad_path(ascii(path), "its name isn't UTF-8") from None
         if size > MAX_NAME:
             raise _bad_path(path, f"a component of {size} bytes, over {MAX_NAME}")
+
+
+def excluded_path(path: str) -> str | None:
+    """The exclusion code of the first component of `path` that takes one, or None."""
+    for part in PurePosixPath(path).parts:
+        code = excluded_name(part)
+        if code is not None:
+            return code
+    return None
+
+
+def _refuse_secrets_module(relative: str) -> None:
+    if PurePosixPath(relative).name.lower() == SECRETS_MODULE:
+        raise RefusedError(
+            "SECRETS_MODULE",
+            f"{relative}: a module named secrets.py reads as a store of secrets, and at the root "
+            "it would shadow the standard library's secrets; rename it, and keep secrets out of "
+            "the package (or let git ignore it)",
+        )
 
 
 def excluded_name(name: str) -> str | None:
@@ -252,18 +290,20 @@ def _walk(root: Path, top: str, selection: _Selection) -> Iterator[str]:
             if stat.S_ISDIR(_kind(root / relative, relative).st_mode):
                 dirs.append(name)
             elif name.endswith(".py"):
+                _refuse_secrets_module(relative)
                 yield relative
 
 
 def _take_file(root: Path, relative: str, selection: _Selection) -> bool:
     """Take one named file (the entry, or a file in `include`) unless it's excluded."""
-    code = excluded_name(PurePosixPath(relative).name)
+    code = excluded_path(relative)
     if code is None and relative in selection.ignored.which([relative]):
         code = "EXCLUDED_GITIGNORE"
     if code is not None:
         selection.excluded[relative] = code
         return False
     _kind(root / relative, relative)
+    _refuse_secrets_module(relative)
     selection.files[relative] = root / relative
     return True
 
@@ -289,7 +329,7 @@ def _select(root: Path, entry: PurePosixPath, include: Sequence[str]) -> _Select
         target = root / relative
         if not os.path.lexists(target):
             raise FormatError(f"include {item!r}: there's no {target}")
-        if relative.name and (code := excluded_name(relative.name)) is not None:
+        if relative.name and (code := excluded_path(str(relative))) is not None:
             selection.excluded[str(relative)] = code
             continue
         info = _kind(target, str(relative))
@@ -339,28 +379,29 @@ def _is_type_checking(test: ast.expr) -> bool:
     return isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
 
 
-def _imports(node: ast.AST, guarded: bool, out: list[_Import]) -> None:
-    """Every import under `node`, marked optional under a guard (R3.5)."""
-    if isinstance(node, ast.Import):
-        for alias in node.names:
-            out.append(_Import(node.lineno, 0, alias.name, (), guarded))
-    elif isinstance(node, ast.ImportFrom):
-        names = tuple(alias.name for alias in node.names)
-        out.append(_Import(node.lineno, node.level, node.module, names, guarded))
-    elif isinstance(node, ast.Try | ast.TryStar):
-        catches = any(_catches_import_error(handler.type) for handler in node.handlers)
-        for statement in node.body:
-            _imports(statement, guarded or catches, out)
-        for child in [*node.handlers, *node.orelse, *node.finalbody]:
-            _imports(child, guarded, out)
-    elif isinstance(node, ast.If) and _is_type_checking(node.test):
-        for statement in node.body:
-            _imports(statement, True, out)
-        for statement in node.orelse:
-            _imports(statement, guarded, out)
-    else:
-        for child in ast.iter_child_nodes(node):
-            _imports(child, guarded, out)
+def _imports(tree: ast.AST, out: list[_Import]) -> None:
+    """Every import in `tree`, marked optional under a guard (R3.5), walked with a stack, so a
+    deep tree (a long generated expression) can't overflow Python's."""
+    stack: list[tuple[ast.AST, bool]] = [(tree, False)]
+    while stack:
+        node, guarded = stack.pop()
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                out.append(_Import(node.lineno, 0, alias.name, (), guarded))
+        elif isinstance(node, ast.ImportFrom):
+            names = tuple(alias.name for alias in node.names)
+            out.append(_Import(node.lineno, node.level, node.module, names, guarded))
+        elif isinstance(node, ast.Try | ast.TryStar):
+            catches = any(_catches_import_error(handler.type) for handler in node.handlers)
+            stack.extend((statement, guarded or catches) for statement in node.body)
+            stack.extend(
+                (child, guarded) for child in [*node.handlers, *node.orelse, *node.finalbody]
+            )
+        elif isinstance(node, ast.If) and _is_type_checking(node.test):
+            stack.extend((statement, True) for statement in node.body)
+            stack.extend((statement, guarded) for statement in node.orelse)
+        else:
+            stack.extend((child, guarded) for child in ast.iter_child_nodes(node))
 
 
 def _module_exists(parts: Sequence[str], files: set[str]) -> bool:
@@ -397,14 +438,22 @@ class _Scan:
     optional: set[str]
 
 
-def _scan(file: str, data: bytes, files: set[str], image: ImageManifest, scan: _Scan) -> None:
+def _scan(
+    file: str,
+    data: bytes,
+    files: set[str],
+    image: ImageManifest,
+    scan: _Scan,
+    excluded: dict[str, str],
+) -> None:
     try:
         tree = ast.parse(data, filename=file)
-    except (SyntaxError, ValueError) as error:
+    except (SyntaxError, ValueError, RecursionError, MemoryError) as error:
         line = getattr(error, "lineno", None) or 0
-        raise RefusedError("PACK_SYNTAX", f"{file}:{line}: {error}") from None
+        raise RefusedError("PACK_SYNTAX", f"{file}:{line}: {error!r}") from None
     found_imports: list[_Import] = []
-    _imports(tree, False, found_imports)
+    _imports(tree, found_imports)
+    found_imports.sort(key=lambda found: found.line)
     tops = {PurePosixPath(p).parts[0].removesuffix(".py") for p in files if p.endswith(".py")}
     for found in found_imports:
         text = f"{file}:{found.line}: {'.' * found.level}{found.module or ''}"
@@ -423,10 +472,15 @@ def _scan(file: str, data: bytes, files: set[str], image: ImageManifest, scan: _
         elif image.has(top):
             scan.image.add(top)
         else:
+            why = next(
+                (f" (it was excluded: {p}, {c})" for p, c in excluded.items()
+                 if p in (f"{top}.py", f"{top}/")),
+                "",
+            )
             raise RefusedError(
                 "NOT_IN_IMAGE",
-                f"{text}: {top} is neither in the package nor installed in the image (add its "
-                "directory to include; packages can't be installed in v1)",
+                f"{text}: {top} is neither in the package nor installed in the image{why} (add "
+                "its directory to include; packages can't be installed in v1)",
             )
 
 
@@ -452,7 +506,7 @@ def pack(function: Callable[..., object], include: Sequence[str], image: ImageMa
     names = set(contents)
     for relative, data in contents.items():
         if relative.endswith(".py"):
-            _scan(relative, data, names, image, scan)
+            _scan(relative, data, names, image, scan, selection.excluded)
     manifest: dict[str, Any] = {
         "format": FORMAT,
         "entry": entry,

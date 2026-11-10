@@ -351,8 +351,27 @@ cosmiq.results.Shots.post: field=...
 cosmiq.results.Shots.pre: field=...
 cosmiq.results.Shots.rydberg_density: property
 cosmiq.results.Shots.seed: field=...
+cosmiq.runtime: callable(target=..., *, max_minutes, include=..., **more)
+cosmiq.runtime.Checkpoint: class
+cosmiq.runtime.Checkpoint.__init__: method(header, state, rng)
+cosmiq.runtime.Checkpoint.header: field
+cosmiq.runtime.Checkpoint.rng: field
+cosmiq.runtime.Checkpoint.state: field
+cosmiq.runtime.LocalRun: class
+cosmiq.runtime.LocalRun.__init__: method(status, exit_code, result, run_dir, events, unverified)
+cosmiq.runtime.LocalRun.checkpoint: method()
+cosmiq.runtime.LocalRun.events: field
+cosmiq.runtime.LocalRun.exit_code: field
+cosmiq.runtime.LocalRun.result: field
+cosmiq.runtime.LocalRun.run_dir: field
+cosmiq.runtime.LocalRun.status: field
+cosmiq.runtime.LocalRun.unverified: field
 cosmiq.runtime.RefusedError: class
 cosmiq.runtime.RefusedError.__init__: method(code, detail)
+cosmiq.runtime.Runtime: class
+cosmiq.runtime.Runtime.__call__: method(*args, **kwargs)
+cosmiq.runtime.Runtime.__init__: method(function, target, max_minutes, include)
+cosmiq.runtime.Runtime.local: method(cfg, *, run_dir=..., resume_from=..., rehearse=...)
 cosmiq.runtime.Stopped: class
 cosmiq.runtime.Stopped.__init__: method(step, committed, sha256)
 cosmiq.runtime.load_checkpoint: function(source)

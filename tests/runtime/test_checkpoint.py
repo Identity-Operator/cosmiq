@@ -11,6 +11,7 @@ import json
 import math
 import random
 import struct
+import time
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -412,6 +413,12 @@ HEADER_EDITS: list[tuple[list[Any], object]] = [
     (["rng", "torch_cpu"], None),
     (["rng", "torch_cuda"], [1]),
     (["rng"], {"python": None}),
+    ([*TENSOR, "shape"], [1] * 33),  # past NumPy 1's 32 dimensions
+    (["rng", "python", "$tuple", 1, "$tuple", -1], 625),  # an index past the 624 words
+    (["rng", "python", "$tuple", 1, "$tuple", 0], 2**32),  # a word past 32 bits
+    (["rng", "numpy_legacy", "$tuple", 2], 625),
+    (["rng", "numpy_legacy", "$tuple", 3], 2),
+    (["rng", "torch_cpu", "$tensor", "shape"], [64]),  # not torch's state length
 ]
 
 
@@ -437,9 +444,36 @@ def test_a_header_that_isnt_one_is_refused(text: bytes) -> None:
     refused("CHECKPOINT_HEADER", craft(text))
 
 
+def test_unterminated_strings_are_refused_in_linear_time() -> None:
+    # A regex that strips strings costs O(n²) on these (code audit M1); the parser is linear.
+    for text in (b'"' + b'\\"' * (512 * 1024), b'\\"' * (512 * 1024)):
+        began = time.perf_counter()
+        refused("CHECKPOINT_HEADER", craft(text))
+        assert time.perf_counter() - began < 1.0
+
+
+def test_a_leaf_that_doesnt_decode_is_refused_by_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    good = checkpoint({"x": torch.ones(2)})
+
+    def broken(self: object, name: str, body: dict[str, Any]) -> object:
+        raise ValueError("a shape NumPy refuses")
+
+    monkeypatch.setattr(ck._Builder, "array", broken)
+    refused("CHECKPOINT_HEADER", good)
+
+
+def test_too_many_dimensions_are_refused_writing() -> None:
+    with pytest.raises(RefusedError, match="CHECKPOINT_TYPE"):
+        checkpoint({"a": [np.zeros([1] * 33)]})
+    with pytest.raises(RefusedError, match="CHECKPOINT_TYPE"):
+        checkpoint({"t": [torch.zeros([1] * 33)]})
+
+
 def test_a_generator_state_that_doesnt_load_is_refused() -> None:
     doc, blob = edit([*NP_GENERATOR, "bit_generator"], "MT19937")
     refused("CHECKPOINT_HEADER", craft(doc, blob))
+    doc, blob = edit([*NP_GENERATOR, "state", "$dict", 1, 1, "$dict", 0, 1], {"$int": str(2**200)})
+    refused("CHECKPOINT_HEADER", craft(doc, blob))  # an OverflowError inside numpy
     doc, blob = split(checkpoint({"g": torch.Generator()}))
     body = doc["state"]["$dict"][0][1]["$torch_generator"]["state"]["$tensor"]
     body["shape"], body["nbytes"] = [64], 64

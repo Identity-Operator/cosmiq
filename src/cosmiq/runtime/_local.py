@@ -39,8 +39,14 @@ MAX_CFG = 64 * 1024
 GRACE = 110.0
 """Seconds the parent waits for the child after a first Ctrl+C, before SIGKILL (`lost`)."""
 POLL = 0.1
-SECRET = re.compile("TOKEN|KEY|SECRET|PASSWORD", re.IGNORECASE)
-"""Environment names the child doesn't get."""
+SECRET = re.compile(
+    "TOKEN|KEY|SECRET|PASSWORD|PASSWD|AUTH|CREDENTIAL|COOKIE|PRIVATE|(^|_)PASS($|_)",
+    re.IGNORECASE,
+)
+"""Environment names the child doesn't get (R4.2, widened after the code audit)."""
+CREDENTIALED_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^/?#\s@]+@")
+"""A value holding a URL with credentials in it (`scheme://user:password@host`, or a token as
+the user): the child doesn't get the variable."""
 
 
 class _NoDeps:
@@ -231,11 +237,14 @@ def _run(
 
 
 def child_env(directory: Path) -> dict[str, str]:
-    """The child's environment (R4.2): this one, less secret-looking names and PYTHONPATH."""
+    """The child's environment (R4.2): this one, less secret-looking names, values holding a
+    URL with credentials, and PYTHONPATH."""
     env = {
         name: value
         for name, value in os.environ.items()
-        if not SECRET.search(name) and name not in ("PYTHONPATH", _env.RESUME)
+        if not SECRET.search(name)
+        and not CREDENTIALED_URL.search(value)
+        and name not in ("PYTHONPATH", _env.RESUME)
     }
     env[_env.RUNTIME] = "local"
     env[_env.RUNTIME_DIR] = str(directory)
@@ -270,6 +279,8 @@ def _problem(run_dir: Path, record: CommitRecord) -> str | None:
         return "CHECKPOINT_TRUNCATED"
     except RefusedError as error:
         return error.code
+    except Exception:  # anything else a malformed file raises: not a checkpoint to resume from
+        return "CHECKPOINT_HEADER"
     return None
 
 
@@ -354,6 +365,7 @@ def _copy_events(stream: IO[bytes], path: Path, events: list[dict[str, Any]]) ->
 def _supervise(directory: Path, entry: str, env: Mapping[str, str]) -> "LocalRun":
     command = [
         sys.executable,
+        "-P",  # nothing of the package's on sys.path while cosmiq and torch import
         "-m",
         "cosmiq.runtime._entry",
         entry,
