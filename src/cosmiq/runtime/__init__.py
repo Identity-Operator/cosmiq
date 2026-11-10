@@ -21,7 +21,14 @@ with checkpoints a stop, a crash or a lost process can resume from.
 - `load_checkpoint(path | bytes)`: a `cosmiq.checkpoint/1` file, decoded on the CPU.
 - `Runtime`, `LocalRun`, `Checkpoint`: what the decorator, `.local()` and `load_checkpoint` return.
 
-Remote runs (`train.submit`) come in a later stage; this one runs locally."""
+Remote runs, on your own GPU box (Stage 7b):
+
+    run = train.submit({"steps": 2000})     # queued; it prints the run's id
+    for event in run.events(): ...          # Ctrl+C detaches: the run goes on
+    print(run.result())
+
+- `RemoteRun`, `RemoteCheckpoint`: what `.submit()`, `attach` and `run.checkpoint()` return;
+- `attach(run_id)`: a run, from any process; `list(active=True)`: your runs not yet ended."""
 
 import sys
 import types
@@ -31,6 +38,8 @@ from typing import Any
 from cosmiq.runtime._checkpoint import Checkpoint, load_checkpoint
 from cosmiq.runtime._errors import RefusedError
 from cosmiq.runtime._local import LocalRun, Runtime, runtime
+from cosmiq.runtime._remote import RemoteCheckpoint, RemoteRun, attach
+from cosmiq.runtime._remote import list_runs as list  # cq.runtime.list (P15)
 from cosmiq.runtime._steps import Stopped, log, steps
 
 
@@ -49,8 +58,12 @@ __all__ = [
     "Checkpoint",
     "LocalRun",
     "RefusedError",
+    "RemoteCheckpoint",
+    "RemoteRun",
     "Runtime",
     "Stopped",
+    "attach",
+    "list",
     "load_checkpoint",
     "log",
     "runtime",

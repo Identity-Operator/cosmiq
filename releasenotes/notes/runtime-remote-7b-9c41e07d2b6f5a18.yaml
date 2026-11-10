@@ -1,0 +1,38 @@
+---
+features:
+  - |
+    Remote runs on your own GPU box (Stage 7b; docs/runtime.md, "Remote runs"):
+    ``train.submit(cfg, session=None, tier=None, idempotency_key=None)`` packs the function's
+    source against the site's pinned image, uploads it and queues the run, returning a
+    ``cq.runtime.RemoteRun`` (``status``, ``code``, ``events()``, ``stop()``, ``resume()``,
+    ``result()``, ``checkpoint()``, ``logs()``, ``box_seconds``, the ``unverified`` labels).
+    ``cq.runtime.attach(run_id)`` and ``cq.runtime.list(active=True)`` find runs from any
+    process. Ctrl+C in ``events()`` or ``result()`` detaches and never stops the run. Remote runs
+    are GPU-only in this release.
+  - |
+    On the box, the run's checkpoints are committed at the site by a thread of their own
+    (create, upload, commit; an upload whose answer is lost commits first; at most two cycles),
+    its events go to the site from a spool on disk, and the training loop makes no network call.
+    A stop ends within its first SIGINT + 105 s, and a run never outlives its deadline: it asks
+    itself to stop at the deadline less 120 s and exits at less 5 s. On the box no SIGINT
+    interrupts the loop, so a stop's boundary save always happens.
+  - |
+    New refusals: ``IMAGE_UNPINNED``, ``IMAGE_CHANGED``, ``RUNTIME_ACCESS``, ``RUN_NOT_FOUND``,
+    ``RUN_ENDED_WITHOUT_RESULT``, ``CHECKPOINT_UNREACHABLE`` and ``NOTHING_TO_RESUME``; the site's
+    ``PLAN_LIMIT``, ``SESSION_TOO_SHORT``, ``LINEAGE_BUSY``, ``CODE_MISMATCH`` and ``QUOTA`` are
+    live. ``submit`` and ``run.resume()`` inside any run on a box are ``ALREADY_ON_A_BOX``.
+other:
+  - |
+    The remote runtime's exits run in stage 7c: until then its timings, its outage handling and
+    its bitwise behaviour on a box are not measured. There is no CUDA claim: a CUDA run's
+    continuation after a resume is pending exit E1f. A site outage longer than the last 30 s of a
+    run's end leaves a run that returned ``failed`` with ``RESULT_MISSING``.
+fixes:
+  - |
+    The packer no longer refuses ``import wandb`` (or ``venv``, ``build``) because a gitignored
+    directory of that name without an ``__init__.py`` was walked: only an excluded regular
+    package counts as an excluded module.
+  - |
+    ``submit`` refuses, before anything is billed, a package the box would refuse: more than
+    1,997 files, a file over 16 MiB, more than 64 MiB unpacked with its manifest, or a name with
+    leading or trailing whitespace.

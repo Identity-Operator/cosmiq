@@ -3,12 +3,18 @@ whether a stop was requested, whether `steps()` ran, its last save, and the `unv
 
 The entry (`_entry`) makes it and installs it before the user's function runs. Inside a runtime
 without the entry (the environment set by hand), `current()` makes one on first use whose events
-go nowhere."""
+go nowhere.
+
+A remote run's process on its box (7b) also has an end budget (`budget`): its stop waits for its
+commit within it, and its SIGINTs only ask for the stop (7b R22), whoever asked first and however
+many come; the worker's SIGKILL is the hard stop there."""
 
 import hashlib
 import threading
+import time
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Protocol
 
 from cosmiq.runtime import _checkpoint, _env, _store
 from cosmiq.runtime._events import Events
@@ -17,13 +23,26 @@ from cosmiq.runtime._uploader import Uploader
 CKPT_DIR = ".ckpt"
 
 
+class Budget(Protocol):
+    """A remote run's end budget (7b R7; `_box.EndBudget`)."""
+
+    def note_stop(self, at: float) -> None:
+        """A stop was asked for at `at` (`time.monotonic()`): the budget counts from the first."""
+
+    def commit_wait(self) -> float:
+        """Seconds a stop's boundary may wait for its commit, from now."""
+
+
 class Process:
     """One runtime process: what `steps()`, `log()` and the entry share."""
 
-    def __init__(self, run_dir: Path, events: Events, uploader: Uploader) -> None:
+    def __init__(
+        self, run_dir: Path, events: Events, uploader: Uploader, budget: Budget | None = None
+    ) -> None:
         self.run_dir = run_dir
         self.events = events
         self.uploader = uploader
+        self.budget = budget
         self.stop_requested = False
         self.steps_called = False
         self.last_save: int | None = None
@@ -36,10 +55,21 @@ class Process:
 
     def on_sigint(self, signum: int, frame: object) -> None:
         """R2.5: the first SIGINT asks for a stop at the next boundary; a second raises
-        KeyboardInterrupt at once."""
+        KeyboardInterrupt at once. On a box (a budget), every SIGINT only asks for the stop and
+        none raises (7b R22), so the boundary's save always happens."""
+        if self.budget is not None:
+            self.request_stop()
+            return
         if self.stop_requested:
             raise KeyboardInterrupt
         self.stop_requested = True
+
+    def request_stop(self, at: float | None = None) -> None:
+        """Ask for a stop at the next boundary, as a SIGINT does. On a box, the end budget counts
+        from the first ask (`at`, `time.monotonic()`'s; default now)."""
+        self.stop_requested = True
+        if self.budget is not None:
+            self.budget.note_stop(time.monotonic() if at is None else at)
 
     def save(self, step: int, state: Mapping[str, object]) -> str:
         """Save the state after `step` (R2.3) and hand it to the uploader; its sha256."""

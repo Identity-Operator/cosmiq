@@ -11,6 +11,8 @@
   density() → Linear(12, 2) → cross-entropy,
   Adam at lr 0.02, `Emulator(precision="double", gradient="adjoint")`,
   `steps(cfg["steps"], state={"program", "head", "opt"}, save_every=100)`; 2 threads.
+- **The 7b hooks** (`digest_at_start`, `audit_net`, `hold_commit_at`) are `_hooks`'s; none
+  changes the computation. The model runs on the CPU only, here.
 
 The knots are 0.04 µs apart, under cosmiq-ref-1's 0.052 µs minimum segment (R13), so the program
 isn't targeted at the device (which would refuse it): it runs with `spec=` (its C6) and `dt=`."""
@@ -84,6 +86,7 @@ def build() -> tuple[dict[str, object], torch.Tensor, torch.Tensor]:
 @runtime(target="emu:gpu", max_minutes=120, include=["runtime/fixtures"])
 def train(cfg: dict[str, Any]) -> dict[str, Any]:
     torch.set_num_threads(THREADS)
+    _hooks.hold_commit(cfg)
     state, features, labels = build()
     program, head, opt = state["program"], state["head"], state["opt"]
     assert isinstance(program, ExitProgram)
@@ -93,8 +96,12 @@ def train(cfg: dict[str, Any]) -> dict[str, Any]:
     loop = steps(cfg["steps"], state=state, save_every=SAVE_EVERY)
     _hooks.restored(state)
     loss: torch.Tensor | None = None
-    with _hooks.audit(cfg):
+    first: int | None = None
+    out: dict[str, Any] = {}
+    with _hooks.audit(cfg), _hooks.audit_net(cfg, out):
         for step in loop:
+            first = step if first is None else first
+            _hooks.start_digest(cfg, state, step, first)
             _hooks.body(cfg, step)
             _hooks.probe(cfg, step)
             batch = torch.randperm(ROWS)[:BATCH]
@@ -112,4 +119,4 @@ def train(cfg: dict[str, Any]) -> dict[str, Any]:
     _hooks.final(cfg, state)
     value = None if loss is None else loss.item()
     hex_value = None if value is None else float(value).hex()
-    return {"steps": cfg["steps"], "loss": value, "hex": hex_value}
+    return {"steps": cfg["steps"], "loss": value, "hex": hex_value, **out}

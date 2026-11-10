@@ -15,7 +15,9 @@ with the cfg. Its exit code and `status` event:
 | raised `Stopped` or KeyboardInterrupt | 130 | stopped |
 
 Before the `status` event it lets the uploader finish (10 s at most). A process killed, or one
-that ends with no `status` event, is `lost` to the parent.
+that ends with no `status` event, is `lost` to the parent. On a box (a remote run, 7b), `run`
+hands over to `_box.run`: the same function, statuses and exit codes, with the site's uploader,
+events and end budget.
 
 **SIGINT, outside `steps()`'s window:** from the interpreter's start (`cosmiq._entry.guard`
 holds it until `main()` runs) to the end, a SIGINT asks the run to stop. While the function (and
@@ -30,6 +32,7 @@ import os
 import platform
 import signal
 import sys
+import time
 import traceback
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -60,9 +63,10 @@ def _on_sigint(signum: int, frame: object) -> None:
     process still reports its status."""
     process = _context.installed()
     if process is not None:
-        process.stop_requested = True
+        process.request_stop()
     else:  # before run() installs it: held, as during the imports, and turned into a stop (m19)
         _early.held.append(signum)
+        _early.held_at.append(time.monotonic())
     if _calling[0]:
         raise KeyboardInterrupt
 
@@ -89,7 +93,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def run(entry: str, cfg: Path, run_dir: Path, events_fd: int | None) -> int:
-    """Run the function as a runtime, its events to `events_fd`; the exit code."""
+    """Run the function as a runtime, its events to `events_fd`; the exit code. A remote run on
+    its box (`COSMIQ_RUNTIME=box`) runs as `_box.run` has it (7b)."""
+    if _env.in_box():
+        from cosmiq.runtime import _box  # lazily: it imports this module
+
+        return _box.run(entry, cfg, run_dir, events_fd)
     events = Events(events_fd)
     store = run_dir / _context.CKPT_DIR
     store.mkdir(parents=True, exist_ok=True)
@@ -100,6 +109,7 @@ def run(entry: str, cfg: Path, run_dir: Path, events_fd: int | None) -> int:
     if _early.held:  # a SIGINT before this entry took over (during the imports)
         process.stop_requested = True
         _early.held.clear()
+        _early.held_at.clear()
     code_dir = str(run_dir / "code")
     sys.path.insert(0, code_dir)
     try:

@@ -35,21 +35,26 @@ CODES = frozenset(
         "RESUME_COMPLETED",
         "RESUME_MISMATCH",
         "STEPS_ONCE",
-    }
-)
-"""The codes 7a-1 raises."""
-
-RESERVED = frozenset(
-    {
+        # The remote runtime (7b): the site's refusals cosmiq surfaces (7b contracts, section
+        # 3), and cosmiq's own.
         "PLAN_LIMIT",
         "SESSION_TOO_SHORT",
         "LINEAGE_BUSY",
         "CODE_MISMATCH",
         "QUOTA",
-        "REHEARSAL_UNVERIFIED",
+        "NOTHING_TO_RESUME",
+        "IMAGE_UNPINNED",
+        "IMAGE_CHANGED",
+        "RUNTIME_ACCESS",
+        "RUN_NOT_FOUND",
+        "RUN_ENDED_WITHOUT_RESULT",
+        "CHECKPOINT_UNREACHABLE",
     }
 )
-"""Named for the remote runtime and rehearsal (7a-2, 7b); nothing raises them yet."""
+"""The codes the runtime raises: 7a-1's, and the remote runtime's (7b)."""
+
+RESERVED = frozenset({"REHEARSAL_UNVERIFIED"})
+"""Named for rehearsal (7a-2); nothing raises it yet."""
 
 
 class RefusedError(CosmiqError):

@@ -21,7 +21,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO, Any, Generic, ParamSpec, TypeVar, cast
+from typing import IO, TYPE_CHECKING, Any, Generic, ParamSpec, TypeVar, cast
 
 from cosmiq._errors import FormatError
 from cosmiq.runtime import _checkpoint, _env, _pack, _store
@@ -29,6 +29,10 @@ from cosmiq.runtime._checkpoint import Checkpoint
 from cosmiq.runtime._errors import RefusedError
 from cosmiq.runtime._manifest import ImageManifest
 from cosmiq.runtime._uploader import CommitRecord
+
+if TYPE_CHECKING:
+    from cosmiq.remote import RemoteSession
+    from cosmiq.runtime._remote import RemoteRun
 
 P = ParamSpec("P")
 R = TypeVar("R")
@@ -137,6 +141,47 @@ class Runtime(Generic[P, R]):
         if rehearse is not None:
             raise RefusedError("NOT_IN_V1", "rehearse= comes in a later version")
         return _run(self, cfg, run_dir, resume_from)
+
+    def submit(
+        self,
+        cfg: object,
+        *,
+        session: "RemoteSession | None" = None,
+        tier: str | None = None,
+        idempotency_key: str | None = None,
+        api_key: str | None = None,
+        url: str | None = None,
+        rehearse: object = None,
+        resume_from: object = None,
+    ) -> "RemoteRun":
+        """Run the function on your own GPU box (Stage 7b, docs/runtime.md): pack its source
+        against the site's pinned image, upload it, and queue the run, with `cfg` (JSON, at most
+        64 KiB). Returns at once, with the run `queued`; it prints the run's id.
+
+        - `session`: a `cq.remote.session("emu:gpu", ..., keep=True)` of yours to run in (it
+          stays yours: the run never ends it); default: the site opens one for the run and
+          ends it with the run;
+        - `tier`: the GPU tier of the session the site opens (not with `session=`);
+        - `idempotency_key`: 8-128 characters of [A-Za-z0-9_-], so the same call after a crash
+          gives the same run;
+        - `api_key`, `url`: as `cq.remote.session`'s.
+
+        ALREADY_ON_A_BOX on a box; NOT_IN_V1 for `rehearse=` and `resume_from=` (use
+        `run.resume()`); IMAGE_UNPINNED when the site has no pinned image; the packer's codes;
+        the site's (PLAN_LIMIT, SESSION_TOO_SHORT, QUOTA, IMAGE_CHANGED, ...)."""
+        from cosmiq.runtime import _remote  # lazily: the remote client is heavy to import
+
+        return _remote.submit(
+            self,
+            cfg,
+            session=session,
+            tier=tier,
+            idempotency_key=idempotency_key,
+            api_key=api_key,
+            url=url,
+            rehearse=rehearse,
+            resume_from=resume_from,
+        )
 
 
 def _check_function(function: object) -> None:

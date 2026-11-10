@@ -9,7 +9,20 @@
 - `cfg["f3"]`: the time a stop reaches its boundary, in `<run_dir>/boundary.json` (F3, A1.4).
 - `cfg["digest_out"]`: the final state's digests, written there (E1e's plain run).
 - Inside a runtime, `<run_dir>/restored.json` holds the state's digests right after `steps()`
-  returned, so after any restore."""
+  returned, so after any restore.
+
+For the remote runtime (7b, Part A R5 and R6):
+- `cfg["digest_at_start"]`: at the start of the first step's body (after any restore), one `log`
+  event `{"digest_at_start": {"step", "state_sha256", "rng_sha256"}}` and
+  `<run_dir>/digest_at_start.json`, so a resume's restored state can be checked against the
+  `checkpoint_saved` event of its step;
+- `cfg["audit_net"]`: E2 (i)'s socket audit over the loop, counted by thread name (the training
+  thread, `cosmiq-uploader`, `cosmiq-events`, ...), in `<run_dir>/audit_net.json` and the result;
+- `cfg["hold_commit_at"] = k`: the uploader stops between step k's PUT and its commit
+  (`_box.hold_commit_at`), for E1c (ii).
+
+On a box, the marker waits 120 s for the stop, not 30 s (7b audit m10): a stop there takes a
+heartbeat (up to 10 s) plus the network."""
 
 import contextlib
 import json
@@ -25,6 +38,7 @@ from typing import Any
 from cosmiq.runtime import _checkpoint, _env, _steps, _store
 
 POLL = 30.0
+BOX_POLL = 120.0
 AUDITED = frozenset(
     {"socket.__new__", "socket.connect", "socket.getaddrinfo", "socket.sendto", "socket.sendmsg"}
 )
@@ -52,7 +66,7 @@ def marker(k: int) -> None:
     if directory is None:
         return
     write(directory / f"marker-{k}", {"pid": os.getpid(), "t": time.time()})
-    deadline = time.monotonic() + POLL
+    deadline = time.monotonic() + (BOX_POLL if _env.in_box() else POLL)
     while time.monotonic() < deadline and not _steps.stop_requested():
         time.sleep(0.002)
 
@@ -125,6 +139,64 @@ def audit(cfg: Mapping[str, Any]) -> Iterator[None]:
         directory = _env.runtime_dir()
         if directory is not None:
             write(directory / "audit.json", {"events": len(watcher.seen), "names": watcher.seen})
+
+
+def start_digest(
+    cfg: Mapping[str, Any], state: Mapping[str, object], step: int, first: int
+) -> None:
+    """At the start of the first step's body: the state's digests, after any restore (R5)."""
+    if not cfg.get("digest_at_start") or step != first:
+        return
+    from cosmiq.runtime import log
+
+    found = {"step": step, **digests(state)}
+    log(digest_at_start=found)
+    directory = _env.runtime_dir()
+    if directory is not None:
+        write(directory / "digest_at_start.json", found)
+
+
+class _NetAudit:
+    def __init__(self) -> None:
+        self.active = False
+        self.seen: dict[str, int] = {}
+        self.lock = threading.Lock()
+
+    def hook(self, name: str, args: tuple[Any, ...]) -> None:
+        if self.active and name in AUDITED:
+            thread = threading.current_thread()
+            who = "main" if thread is threading.main_thread() else thread.name
+            with self.lock:
+                self.seen[who] = self.seen.get(who, 0) + 1
+
+
+@contextlib.contextmanager
+def audit_net(cfg: Mapping[str, Any], out: dict[str, Any]) -> Iterator[None]:
+    """E2 (i): socket audit events over the loop, by thread name; `out["audit_net"]` gets them."""
+    if not cfg.get("audit_net"):
+        yield
+        return
+    watcher = _NetAudit()
+    sys.addaudithook(watcher.hook)
+    watcher.active = True
+    try:
+        yield
+    finally:
+        watcher.active = False
+        with watcher.lock:
+            out["audit_net"] = dict(watcher.seen)
+        directory = _env.runtime_dir()
+        if directory is not None:
+            write(directory / "audit_net.json", out["audit_net"])
+
+
+def hold_commit(cfg: Mapping[str, Any]) -> None:
+    """E1c (ii): the uploader holds step k's commit (a box run only)."""
+    k = cfg.get("hold_commit_at")
+    if isinstance(k, int) and _env.in_box():
+        from cosmiq.runtime import _box
+
+        _box.hold_commit_at(k)
 
 
 def bypass(cfg: Mapping[str, Any], step: int) -> None:

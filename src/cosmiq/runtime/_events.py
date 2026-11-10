@@ -5,7 +5,10 @@
 Every writer (the training thread, the committer and the log flusher) takes one lock, gets its
 `seq` under it, and writes its line with a single `os.write`, so lines never interleave and
 `seq` follows the order of the lines. After 20,000 events the rest are dropped, with one
-`events_dropped` event; the `status` event is always written, and counts them."""
+`events_dropped` event; the `status` event is always written, and counts them.
+
+On a box (7b), a `sink` gets each line too, under the same lock: the remote run's spool, which
+its poster sends to the site."""
 
 import json
 import os
@@ -33,9 +36,16 @@ def line(event: Mapping[str, Any]) -> bytes:
 class Events:
     """The one writer of a runtime process's events, to `fd` (None: nowhere)."""
 
-    def __init__(self, fd: int | None, *, clock: Callable[[], float] = time.time) -> None:
+    def __init__(
+        self,
+        fd: int | None,
+        *,
+        clock: Callable[[], float] = time.time,
+        sink: Callable[[bytes], None] | None = None,
+    ) -> None:
         self._fd = fd
         self._clock = clock
+        self._sink = sink
         self._lock = threading.Lock()
         self._seq = 0
         self._dropped = 0
@@ -50,14 +60,14 @@ class Events:
 
     def emit(
         self, kind: str, fields: Mapping[str, Any], *, before: Callable[[], None] | None = None
-    ) -> None:
-        """Write one event now. `before` runs first, under the writers' lock, so no other
-        writer's event can come between them (a save's `submit` and its `checkpoint_saved`:
-        the commit's event can't come first)."""
+    ) -> int | None:
+        """Write one event now; its `seq`, or None when it was dropped. `before` runs first,
+        under the writers' lock, so no other writer's event can come between them (a save's
+        `submit` and its `checkpoint_saved`: the commit's event can't come first)."""
         with self._lock:
             if before is not None:
                 before()
-            self._write(kind, fields)
+            return self._write(kind, fields)
 
     def log(self, fields: dict[str, Any]) -> None:
         """Queue one `log` event for the flusher (already checked by `cq.runtime.log`)."""
@@ -90,24 +100,27 @@ class Events:
         while not self._stop.wait(LOG_PERIOD):
             self.flush_logs()
 
-    def _write(self, kind: str, fields: Mapping[str, Any]) -> None:
+    def _write(self, kind: str, fields: Mapping[str, Any]) -> int | None:
         if self._seq >= MAX_EVENTS and kind != "status":
             if self._dropped == 0:
                 self._put("events_dropped", {"after": MAX_EVENTS})
             self._dropped += 1
-            return
-        self._put(kind, fields)
+            return None
+        return self._put(kind, fields)
 
-    def _put(self, kind: str, fields: Mapping[str, Any]) -> None:
+    def _put(self, kind: str, fields: Mapping[str, Any]) -> int:
         self._seq += 1
         data = line({"seq": self._seq, "t": round(self._clock(), 6), "type": kind, **fields})
         if len(data) > MAX_LINE:
             raise ValueError(f"internal: a {kind} event of {len(data)} bytes")
+        if self._sink is not None:
+            self._sink(data)
         if self._fd is None:
-            return
+            return self._seq
         try:
             written = os.write(self._fd, data)
             while written < len(data):  # a pipe write of <= 4 KiB is whole; this is a guard
                 written += os.write(self._fd, data[written:])
         except BrokenPipeError:  # the parent is gone: the run goes on, unseen
             self._fd = None
+        return self._seq

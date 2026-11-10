@@ -10,7 +10,10 @@ Inside one (`train.local`), it first restores the checkpoint the run resumes fro
 at the boundary after step s (the next `next()`), it saves when (s + 1) % save_every == 0, at the
 last step, or when a stop was asked for. The first SIGINT inside the window asks for that stop:
 the boundary saves, waits up to 100 s for the commit and raises `Stopped`. A second SIGINT
-raises KeyboardInterrupt at once. A step longer than 60 s gets one `slow_step` event."""
+raises KeyboardInterrupt at once. A step longer than 60 s gets one `slow_step` event.
+
+On a box (a remote run, 7b R7 and R22), the commit wait is its end budget's (at most 75 s) and
+no SIGINT raises: each only asks for the stop."""
 
 import hashlib
 import json
@@ -206,7 +209,9 @@ def _window(
             if process.stop_requested or (step + 1) % save_every == 0 or step == total - 1:
                 sha256 = process.save(step, state)
                 if process.stop_requested:
-                    committed = process.uploader.wait_committed(step, STOP_WAIT)
+                    budget = process.budget  # a remote run's (7b R7), else 7a's 100 s
+                    wait = STOP_WAIT if budget is None else budget.commit_wait()
+                    committed = process.uploader.wait_committed(step, wait)
                     raise Stopped(step, committed, sha256)
     finally:
         if installed:

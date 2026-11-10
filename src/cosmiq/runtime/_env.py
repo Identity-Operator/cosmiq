@@ -1,10 +1,11 @@
-"""Where this process stands (contracts R2.6, R4.8, R7): inside a runtime or not, its run
+"""Where this process stands (contracts R2.6, R4.8, R7; 7b R2): inside a runtime or not, its run
 directory, the checkpoint it resumes from, the emulator's bypass count, and the hook that
 `cq.remote.session()` asks first.
 
-A runtime's child process carries `COSMIQ_RUNTIME` (its kind: "local" for `train.local`),
-`COSMIQ_RUNTIME_DIR` (its run directory) and, when it resumes, `COSMIQ_RESUME` (the checkpoint
-the parent picked and verified)."""
+A runtime's child process carries `COSMIQ_RUNTIME` (its kind: "local" for `train.local`, "box"
+for a remote run on its box), `COSMIQ_RUNTIME_DIR` (its run directory) and, when it resumes,
+`COSMIQ_RESUME` (the checkpoint the parent, or on a box the entry, picked and verified). Every
+run the box's executor starts carries `COSMIQ_ON_BOX=1`, remote runs and Code Studio's alike."""
 
 import os
 from pathlib import Path
@@ -18,11 +19,25 @@ if TYPE_CHECKING:
 RUNTIME = "COSMIQ_RUNTIME"
 RUNTIME_DIR = "COSMIQ_RUNTIME_DIR"
 RESUME = "COSMIQ_RESUME"
+ON_BOX = "COSMIQ_ON_BOX"
+BOX = "box"
+"""`COSMIQ_RUNTIME`'s value in a remote run's process on its box (7b)."""
 
 
 def in_runtime() -> bool:
     """True inside a runtime's process (`COSMIQ_RUNTIME` is set)."""
     return bool(os.environ.get(RUNTIME))
+
+
+def in_box() -> bool:
+    """True in a remote run's process on its box (`COSMIQ_RUNTIME=box`)."""
+    return os.environ.get(RUNTIME) == BOX
+
+
+def on_a_box() -> bool:
+    """True inside a runtime, or in any run the box's executor started (`COSMIQ_ON_BOX=1`):
+    where `submit` and a resume are refused (ALREADY_ON_A_BOX)."""
+    return in_runtime() or os.environ.get(ON_BOX) == "1"
 
 
 def runtime_dir() -> Path | None:

@@ -1,10 +1,11 @@
 # The runtime: a whole training loop, with checkpoints
 
 `cosmiq.runtime` runs a whole training function as one unit, shipped as source, with checkpoints
-that a stop, a crash or a killed process can resume from. This release has the local half:
-`train.local(cfg)` packs your function's source exactly as a remote run will ship it and runs it
-in a fresh process on this machine. Remote runs on your own box (`train.submit`), and rehearsal
-against the virtual QPU, come in later releases; until then nothing here talks to the network.
+that a stop, a crash or a killed process can resume from. `train.local(cfg)` packs your function's
+source exactly as a remote run ships it and runs it in a fresh process on this machine;
+`train.submit(cfg)` runs it on your own GPU box, through the site (below, "Remote runs").
+Rehearsal against the virtual QPU comes in a later release. `train.local` never talks to the
+network.
 
 ```python
 import torch
@@ -74,7 +75,10 @@ if __name__ == "__main__":
 **The child's environment** is yours, less every name containing `TOKEN`, `KEY`, `SECRET`,
 `PASSWORD`, `PASSWD`, `AUTH`, `CREDENTIAL`, `COOKIE`, `PRIVATE` or a `PASS` word (any case), less
 every variable whose value holds a URL with credentials (`scheme://user:password@...`, or a token
-as the user), and less `PYTHONPATH`, so it imports your code only from the package.
+as the user), and less `PYTHONPATH`, so it imports your code only from the package. That drops,
+on purpose, `SSH_AUTH_SOCK` and `XAUTHORITY` (they contain `AUTH`) and any proxy variable that
+carries credentials (`HTTPS_PROXY=http://user:password@host:3128`): behind such a proxy, the run
+has no network through it.
 
 **The run directory** holds `code/`, `cfg.json`, `events.jsonl` (the events, one JSON object per
 line; anything the child's interpreter printed to stdout before the entry took it over, a
@@ -111,7 +115,14 @@ directory, any case) named `.env*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.ppk`,
 `.npmrc`, `.pgpass`, `.htpasswd`, `.git-credentials`, `.git`, `.ssh`, `.aws`, `.kube`, `.docker` or
 `.gnupg`, so naming a file inside `.git` doesn't ship it either;
 `__pycache__` and `*.pyc` (`EXCLUDED_PYCACHE`); and, when `git` is installed and the root is in a
-work tree, what git ignores (`EXCLUDED_GITIGNORE`; tracked files are never ignored).
+work tree, what git ignores (`EXCLUDED_GITIGNORE`; tracked files are never ignored). Matching is
+by name only, so **a hard link isn't caught**: a file named `notes.txt` that is a hard link to
+`~/.ssh/id_rsa` ships. The file list printed before every run is the check.
+
+An import of an excluded module is refused (below). An excluded directory counts as a module only
+when it holds an `__init__.py`: a gitignored `wandb/`, `venv/` or `build/` without one is at most
+a namespace portion, which the installed module of that name wins over at import, so `import
+wandb` isn't refused for it.
 
 **Refused, by name:**
 
@@ -223,7 +234,7 @@ device:
 | Device | Claim |
 | --- | --- |
 | CPU | A resumed run continues bitwise identical to an uninterrupted run started with the same seeds (Python, NumPy, torch), on the same machine, thread count and versions. Tested on the exit model, 10 Nov 2026, 2 threads a run, torch 2.14.1+cpu: two fresh runs of 200 steps and one stopped at step 99 and resumed, all bitwise equal in state, generators and result (an AMD Ryzen 7 3700X box); and the 2,000-step stops (SIGINT at steps 963, 608 and 1108), kills (SIGKILL after the commits at 699, 899 and 999, after a failed commit at 1099, and with a byte flipped in the newest checkpoint) and the plain run against `train.local`, every continued run bitwise equal to the uninterrupted one in state, generators and result (an AMD EPYC 7V12 box). Seed all three yourself (above): without that, the model's state still matched in the 200-step test, but the generators' states didn't |
-| CUDA | No claim: not tested yet. It is tested when the remote runtime first runs on a real GPU box |
+| CUDA | No claim. Pending exit E1f on a real GPU box (two fresh 200-step runs and one stopped at step 99 and resumed in the same session, all bitwise equal); until it passes, nothing is claimed about a CUDA run continuing after a resume |
 
 **Step times, measured** (so you can size a run; not a promise for your model):
 
@@ -241,7 +252,9 @@ device:
 
 - `cq.remote.session("emu:…")` is refused (`RUNTIME_LOCAL_ONLY`): the emulator runs in the run's
   own process (`cq.Emulator(device=...)`).
-- `train.local` is refused (`ALREADY_ON_A_BOX`).
+- `train.local` is refused (`ALREADY_ON_A_BOX`); so are `submit` and `run.resume()`, there and in
+  any run on a box (`COSMIQ_ON_BOX=1`, which the box sets for every run it starts, Code Studio's
+  too), with no request sent.
 - When an emulator call in the run bypasses a refusal, its checkpoints, its `status` event and
   `LocalRun.unverified` say so, and an `unverified` event marks the first time.
 
@@ -254,3 +267,149 @@ and generators it holds), `checkpoint_committed`, `checkpoint_fallback`, `unveri
 `final_commit`, `committed`, `unverified`, `deterministic`, `events_dropped`). After 20,000 events
 the rest are dropped, with one `events_dropped`; the `status` event is written whenever the
 process lives to write it (not when it's killed).
+
+## Remote runs, on your own GPU box
+
+`train.submit(cfg)` runs the same packed function on a GPU box of yours, through the site:
+
+```python
+run = train.submit({"lr": 0.02, "steps": 2000})   # returns at once; prints the run's id
+for event in run.events():                         # Ctrl+C detaches: the run goes on
+    if event["type"] == "log":
+        print(event["fields"])
+print(run.result())                                # waits; the function's return value
+
+run = cq.runtime.attach("<run id>")                # from any process, later
+run.stop()                                         # stop at the next step boundary
+again = run.resume()                               # the same code and cfg, from its checkpoint
+```
+
+**Remote runs are GPU-only** in this release: `target="emu:gpu"`, on a box the site rents for
+you. CPU-only remote runs come later. The emulator runs in the run's own process, on the device
+you name (`cq.Emulator(device="cuda:0")`, or `"cpu"` on the GPU box). **The box starts your
+run with one torch thread** (`OMP_NUM_THREADS=1`): call `torch.set_num_threads(n)` in your
+function for more, and note that the CPU claim names the thread count.
+
+### What `submit` does
+
+`train.submit(cfg, *, session=None, tier=None, idempotency_key=None, api_key=None, url=None)`:
+
+1. on a box it's refused (`ALREADY_ON_A_BOX`), and `rehearse=` and `resume_from=` are
+   `NOT_IN_V1` (`run.resume()` resumes); `cfg` is checked (`NOT_JSON`, `TOO_LARGE` at 64 KiB);
+2. it asks the site for the box's pinned image and its manifest (`IMAGE_UNPINNED` when the site
+   has none: no run starts on an unidentified image);
+3. it packs the source against **that image's** manifest, not your machine's, so an import
+   `train.local` took can be refused here (`NOT_IN_IMAGE`), and prints the file list;
+4. it refuses what the box would refuse only after it's billed: more than 1,997 files
+   (`PACK_TOO_MANY_FILES`; the box's 2,000 less the package's manifest, the entry file and
+   `cfg.json`), a file over 16 MiB or more than 64 MiB unpacked with the package's manifest
+   (`PACK_TOO_LARGE`), and a path whose name starts or ends with whitespace (`BAD_PATH`);
+5. it uploads the package (a signed URL; the site never reads the bytes) and creates the run. A
+   Ctrl+C while the create is in flight is held until the run's id is printed. If the create's
+   answer is lost, the run may exist: `cq.runtime.list(active=True)` lists your runs that haven't
+   ended.
+
+**Sessions.** With no `session=`, the site opens a session for the run (on `tier=`, or your
+plan's default) and ends it when the run ends. With `session=` (a
+`cq.remote.session("emu:gpu", max_minutes=..., keep=True)` of yours) the run runs there and never
+ends it: your `with` block or `close()` does. Only that way does a resume land on the same box,
+which the CPU claim needs.
+
+**`idempotency_key=`** (8-128 characters of `[A-Za-z0-9_-]`): the same call with the same key,
+after a crash say, gives the same run.
+
+### `RemoteRun`
+
+`id`, `lineage_id`, `status` (`queued`, `starting`, `running`, then `completed`, `failed`,
+`stopped` or `lost`), `code` and `message` (why it ended: `STOPPED`, `DEADLINE`,
+`RESULT_MISSING`, `USER_ERROR`, `LEASE_EXPIRED`, ...), `final_commit`, `session_id`,
+`session_opened`, `image_id`, `box_seconds` and `box_minutes` (`box_seconds / 60`, unrounded;
+billing itself counts started minutes), `unverified`, `unverified_bypass_count`, `resume_from`,
+`resume_step`, `entry`, `max_minutes`, and the times. Only the site sets the status. `refresh()`
+asks again.
+
+- `events(after=0)`: the run's events, as the box wrote them (`{"seq", "t", "type", ...}`), each
+  once and in order, by long-polls, until the run ended and every stored event was given; a
+  `lost` run ends with `{"seq": None, "type": "status", "status": "lost", "source": "site"}`.
+  **Ctrl+C detaches and never stops the run.**
+- `stop()`: the box gets a SIGINT within a heartbeat (about 10 s): the run stops at its next
+  step boundary, with a saved checkpoint, as on Ctrl+C locally.
+- `resume(*, max_minutes=None, session=None, idempotency_key=None)`: a new run of the same code
+  and cfg from the lineage's newest committed checkpoint. `RESUME_COMPLETED` for a completed run,
+  `LINEAGE_BUSY` while a run of the lineage is live, `NOTHING_TO_RESUME` when the lineage
+  committed nothing.
+- `result(timeout=None)`: waits for the end; what the function returned (any JSON, `None`
+  included). **Only a completed run has a result:** any other end is
+  `RUN_ENDED_WITHOUT_RESULT`, naming the status and why.
+- `checkpoint(step=None)`: a committed checkpoint the site keeps (the lineage's latest 3, for 7
+  days), as a `RemoteCheckpoint` (`step`, `sha256`, `nbytes`, `unverified`); `.load()` downloads
+  it, checks its length and sha256 (`CHECKPOINT_SHA256`) and decodes it on the CPU.
+- `logs()`: the run's `log.txt` (its last 32 MiB), or None when it wasn't uploaded.
+
+`cq.runtime.attach(run_id)` (`RUN_NOT_FOUND` when no run of yours has that id) and
+`cq.runtime.list(active=True)` give runs from any process.
+
+### On the box
+
+The box downloads and checks the package, unpacks it, and starts the run with a token of its
+own (in a file only the run's user can read; never in its environment). Before your module is
+imported, the run checks every unpacked file against the package's manifest
+(`CODE_MISMATCH`), and a resume fetches its checkpoint itself: newest first, its sha256 checked,
+falling back to an older one only when one doesn't verify (`checkpoint_fallback`), retrying the
+network for up to 120 s (`CHECKPOINT_UNREACHABLE`; never a silent start from step 0), and
+`CHECKPOINT_NONE` when none verifies. Then it's the local run above, except:
+
+- **Checkpoints are committed at the site.** Each save is uploaded on a thread of its own:
+  create, upload, commit, each retried; "committed" means committed at the site. A newer save
+  replaces one still waiting to be uploaded (an `upload_skipped` event), so an outage leaves at
+  most two files waiting. A checkpoint the site refuses (over your storage quota, say) is an
+  `upload_failed` event, and the run goes on. Every upload request is logged, with no URL or
+  token, in the run's `uploads.jsonl` and in `log.txt` (lines starting `cosmiq.uploads `).
+- **Events go to the site** from a spool on the box's disk, in batches at least 1 s apart. A
+  batch the site refuses is dropped, never retried forever: `log.txt` says how many and which,
+  and the `status` event counts them (`events_refused`).
+- **The training loop makes no network call;** the uploads and events have their threads.
+- **A stop's end is bounded.** The process ends by its first stop + 105 s: the stop's commit
+  waits at most 75 s, and the result, the `status` event and `log.txt` share the last 30 s. At
+  + 110 s the box kills it. On the box no SIGINT ever interrupts the loop: each one only asks
+  for the stop, so the boundary's save always happens.
+- **The deadline is the run's own.** At its deadline less 120 s (`max_minutes`, your plan's
+  longest run, or a reused session's time left, whichever ends first) the run asks itself to
+  stop, as `stop()` does; at the deadline less 5 s, if it's still alive, it exits (`stopped`,
+  `DEADLINE`). So a run never outlives its deadline, even if the box's worker is gone.
+
+### Limits, named
+
+- **A site outage at the moment a run ends:** the run waits for the site within its end budget
+  (above). Past it, what wasn't delivered is lost with the box: a site outage longer than the
+  last 30 s at the end leaves a run that returned `failed` with `RESULT_MISSING`. Resume it from
+  its last committed checkpoint.
+- **A box that dies is declared `lost` within about 160 s:** its lease (30 s), plus 60 s more,
+  plus up to one sweep of the site (60 s). Billing ends at its lease's end.
+- **The worker's death ends the session as `lost`:** on a real box nothing restarts it, and the
+  run's process dies with it.
+- **Labels are self-reported:** a run's `unverified` labels (its checkpoints', its events', its
+  status's) say "your run reported bypassing a check". User code can write its own events too.
+- **Not measured yet:** the remote runtime's exits (the stop, kill and resume timings, the
+  outages, the request counts, the bitwise checks on a box, CUDA's determinism) run in stage 7c.
+  Until they pass, nothing in this section is a measured number or a tested claim; the CPU claim
+  above holds on the box only for a resume in a session you reused (the same box), with the same
+  thread count and versions.
+
+### Remote refusals
+
+| Code | When |
+| --- | --- |
+| `ALREADY_ON_A_BOX` | `submit` or `run.resume()` in a run on a box (no request sent) |
+| `NOT_IN_V1` | `submit(rehearse=)`, `submit(resume_from=)`, `list(active=False)`; from the site: a tier with more than one GPU |
+| `IMAGE_UNPINNED` | the site has no pinned image |
+| `IMAGE_CHANGED` | the site's image changed between the image check and the create |
+| `PLAN_LIMIT`, `SESSION_TOO_SHORT`, `QUOTA` | over your plan's longest run, a reused session with too little time left, past your 1 GiB of storage |
+| `LINEAGE_BUSY`, `RESUME_COMPLETED`, `NOTHING_TO_RESUME` | a resume while one of the lineage is live, of a completed run, of a lineage with no committed checkpoint |
+| `CODE_MISMATCH` | the uploaded or unpacked package isn't the one packed |
+| `RUN_NOT_FOUND` | no run of yours has that id |
+| `RUN_ENDED_WITHOUT_RESULT` | `result()` on a run that ended any other way than `completed` |
+| `RUNTIME_ACCESS` | on the box: the run's access file is missing, not its user's, readable by others, or not one |
+| `CHECKPOINT_UNREACHABLE` | on the box: a resume's checkpoint couldn't be fetched within 120 s, or none was listed |
+
+Any other error the site gives is a `cq.remote.RemoteError`, with the site's code and message.

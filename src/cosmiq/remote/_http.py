@@ -18,8 +18,19 @@ runtime dependency, so no certifi).
 - **Long-polls only** (`?wait=25`): no timers between polls.
 - **The request log**: every attempt is logged at DEBUG on "cosmiq.remote.http" as
   "METHOD path -> status (seconds)", without the key or any body.
+
+**On a box** (a remote run's process, `COSMIQ_RUNTIME=box`; Stage 7b P16): the key is the run's
+own token, read once from its access file (`COSMIQ_RUNTIME_ACCESS`: mode 0600, this user's, a
+`cosmiq.runtime-access/1` document; RUNTIME_ACCESS otherwise), sent as `Authorization: Runtime
+<token>`, and the site is the file's `site_url`. An explicit `api_key=` or `url=` still wins.
+`Client.once` makes one attempt, for the box's uploader and poster, which retry on their own.
+
+**Signed storage URLs** (`put_signed`, `get_signed`): the same TLS rule and test hatch, no
+redirect, and never an Authorization header: the URL carries its own grant, and is never
+logged.
 """
 
+import hashlib
 import http.client
 import ipaddress
 import json
@@ -37,14 +48,17 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from email.message import Message
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from cosmiq._version import __version__
 from cosmiq.formats._jobs import MAX_RESULT_BYTES
 from cosmiq.remote._errors import RemoteError
+
+if TYPE_CHECKING:
+    from cosmiq.runtime._errors import RefusedError
 
 DEFAULT_URL = "https://identityoperator.com"
 WAIT = 25
@@ -62,6 +76,10 @@ RETRY_AFTER_MAX = 60.0
 MAX_BODY = MAX_RESULT_BYTES + 2**20
 """Bytes of a response: a job view with an inline result (8 MiB) and its envelope."""
 INSECURE = "COSMIQ_INSECURE_HTTP_FOR_TESTS"
+SIGNED_TIMEOUT = 120.0
+"""Seconds a signed upload or download may take: a 32 MiB PUT took 70 s through F6's tunnel."""
+SIGNED_ANSWER = 64 * 1024
+"""Bytes of a storage answer read on an upload, or on a refused download."""
 
 log = logging.getLogger("cosmiq.remote")
 requests_log = logging.getLogger("cosmiq.remote.http")
@@ -107,16 +125,46 @@ class ApiKey:
     __str__ = __repr__
 
 
+class RuntimeToken(ApiKey):
+    """A remote run's own token on its box (7b P16), masked everywhere but its header,
+    `Authorization: Runtime <token>`: 43 characters of [A-Za-z0-9_-]."""
+
+    def __init__(self, value: str, source: str) -> None:  # not ApiKey's: no cq_ rule
+        if not isinstance(value, str) or TOKEN.fullmatch(value) is None:
+            raise RemoteError(f"the runtime token from {source} isn't one", code="credentials")
+        self._value = value
+        self.source = source
+
+    @property
+    def prefix(self) -> str:
+        return ""
+
+    def header(self) -> str:
+        return f"Runtime {self._value}"
+
+    def __repr__(self) -> str:
+        return "RuntimeToken('...')"
+
+    __str__ = __repr__
+
+
+TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
+
+
 def credentials_path() -> Path:
     return Path.home() / ".config" / "cosmiq" / "credentials"
 
 
 def resolve_key(api_key: str | None) -> ApiKey:
-    """The key: the argument, then COSMIQ_API_KEY, then the credentials file (mode 0600)."""
+    """The key: the argument, then (on a box) the run's token, then COSMIQ_API_KEY, then the
+    credentials file (mode 0600)."""
     if api_key is not None:
         if not isinstance(api_key, str):
             raise TypeError(f"api_key is a string, not {type(api_key).__name__}")
         return ApiKey(api_key.strip(), "the api_key argument")
+    access = runtime_access()
+    if access is not None:
+        return access.token
     found = os.environ.get("COSMIQ_API_KEY", "").strip()
     if found:
         return ApiKey(found, "COSMIQ_API_KEY")
@@ -145,8 +193,10 @@ def resolve_key(api_key: str | None) -> ApiKey:
 
 
 def resolve_url(url: str | None) -> str:
-    """The site's base URL: the argument, then COSMIQ_URL, then the production site. HTTPS,
-    or plain HTTP to a local address under the test hatch."""
+    """The site's base URL: the argument, then (on a box) the access file's, then COSMIQ_URL,
+    then the production site. HTTPS, or plain HTTP to a local address under the test hatch."""
+    if url is None and (access := runtime_access()) is not None:
+        url = access.site_url
     raw = url if url is not None else (os.environ.get("COSMIQ_URL", "").strip() or DEFAULT_URL)
     if not isinstance(raw, str):
         raise TypeError(f"url is a string, not {type(raw).__name__}")
@@ -197,6 +247,177 @@ def _local(host: str) -> bool:
         any(a in network for network in _LOCAL_NETWORKS if network.version == a.version)
         for a in addresses
     )
+
+
+# --- a remote run's access file, on its box (7b P16) -----------------------------------------
+
+RUNTIME = "COSMIQ_RUNTIME"
+ACCESS = "COSMIQ_RUNTIME_ACCESS"
+ACCESS_FORMAT = "cosmiq.runtime-access/1"
+ACCESS_KEYS = (
+    "format",
+    "runtime_id",
+    "site_url",
+    "token",
+    "image_id",
+    "deadline_monotonic",
+    "resume_from",
+    "resume",
+)
+"""The access file's keys (P16, with L8's `resume_from`), all required, no others."""
+CANDIDATE_KEYS = ("object_id", "step", "sha256", "bytes", "url")
+"""Each resume candidate's keys (P14, P16)."""
+MAX_ACCESS = 64 * 1024
+MAX_CANDIDATES = 3
+MAX_OBJECT = 32 * 1024 * 1024
+UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+HEX64 = re.compile(r"[0-9a-f]{64}")
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """A committed checkpoint a resume may start from, as the site listed it (newest first)."""
+
+    object_id: str
+    step: int
+    sha256: str
+    nbytes: int
+    url: str = field(repr=False)
+    """A signed GET: never logged or shown."""
+
+
+@dataclass(frozen=True)
+class RuntimeAccess:
+    """A remote run's access file, read once (P16): its id, the site, its token, the box's
+    image id (None off the pinned image, L12), the deadline on the box's monotonic clock, the
+    run it resumes (L8) and the checkpoints it may resume from."""
+
+    runtime_id: str
+    site_url: str
+    token: RuntimeToken
+    image_id: str | None
+    deadline_monotonic: float
+    resume_from: str | None
+    resume: tuple[Candidate, ...]
+
+
+_access: list[RuntimeAccess] = []
+
+
+def runtime_access() -> RuntimeAccess | None:
+    """This process's access file when it's a remote run's on its box (`COSMIQ_RUNTIME=box`),
+    read once; None anywhere else. RUNTIME_ACCESS when it's missing, not this user's, readable
+    by others, or not a `cosmiq.runtime-access/1` document."""
+    if os.environ.get(RUNTIME) != "box":
+        return None
+    if not _access:
+        _access.append(read_access(os.environ.get(ACCESS, "")))
+    return _access[0]
+
+
+def forget_access() -> None:
+    """Read the access file again next time (tests)."""
+    _access.clear()
+
+
+def _refused_access(why: str) -> "RefusedError":
+    from cosmiq.runtime._errors import RefusedError  # lazily: the runtime imports this module
+
+    return RefusedError("RUNTIME_ACCESS", f"the runtime access file {why}")
+
+
+def read_access(path: str) -> RuntimeAccess:
+    """Read and check an access file (P16): RUNTIME_ACCESS for anything wrong with it."""
+    if not path:
+        raise _refused_access(f"isn't named ({ACCESS} is unset)")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as error:
+        raise _refused_access(f"{path} can't be opened ({error.strerror})") from None
+    with os.fdopen(fd, "rb") as file:
+        info = os.fstat(file.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise _refused_access(f"{path} isn't a regular file")
+        if info.st_uid != os.getuid():
+            raise _refused_access(f"{path} isn't this user's (owner {info.st_uid})")
+        mode = stat.S_IMODE(info.st_mode)
+        if mode & 0o077:
+            raise _refused_access(f"{path} is open to others (mode {mode:o}); it must be 0600")
+        raw = file.read(MAX_ACCESS + 1)
+    if len(raw) > MAX_ACCESS:
+        raise _refused_access(f"{path} is over {MAX_ACCESS} bytes")
+    try:
+        doc = json.loads(raw.decode("utf-8"), parse_constant=_no_constant)
+    except (UnicodeDecodeError, ValueError):
+        raise _refused_access(f"{path} isn't JSON") from None
+    return _access_doc(doc)
+
+
+def _access_doc(doc: object) -> RuntimeAccess:
+    if not isinstance(doc, dict) or set(doc) != set(ACCESS_KEYS):
+        found = sorted(doc) if isinstance(doc, dict) else type(doc).__name__
+        raise _refused_access(f"holds {found}, not the keys {list(ACCESS_KEYS)}")
+    if doc["format"] != ACCESS_FORMAT:
+        raise _refused_access(f"is {printable(str(doc['format']), 64)!r}, not {ACCESS_FORMAT}")
+    runtime_id, token, image_id = doc["runtime_id"], doc["token"], doc["image_id"]
+    if not isinstance(runtime_id, str) or UUID.fullmatch(runtime_id) is None:
+        raise _refused_access("has no runtime id (a lower-case UUID)")
+    if not isinstance(token, str) or TOKEN.fullmatch(token) is None:
+        raise _refused_access("has no token (43 characters of [A-Za-z0-9_-])")
+    if image_id is not None and (not isinstance(image_id, str) or not HEX64.fullmatch(image_id)):
+        raise _refused_access("has an image_id that's neither null nor 64 hex digits")
+    deadline = doc["deadline_monotonic"]
+    if isinstance(deadline, bool) or not isinstance(deadline, int | float):
+        raise _refused_access("has no deadline_monotonic (seconds on the box's monotonic clock)")
+    resume_from = doc["resume_from"]
+    if resume_from is not None and (
+        not isinstance(resume_from, str) or UUID.fullmatch(resume_from) is None
+    ):
+        raise _refused_access("has a resume_from that's neither null nor a runtime id")
+    site = doc["site_url"]
+    try:
+        site_url = resolve_url(site) if isinstance(site, str) else None
+    except RemoteError:
+        site_url = None
+    if site_url is None:
+        raise _refused_access("has no site_url the client may use (https, or the test hatch)")
+    return RuntimeAccess(
+        runtime_id=runtime_id,
+        site_url=site_url,
+        token=RuntimeToken(token, "the runtime access file"),
+        image_id=image_id,
+        deadline_monotonic=float(deadline),
+        resume_from=resume_from,
+        resume=_candidates(doc["resume"], resume_from),
+    )
+
+
+def _candidates(found: object, resume_from: str | None) -> tuple[Candidate, ...]:
+    if not isinstance(found, list) or len(found) > MAX_CANDIDATES:
+        raise _refused_access(f"has a resume that isn't a list of at most {MAX_CANDIDATES}")
+    if found and resume_from is None:
+        raise _refused_access("lists checkpoints to resume from, but resume_from is null")
+    out: list[Candidate] = []
+    for item in found:
+        if not isinstance(item, dict) or set(item) != set(CANDIDATE_KEYS):
+            raise _refused_access(f"has a resume candidate without exactly {list(CANDIDATE_KEYS)}")
+        step, nbytes = item["step"], item["bytes"]
+        valid = (
+            isinstance(item["object_id"], str)
+            and UUID.fullmatch(item["object_id"]) is not None
+            and type(step) is int
+            and step >= 0
+            and type(nbytes) is int
+            and 1 <= nbytes <= MAX_OBJECT
+            and isinstance(item["sha256"], str)
+            and HEX64.fullmatch(item["sha256"]) is not None
+            and isinstance(item["url"], str)
+            and bool(item["url"])
+        )
+        if not valid:
+            raise _refused_access("has a resume candidate that isn't one")
+        out.append(Candidate(item["object_id"], step, item["sha256"], nbytes, item["url"]))
+    return tuple(out)
 
 
 # --- requests --------------------------------------------------------------------------------
@@ -323,15 +544,48 @@ class Client:
             self.url + path, data=data, method=method, headers=headers
         )
 
+    def once(
+        self,
+        method: str,
+        path: str,
+        *,
+        body: str | None = None,
+        idempotency: str | None = None,
+        timeout: float = TIMEOUT,
+    ) -> "Attempt":
+        """One attempt, never retried (a box's uploader and poster retry on their own, within
+        their budgets): the answer, or why there was none. `body` is JSON text, sent as is."""
+        data = None if body is None else body.encode("utf-8")
+        if method == "POST" and idempotency is None:
+            idempotency = idempotency_key()
+        exchange = self._exchange(method, path, data, idempotency, timeout)
+        if exchange.fatal is not None:
+            return Attempt(0, {}, None, None, exchange.fatal.code)
+        if exchange.failure is not None:
+            return Attempt(0, {}, None, None, exchange.failure)
+        if 200 <= exchange.status < 300:
+            try:
+                answer = _json(exchange.raw, exchange.status)
+            except RemoteError:
+                return Attempt(0, {}, None, None, "bad_response")
+            return Attempt(exchange.status, answer, None, None, None)
+        retry = _retry_after(exchange.headers)
+        return Attempt(exchange.status, {}, _code(exchange.raw), retry, None)
+
     def _exchange(
-        self, method: str, path: str, data: bytes | None, idempotency: str | None
+        self,
+        method: str,
+        path: str,
+        data: bytes | None,
+        idempotency: str | None,
+        timeout: float = TIMEOUT,
     ) -> _Exchange:
         """One attempt. The request, which carries the key, lives in this frame alone, and this
         frame raises nothing: no exception's frames can keep the key."""
         request = self._prepared(method, path, data, idempotency)
         began = time.perf_counter()
         try:
-            with self._opener.open(request, timeout=TIMEOUT) as response:
+            with self._opener.open(request, timeout=timeout) as response:
                 status, headers = response.status, response.headers
                 raw = response.read(MAX_BODY + 1)
         except urllib.error.HTTPError as failure:
@@ -368,6 +622,132 @@ class Client:
         return self._random.uniform(
             BACKOFF / 2, min(BACKOFF_MAX, BACKOFF * 2 ** max(0, attempt - 1))
         )
+
+
+@dataclass(frozen=True)
+class Attempt:
+    """One attempt's outcome (`Client.once`): an answer's status (0 when there was none), its
+    JSON object when it succeeded, the site's error code and `Retry-After` when it didn't, or
+    why no answer came (`failure`)."""
+
+    status: int
+    data: dict[str, Any]
+    code: str | None
+    retry_after: float | None
+    failure: str | None
+
+    @property
+    def ok(self) -> bool:
+        return 200 <= self.status < 300
+
+
+# --- signed storage URLs (7b: the package, checkpoints, the log) -----------------------------
+
+
+@dataclass(frozen=True)
+class Transfer:
+    """A signed upload's or download's outcome: the status (0 when no answer came, so an upload's
+    outcome is unknown), the answer's bytes (a download's, at most its cap plus one), or why
+    there was none (`failure`). `sent` is False when nothing left: the bytes to upload weren't
+    the ones named."""
+
+    status: int
+    body: bytes
+    failure: str | None = None
+    sent: bool = True
+
+    @property
+    def ok(self) -> bool:
+        return 200 <= self.status < 300
+
+    @property
+    def exists(self) -> bool:
+        """Storage refused an upload because its path exists (a 409, or a 400 whose body says
+        409, as the local stack's storage answers): only an upload that worked makes one."""
+        if self.status == 409:
+            return True
+        if self.status != 400:
+            return False
+        try:
+            found = json.loads(self.body.decode("utf-8")).get("statusCode")
+        except (UnicodeDecodeError, ValueError, AttributeError):
+            return False
+        return str(found) == "409"
+
+
+def signed_url(url: str) -> str:
+    """A signed URL, checked as a site URL is (https, or plain http to a local address under the
+    test hatch); RemoteError("bad_url") otherwise. Its query (the grant) is kept."""
+    parts = urllib.parse.urlsplit(url) if isinstance(url, str) else None
+    host = None if parts is None else parts.hostname
+    if parts is None or not host or parts.username or parts.password or parts.fragment:
+        raise RemoteError("a signed storage URL from the site isn't one", code="bad_url")
+    if parts.scheme == "http" and os.environ.get(INSECURE) == "1" and _local(host):
+        return url
+    if parts.scheme != "https":
+        raise RemoteError(
+            "a signed storage URL from the site isn't https (plain http only to a local "
+            f"address under {INSECURE}=1)",
+            code="bad_url",
+        )
+    return url
+
+
+def _storage_opener() -> urllib.request.OpenerDirector:
+    context = ssl.create_default_context()
+    return urllib.request.build_opener(urllib.request.HTTPSHandler(context=context), _NoRedirect())
+
+
+def put_signed(
+    url: str, source: Path | bytes, sha256: str, nbytes: int, *, timeout: float = SIGNED_TIMEOUT
+) -> Transfer:
+    """PUT `source` (a file's bytes, or bytes) to a signed upload URL, with no Authorization
+    header, once they're checked against `sha256` and `nbytes` (else nothing is sent: `sent`
+    False). A failure means the outcome is unknown: the bytes may be stored. One attempt;
+    RemoteError("bad_url") for a URL that isn't one, before anything is sent."""
+    target = signed_url(url)
+    try:
+        data = source.read_bytes() if isinstance(source, Path) else source
+    except OSError as error:
+        return Transfer(0, b"", f"unreadable: {error.strerror}", sent=False)
+    if len(data) != nbytes or hashlib.sha256(data).hexdigest() != sha256:
+        return Transfer(0, b"", "changed: the bytes aren't the ones named", sent=False)
+    request = urllib.request.Request(  # noqa: S310 (checked: https, or local http)
+        target,
+        data=data,
+        method="PUT",
+        headers={"Content-Type": "application/octet-stream", "Content-Length": str(nbytes)},
+    )
+    return _transfer(request, "PUT", SIGNED_ANSWER, timeout)
+
+
+def get_signed(url: str, max_bytes: int, *, timeout: float = SIGNED_TIMEOUT) -> Transfer:
+    """GET a signed download URL, with no Authorization header, reading at most `max_bytes` + 1
+    bytes (so a longer object shows as longer). One attempt."""
+    target = signed_url(url)
+    request = urllib.request.Request(target, method="GET")  # noqa: S310 (checked above)
+    return _transfer(request, "GET", max_bytes, timeout)
+
+
+def _transfer(request: urllib.request.Request, method: str, cap: int, timeout: float) -> Transfer:
+    began = time.perf_counter()
+    try:
+        with _storage_opener().open(request, timeout=timeout) as response:
+            status, body = response.status, response.read(cap + 1)
+    except urllib.error.HTTPError as failure:
+        status = failure.code
+        try:
+            body = failure.read(SIGNED_ANSWER)
+        except (http.client.HTTPException, OSError):
+            body = b""
+    except urllib.error.URLError as failure:
+        requests_log.debug("%s <signed> -> no answer (%s)", method, type(failure.reason).__name__)
+        return Transfer(0, b"", f"no answer: {type(failure.reason).__name__}")
+    except (http.client.HTTPException, OSError, ValueError) as failure:
+        requests_log.debug("%s <signed> -> no answer (%s)", method, type(failure).__name__)
+        return Transfer(0, b"", f"no answer: {type(failure).__name__}")
+    requests_log.debug("%s <signed> -> %s (%.3f s)", method, status, time.perf_counter() - began)
+    return Transfer(status, body)
 
 
 def _json(raw: bytes, status: int) -> dict[str, Any]:
