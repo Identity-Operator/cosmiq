@@ -117,7 +117,8 @@ def lease(base: Path, site: FakeRuntimeSite, rid: str) -> Worker:
     run = site.runtimes[rid]
     upload = site.uploads[run["_upload"]]
     done = _http.get_signed(site.get_url(upload["path"]), 16 << 20)
-    assert done.ok and hashlib.sha256(done.body).hexdigest() == run["_sha256"]
+    assert done.ok
+    assert hashlib.sha256(done.body).hexdigest() == run["_sha256"]
     worker = Worker(base, site, rid, token)
     worker.unpack(done.body, run["_cfg"])
     return worker
@@ -130,9 +131,7 @@ def test_a_submitted_run_end_to_end_with_r4s_gate_item(
     log. The run bypasses an emulator refusal in step 0 (R4's gate item, E8): every label says
     so: each checkpoint's header and object create, the `unverified` event, the `status` event,
     `RemoteRun.unverified` and `RemoteCheckpoint.unverified`."""
-    run = toy.train.submit(
-        {"steps": 6, "save_every": 2, "bypass": True}, api_key=KEY, url=site.url
-    )
+    run = toy.train.submit({"steps": 6, "save_every": 2, "bypass": True}, api_key=KEY, url=site.url)
     worker = lease(tmp_path, site, run.id)
     worker.start("runtime.fixtures.toy:train")
     code, stdout, err = worker.wait()
@@ -140,29 +139,33 @@ def test_a_submitted_run_end_to_end_with_r4s_gate_item(
     site.finish(run.id, "completed")
     events = list(run.events())
     assert [e["seq"] for e in events] == list(range(1, len(events) + 1))
-    assert [e["type"] for e in events][0] == "start" and events[-1]["type"] == "status"
-    assert events[0]["image_id"] is None and events[0]["threads"] == 1
+    assert events[0]["type"] == "start"
+    assert events[-1]["type"] == "status"
+    assert events[0]["image_id"] is None
+    assert events[0]["threads"] == 1
     assert [e["seq"] for e in stdout] == [e["seq"] for e in events]
     assert run.result()["steps"] == 6
     creates = site.objects_of(run.id)
     assert sorted(o["step"] for o in creates) == [1, 3, 5]
     assert all(o["count"] >= 1 for o in creates)
     assert len([e for e in events if e["type"] == "unverified"]) == 1
-    assert events[-1]["unverified"] is True and events[-1]["unverified_bypass_count"] >= 1
+    assert events[-1]["unverified"] is True
+    assert events[-1]["unverified_bypass_count"] >= 1
     run.refresh()
     assert run.unverified
     checkpoint = run.checkpoint()
-    assert checkpoint is not None and checkpoint.unverified
+    assert checkpoint is not None
+    assert checkpoint.unverified
     assert checkpoint.load().header["unverified"] is True
     text = run.logs()
-    assert text is not None and "cosmiq.uploads {" in text  # L9's mirror
-    assert worker.token not in text and "token=" not in text
+    assert text is not None
+    assert "cosmiq.uploads {" in text
+    assert worker.token not in text
+    assert "token=" not in text
 
 
 @pytest.mark.parametrize("delay_ms", [0, 5, 50, 500])
-def test_an_early_sigint_is_a_stop(
-    tmp_path: Path, site: FakeRuntimeSite, delay_ms: int
-) -> None:
+def test_an_early_sigint_is_a_stop(tmp_path: Path, site: FakeRuntimeSite, delay_ms: int) -> None:
     """R1: SIGINT at 0, 5, 50 and 500 ms after spawn. Before the interpreter-start guard the
     process dies by SIGINT (returncode -2); after it, the SIGINT is held and the run stops at
     its first boundary (exit 130). The worker maps both to `stopped`."""

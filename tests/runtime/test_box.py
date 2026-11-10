@@ -23,11 +23,16 @@ import torch
 
 import cosmiq._entry
 from cosmiq.remote import RemoteError, _http
-from cosmiq.runtime import RefusedError, _box, _checkpoint, _context, _env, _steps, _store
+from cosmiq.runtime import RefusedError, _box, _checkpoint, _context, _entry, _env, _steps, _store
 from cosmiq.runtime._events import MAX_EVENTS, Events
 from cosmiq.runtime._uploader import CommitRecord
 
 RID = str(uuid.UUID(int=11))
+
+
+def jitter(seed: int | None = None) -> random.Random:
+    """A backoff's jitter source (not a secret's)."""
+    return random.Random(seed)  # noqa: S311
 OID = str(uuid.UUID(int=12))
 NONE = _http.Attempt(0, {}, None, None, "no answer")
 
@@ -149,7 +154,7 @@ def sender(
         script.client,
         RID,
         requests_log(tmp_path),
-        random.Random(1),
+        jitter(1),
         stop=stop,
         pause=pause,
         limit=lambda: 5.0,
@@ -294,7 +299,8 @@ def test_the_deadline_guard_stops_then_exits(tmp_path: Path) -> None:
     _box.cancel_guards()
     early.thread.join(5.0)
     later.thread.join(5.0)
-    assert not early.thread.is_alive() and not later.thread.is_alive()
+    assert not early.thread.is_alive()
+    assert not later.thread.is_alive()
     assert left == [124, 124]
     assert _box._guards == []
 
@@ -340,20 +346,25 @@ def test_on_a_box_no_sigint_raises_and_a_stop_waits_within_the_budget(
     process = _context.Process(tmp_path, events, committer, budget)
     _context.install(process)
     state = {"t": torch.zeros(1)}
+
+    def train() -> None:
+        for step in _steps.steps(5, state=state, save_every=10):
+            state["t"].add_(1)
+            if step == 1:
+                process.on_sigint(signal.SIGINT, None)
+                process.request_stop(time.monotonic() + 5)
+                process.on_sigint(signal.SIGINT, None)  # never raises on a box
+
     try:
         with pytest.raises(_steps.Stopped) as stopped:
-            for step in _steps.steps(5, state=state, save_every=10):
-                state["t"].add_(1)
-                if step == 1:
-                    process.on_sigint(signal.SIGINT, None)
-                    process.request_stop(time.monotonic() + 5)
-                    process.on_sigint(signal.SIGINT, None)  # never raises on a box
+            train()
     finally:
         process.close(10.0)
         _context.reset()
     assert (stopped.value.step, stopped.value.committed) == (1, True)
     assert budget.stop_at is not None
-    assert len(waits) == 1 and 74.0 < waits[0] <= 75.0
+    assert len(waits) == 1
+    assert 74.0 < waits[0] <= 75.0
 
 
 def test_a_local_process_still_raises_on_a_second_sigint(tmp_path: Path) -> None:
@@ -371,14 +382,15 @@ def test_the_events_sink_gets_every_line_and_emit_gives_the_seq() -> None:
     assert events.emit("start", {"a": 1}) == 1
     events.log({"x": 1})  # no fd: logs aren't queued
     events.flush_logs()
-    assert len(lines) == 1 and json.loads(lines[0])["type"] == "start"
+    assert len(lines) == 1
+    assert json.loads(lines[0])["type"] == "start"
     events._seq = MAX_EVENTS
     assert events.emit("log", {}) is None  # dropped past the cap
     assert events.emit("status", {}) == MAX_EVENTS + 2
 
 
 def test_the_backoff_and_the_sleep() -> None:
-    rng = random.Random(3)
+    rng = jitter(3)
     first = [_box._backoff(1, rng) for _ in range(50)]
     assert all(0.25 <= d <= 0.5 for d in first)
     assert all(0.25 <= _box._backoff(20, rng) <= 30.0 for _ in range(50))
@@ -431,7 +443,9 @@ def test_one_object_takes_exactly_create_put_commit(tmp_path: Path, puts: Puts) 
         ("commit", 200),
     ]
     text = (tmp_path / "uploads.jsonl").read_text(encoding="utf-8")
-    assert "grant" not in text and "token" not in text and "storage.example" not in text
+    assert "grant" not in text
+    assert "token" not in text
+    assert "storage.example" not in text
 
 
 def test_a_log_object_has_no_step(tmp_path: Path, puts: Puts) -> None:
@@ -443,9 +457,7 @@ def test_a_log_object_has_no_step(tmp_path: Path, puts: Puts) -> None:
     assert body == {"kind": "log", "sha256": "cd" * 32, "bytes": 3, "unverified_bypass_count": 2}
 
 
-def test_a_create_is_retried_until_it_succeeds_and_isnt_a_cycle(
-    tmp_path: Path, puts: Puts
-) -> None:
+def test_a_create_is_retried_until_it_succeeds_and_isnt_a_cycle(tmp_path: Path, puts: Puts) -> None:
     pauses: list[float] = []
 
     def pause(seconds: float) -> bool:
@@ -534,9 +546,7 @@ def test_a_put_whose_bytes_may_be_stored_commits_first(
     assert script.kinds() == ["create", "commit"]
 
 
-def test_a_put_storage_refuses_starts_a_cycle_at_most_twice(
-    tmp_path: Path, puts: Puts
-) -> None:
+def test_a_put_storage_refuses_starts_a_cycle_at_most_twice(tmp_path: Path, puts: Puts) -> None:
     puts.outcomes = [_http.Transfer(403, b"expired"), RemoteError("x", code="bad_url")]
     script = Script(create=[CREATED], commit=[ok()])
     assert send(tmp_path, script) == _box.Outcome("failed", "UPLOAD_REFUSED")
@@ -616,13 +626,15 @@ class Store:
 
     def save(self, step: int, count: int = 0) -> tuple[int, Path, str, int]:
         state = _checkpoint.trees({"t": torch.full((2,), float(step))})
-        data = _checkpoint.encode(state, _checkpoint.capture_rng(), _checkpoint.header_fields(step, count))
+        data = _checkpoint.encode(
+            state, _checkpoint.capture_rng(), _checkpoint.header_fields(step, count)
+        )
         path = _store.save(self.dir, step, data)
         return step, path, hashlib.sha256(data).hexdigest(), len(data)
 
     def uploader(self, script: Script) -> _box.RemoteUploader:
         return _box.RemoteUploader(
-            script.client, RID, self.dir, self.events, self.requests, rng=random.Random(2)
+            script.client, RID, self.dir, self.events, self.requests, rng=jitter(2)
         )
 
     def of(self, kind: str) -> list[dict[str, Any]]:
@@ -712,7 +724,9 @@ def test_a_newer_save_replaces_one_waiting_for_its_create(
     def answer(kind: str, body: str | None) -> _http.Attempt:
         if not site_up.is_set():
             return NONE
-        return ok(object_id=str(uuid.uuid4()), url="https://s/p?token=g") if kind == "create" else ok()
+        return (
+            ok(object_id=str(uuid.uuid4()), url="https://s/p?token=g") if kind == "create" else ok()
+        )
 
     script = Script(answer)
     uploader = store.uploader(script)
@@ -728,7 +742,8 @@ def test_a_newer_save_replaces_one_waiting_for_its_create(
     skipped = sorted((e["step"], e["newer"]) for e in store.of("upload_skipped"))
     assert skipped == [(0, 1), (1, 2)]
     assert [r.step for r in uploader.committed()] == [2]
-    assert not saves[0][1].exists() and not saves[1][1].exists()
+    assert not saves[0][1].exists()
+    assert not saves[1][1].exists()
 
 
 def test_a_save_whose_put_began_finishes_first(store: Store, puts: Puts) -> None:
@@ -862,7 +877,8 @@ def test_the_spool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     spool.append(b"three\n")
     monkeypatch.setattr(os, "write", real)
     assert (tmp_path / "events.jsonl").read_bytes() == b"one\nthree\n"
-    assert parts == [6, 4, 2] and woken == [4, 10]
+    assert parts == [6, 4, 2]
+    assert woken == [4, 10]
 
     def full(fd: int, data: bytes) -> int:
         raise OSError("no space left")
@@ -896,7 +912,7 @@ class Poster:
         self.spool = _box.Spool(tmp_path / "events.jsonl")
         self.events = Events(None, sink=self.spool.append)
         self.poster = _box.EventPoster(
-            script.client, RID, self.spool, rng=random.Random(4), log_fd=log_fd
+            script.client, RID, self.spool, rng=jitter(4), log_fd=log_fd
         )
 
     def batches(self) -> list[list[dict[str, Any]]]:
@@ -914,18 +930,18 @@ def test_the_poster_sends_the_spool_in_batches_on_the_wire(
     for i in range(5):
         made.events.emit("log", {"fields": {"i": i}})
     seq = made.events.emit("status", {"status": "completed"})
-    assert seq is not None and made.poster.drain(seq, 10.0)
+    assert seq is not None
+    assert made.poster.drain(seq, 10.0)
     made.close()
     sent = [event for batch in made.batches() for event in batch]
     assert [e["seq"] for e in sent] == [1, 2, 3, 4, 5, 6]
-    assert sent[0]["type"] == "log" and sent[0]["body"] == {"fields": {"i": 0}}
+    assert sent[0]["type"] == "log"
+    assert sent[0]["body"] == {"fields": {"i": 0}}
     assert set(sent[0]) == {"seq", "t", "type", "body"}
     assert made.poster.through == 6
 
 
-def test_a_batch_holds_at_most_1000_events_and_256_kib(
-    tmp_path: Path, quick: list[float]
-) -> None:
+def test_a_batch_holds_at_most_1000_events_and_256_kib(tmp_path: Path, quick: list[float]) -> None:
     made = Poster(tmp_path, Script(events=[ok()]))
     made.poster._not_before = time.monotonic() + 60  # hold it until all are spooled
     for i in range(1001):
@@ -937,7 +953,7 @@ def test_a_batch_holds_at_most_1000_events_and_256_kib(
     sizes = [len(batch) for batch in made.batches()]
     assert sizes[0] == 1000
     assert sum(sizes) == 1101
-    for kind, body in made.script.calls:
+    for _, body in made.script.calls:
         assert len(str(body).encode("utf-8")) <= 256 * 1024
 
 
@@ -945,13 +961,15 @@ def test_the_poster_retries_waits_and_stops_on_410(tmp_path: Path, quick: list[f
     script = Script(events=[NONE, status(503), status(429, retry=0.01), status(429), ok()])
     made = Poster(tmp_path, script)
     seq = made.events.emit("start", {})
-    assert seq is not None and made.poster.drain(seq, 20.0)
+    assert seq is not None
+    assert made.poster.drain(seq, 20.0)
     assert len(script.calls) == 5
     made.close()
     (tmp_path / "gone").mkdir()
     gone = Poster(tmp_path / "gone", Script(events=[status(410)]))
     gone_seq = gone.events.emit("start", {})
-    assert gone_seq is not None and not gone.poster.drain(gone_seq, 10.0)
+    assert gone_seq is not None
+    assert not gone.poster.drain(gone_seq, 10.0)
     assert gone.poster.gone
     gone.close()
 
@@ -974,7 +992,8 @@ def test_a_refused_batch_is_dropped_and_said_so(subdir: Path, quick: list[float]
     while made.poster.through < 3:
         time.sleep(0.005)
     seq = made.events.emit("status", {})
-    assert seq is not None and made.poster.drain(seq, 10.0)
+    assert seq is not None
+    assert made.poster.drain(seq, 10.0)
     made.close()
     os.close(write)
     note = os.read(read, 4096).decode("ascii")
@@ -985,7 +1004,8 @@ def test_a_refused_batch_is_dropped_and_said_so(subdir: Path, quick: list[float]
     assert made.poster.refused == 3
     quiet = Poster(subdir / "gone", Script(events=[status(400)]))
     quiet_seq = quiet.events.emit("x", {})
-    assert quiet_seq is not None and quiet.poster.drain(quiet_seq, 10.0)
+    assert quiet_seq is not None
+    assert quiet.poster.drain(quiet_seq, 10.0)
     assert quiet.poster.refused == 1
     quiet.close()
 
@@ -994,7 +1014,8 @@ def test_a_drain_that_doesnt_get_through(tmp_path: Path, quick: list[float]) -> 
     made = Poster(tmp_path, Script(events=[NONE]))
     seq = made.events.emit("status", {})
     began = time.monotonic()
-    assert seq is not None and not made.poster.drain(seq, 0.2)
+    assert seq is not None
+    assert not made.poster.drain(seq, 0.2)
     assert made.poster.drain(seq, 0.0) is False
     assert time.monotonic() - began < 5.0
     made.close()
@@ -1011,7 +1032,8 @@ def test_lines_that_arent_events_are_skipped(
     seq = made.events.emit("start", {})
     made.poster._not_before = 0.0
     made.poster.kick()
-    assert seq is not None and made.poster.drain(seq, 10.0)
+    assert seq is not None
+    assert made.poster.drain(seq, 10.0)
     made.close()
     assert [[e["seq"] for e in batch] for batch in made.batches()] == [[1]]
 
@@ -1151,14 +1173,18 @@ def test_the_newest_candidate_that_verifies_wins(
     flipped[-40] ^= 1
     gets = Gets(
         s300=[_http.Transfer(200, bytes(flipped))],
-        s200=[_http.Transfer(0, b"", "no answer"), _http.Transfer(503, b""), _http.Transfer(200, older)],
+        s200=[
+            _http.Transfer(0, b"", "no answer"),
+            _http.Transfer(503, b""),
+            _http.Transfer(200, older),
+        ],
         s100=[_http.Transfer(200, oldest)],
     )
     monkeypatch.setattr(_http, "get_signed", gets)
     found = _box.prepare_resume(
         access(candidate(300, newest), candidate(200, older), candidate(100, oldest)),
         tmp_path,
-        rng=random.Random(1),
+        rng=jitter(1),
     )
     assert found["step"] == 200
     assert found["from"] == RID
@@ -1221,24 +1247,24 @@ def test_a_resume_that_cant_fetch_any_candidate(
 
 def test_the_result_is_posted_as_its_own_json(tmp_path: Path, quick: list[float]) -> None:
     """L10, L11: result.json's text as is; any 200 is stored."""
-    assert not _box.post_result(Script(result=[ok()]).client, RID, tmp_path, 10.0, random.Random())
+    assert not _box.post_result(Script(result=[ok()]).client, RID, tmp_path, 10.0, jitter())
     (tmp_path / "result.json").write_text("null", encoding="ascii")
     script = Script(result=[NONE, status(429, retry=0.5), status(502), ok(stored=True)])
-    assert _box.post_result(script.client, RID, tmp_path, 10.0, random.Random())
+    assert _box.post_result(script.client, RID, tmp_path, 10.0, jitter())
     assert [body for _, body in script.calls] == ["null"] * 4
     assert quick == [0.005, 0.5, 0.005]
     refused = Script(result=[status(409, "RESULT_CONFLICT")])
-    assert not _box.post_result(refused.client, RID, tmp_path, 10.0, random.Random())
+    assert not _box.post_result(refused.client, RID, tmp_path, 10.0, jitter())
     down = Script(result=[NONE])
-    assert not _box.post_result(down.client, RID, tmp_path, 0.01, random.Random())
-    assert not _box.post_result(down.client, RID, tmp_path, 0.0, random.Random())
+    assert not _box.post_result(down.client, RID, tmp_path, 0.01, jitter())
+    assert not _box.post_result(down.client, RID, tmp_path, 0.0, jitter())
 
 
 def test_the_log_is_uploaded_as_a_log_object(
     tmp_path: Path, puts: Puts, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     requests = requests_log(tmp_path)
-    rng = random.Random()
+    rng = jitter()
     script = Script(create=[NONE, CREATED], commit=[ok()])
     missing = _box.upload_log(script.client, RID, tmp_path, 0, 5.0, requests, rng)
     assert missing == _box.Outcome("failed", "NO_LOG")
@@ -1317,7 +1343,7 @@ def test_boot_runs_the_entry_in_code_with_the_script_dir_off_the_path(
         calls.append(argv)
         return 130
 
-    monkeypatch.setattr(_box._entry, "main", main)
+    monkeypatch.setattr(_entry, "main", main)
     moved: list[str] = []
     monkeypatch.setattr(os, "chdir", lambda path: moved.append(str(path)))
     monkeypatch.setattr(os, "getcwd", lambda: str(tmp_path))
@@ -1328,9 +1354,7 @@ def test_boot_runs_the_entry_in_code_with_the_script_dir_off_the_path(
     assert exited.value.code == 130
     assert sys.path == ["", "/elsewhere"]
     assert moved == [str(workdir / "code")]
-    assert calls == [
-        ["pkg.m:train", "--cfg", str(workdir / "cfg.json"), "--run-dir", str(workdir)]
-    ]
+    assert calls == [["pkg.m:train", "--cfg", str(workdir / "cfg.json"), "--run-dir", str(workdir)]]
     monkeypatch.undo()
     monkeypatch.delenv(_box.ENTRY, raising=False)
     with pytest.raises(SystemExit) as refused:

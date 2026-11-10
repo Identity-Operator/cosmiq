@@ -610,10 +610,12 @@ class RemoteUploader:
         while True:
             with self._cond:
                 self._cond.wait_for(
-                    lambda: self._waiting is not None
-                    or bool(self._skipped)
-                    or self._closing
-                    or self._abandoned
+                    lambda: (
+                        self._waiting is not None
+                        or bool(self._skipped)
+                        or self._closing
+                        or self._abandoned
+                    )
                 )
                 skipped, self._skipped = self._skipped, []
                 item, self._waiting = self._waiting, None
@@ -673,7 +675,7 @@ class RemoteUploader:
         record = CommitRecord(item.step, item.sha256, item.nbytes)
         with self._cond:
             done = sorted({*self._done, record})
-            old, self._done = done[:-_store.KEEP], done[-_store.KEEP :]
+            old, self._done = done[: -_store.KEEP], done[-_store.KEEP :]
         for gone in old:  # the marker first: a file without one is cleaned up at the next start
             (self._directory / _store.marker_name(gone.step)).unlink(missing_ok=True)
             (self._directory / _store.checkpoint_name(gone.step)).unlink(missing_ok=True)
@@ -749,7 +751,7 @@ class EventPoster:
         self._client = client
         self._route = f"/v1/runtimes/{runtime_id}/events"
         self._spool = spool
-        self._reader = spool.path.open("rb")  # noqa: SIM115 (open while the poster runs)
+        self._reader = spool.path.open("rb")
         self._random = rng or random.Random()  # noqa: S311 (backoff jitter)
         self._log_fd = log_fd
         self._cond = threading.Condition()
@@ -794,8 +796,10 @@ class EventPoster:
         self._reader.close()
 
     def _ready(self) -> bool:
-        return self._closed or self.gone or (
-            self._spool.size > self._offset and time.monotonic() >= self._not_before
+        return (
+            self._closed
+            or self.gone
+            or (self._spool.size > self._offset and time.monotonic() >= self._not_before)
         )
 
     def _run(self) -> None:

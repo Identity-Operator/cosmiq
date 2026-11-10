@@ -273,15 +273,15 @@ process lives to write it (not when it's killed).
 `train.submit(cfg)` runs the same packed function on a GPU box of yours, through the site:
 
 ```python
-run = train.submit({"lr": 0.02, "steps": 2000})   # returns at once; prints the run's id
-for event in run.events():                         # Ctrl+C detaches: the run goes on
+run = train.submit({"lr": 0.02, "steps": 2000})  # returns at once; prints the run's id
+for event in run.events():  # Ctrl+C detaches: the run goes on
     if event["type"] == "log":
         print(event["fields"])
-print(run.result())                                # waits; the function's return value
+print(run.result())  # waits; the function's return value
 
-run = cq.runtime.attach("<run id>")                # from any process, later
-run.stop()                                         # stop at the next step boundary
-again = run.resume()                               # the same code and cfg, from its checkpoint
+run = cq.runtime.attach("<run id>")  # from any process, later
+run.stop()  # stop at the next step boundary
+again = run.resume()  # the same code and cfg, from its checkpoint
 ```
 
 **Remote runs are GPU-only** in this release: `target="emu:gpu"`, on a box the site rents for

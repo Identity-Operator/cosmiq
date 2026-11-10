@@ -368,12 +368,48 @@ cosmiq.runtime.LocalRun.status: field
 cosmiq.runtime.LocalRun.unverified: field
 cosmiq.runtime.RefusedError: class
 cosmiq.runtime.RefusedError.__init__: method(code, detail)
+cosmiq.runtime.RemoteCheckpoint: class
+cosmiq.runtime.RemoteCheckpoint.__init__: method(run, step, sha256, nbytes, unverified)
+cosmiq.runtime.RemoteCheckpoint.load: method()
+cosmiq.runtime.RemoteRun: class
+cosmiq.runtime.RemoteRun.__init__: method(client, view)
+cosmiq.runtime.RemoteRun.box_minutes: property
+cosmiq.runtime.RemoteRun.box_seconds: property
+cosmiq.runtime.RemoteRun.checkpoint: method(step=...)
+cosmiq.runtime.RemoteRun.code: property
+cosmiq.runtime.RemoteRun.created_at: property
+cosmiq.runtime.RemoteRun.deadline_at: property
+cosmiq.runtime.RemoteRun.ended_at: property
+cosmiq.runtime.RemoteRun.entry: property
+cosmiq.runtime.RemoteRun.events: method(after=...)
+cosmiq.runtime.RemoteRun.final_commit: property
+cosmiq.runtime.RemoteRun.id: property
+cosmiq.runtime.RemoteRun.image_id: property
+cosmiq.runtime.RemoteRun.lineage_id: property
+cosmiq.runtime.RemoteRun.logs: method()
+cosmiq.runtime.RemoteRun.max_minutes: property
+cosmiq.runtime.RemoteRun.message: property
+cosmiq.runtime.RemoteRun.refresh: method()
+cosmiq.runtime.RemoteRun.result: method(timeout=...)
+cosmiq.runtime.RemoteRun.resume: method(*, max_minutes=..., session=..., idempotency_key=...)
+cosmiq.runtime.RemoteRun.resume_from: property
+cosmiq.runtime.RemoteRun.resume_step: property
+cosmiq.runtime.RemoteRun.session_id: property
+cosmiq.runtime.RemoteRun.session_opened: property
+cosmiq.runtime.RemoteRun.started_at: property
+cosmiq.runtime.RemoteRun.status: property
+cosmiq.runtime.RemoteRun.stop: method()
+cosmiq.runtime.RemoteRun.unverified: property
+cosmiq.runtime.RemoteRun.unverified_bypass_count: property
 cosmiq.runtime.Runtime: class
 cosmiq.runtime.Runtime.__call__: method(*args, **kwargs)
 cosmiq.runtime.Runtime.__init__: method(function, target, max_minutes, include)
 cosmiq.runtime.Runtime.local: method(cfg, *, run_dir=..., resume_from=..., rehearse=...)
+cosmiq.runtime.Runtime.submit: method(cfg, *, session=..., tier=..., idempotency_key=..., api_key=..., url=..., rehearse=..., resume_from=...)
 cosmiq.runtime.Stopped: class
 cosmiq.runtime.Stopped.__init__: method(step, committed, sha256)
+cosmiq.runtime.attach: function(run_id, *, api_key=..., url=...)
+cosmiq.runtime.list: function(*, active=..., api_key=..., url=...)
 cosmiq.runtime.load_checkpoint: function(source)
 cosmiq.runtime.log: function(**fields)
 cosmiq.runtime.runtime: function(target=..., *, max_minutes, include=..., deps=...)

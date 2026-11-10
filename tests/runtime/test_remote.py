@@ -52,7 +52,9 @@ def site(monkeypatch: pytest.MonkeyPatch, sleeps: list[float]) -> Iterator[FakeR
 
 
 def submit(site: FakeRuntimeSite, cfg: object = None, **kwargs: Any) -> RemoteRun:
-    return toy.train.submit({"steps": 2} if cfg is None else cfg, api_key=KEY, url=site.url, **kwargs)
+    return toy.train.submit(
+        {"steps": 2} if cfg is None else cfg, api_key=KEY, url=site.url, **kwargs
+    )
 
 
 def body_of(site: FakeRuntimeSite, method: str, route: str, n: int = -1) -> dict[str, Any]:
@@ -76,7 +78,8 @@ def test_submit_packs_uploads_and_queues_the_run(
 ) -> None:
     run = submit(site)
     assert run.status == "queued"
-    assert run.session_opened and run.session_id is not None
+    assert run.session_opened
+    assert run.session_id is not None
     assert [(r["method"], r["path"].split("/sdk-runtime/")[0]) for r in site.requests] == [
         ("GET", "/v1/runtimes/image"),
         ("POST", "/v1/runtimes/uploads"),
@@ -104,7 +107,10 @@ def test_submit_packs_uploads_and_queues_the_run(
     assert all(r["headers"]["authorization"] == f"Bearer {KEY}" for r in site.requests[:2])
     err = capsys.readouterr().err
     assert "runtime.fixtures.toy:train from" in err  # the packer's listing
-    assert f'run {run.id} queued (session {run.session_id}, opened); cq.runtime.attach("{run.id}")' in err
+    assert (
+        f'run {run.id} queued (session {run.session_id}, opened); cq.runtime.attach("{run.id}")'
+        in err
+    )
     tiered = submit(site, tier="rtx-3090")
     assert body_of(site, "POST", RUNS)["session"] == {"id": None, "tier": "rtx-3090"}
     assert tiered.id != run.id
@@ -116,7 +122,8 @@ def test_submit_into_a_session_of_yours(
     box = session_of(site)
     run = submit(site, session=box)
     assert body_of(site, "POST", RUNS)["session"] == {"id": box.id, "tier": None}
-    assert run.session_id == box.id and not run.session_opened
+    assert run.session_id == box.id
+    assert not run.session_opened
     assert "reused)" in capsys.readouterr().err
 
 
@@ -125,11 +132,14 @@ def test_the_same_idempotency_key_gives_the_same_run(site: FakeRuntimeSite) -> N
     again = submit(site, idempotency_key="my-run-0001")
     assert again.id == first.id
     keys = [r["headers"]["idempotency-key"] for r in site.requests if r["method"] == "POST"]
-    assert keys[0] == keys[2] and keys[0].startswith("u-") and len(keys[0]) == 42
-    assert keys[1] == keys[3] and keys[1].startswith("r-")
+    assert keys[0] == keys[2]
+    assert keys[0].startswith("u-")
+    assert len(keys[0]) == 42
+    assert keys[1] == keys[3]
+    assert keys[1].startswith("r-")
     for bad in ("short", "x" * 129, "has space", 5):
         with pytest.raises(FormatError, match="idempotency_key"):
-            submit(site, idempotency_key=bad)  # type: ignore[arg-type]
+            submit(site, idempotency_key=bad)
 
 
 def test_what_submit_refuses_before_any_request(
@@ -153,7 +163,7 @@ def test_what_submit_refuses_before_any_request(
         submit(site, {"x": "y" * 70000})
     for bad in ("a session", session_of(site, "vqpu:cosmiq-ref-1")):
         with pytest.raises(FormatError, match="session is a"):
-            submit(site, session=bad)  # type: ignore[arg-type]
+            submit(site, session=bad)
     with pytest.raises(FormatError, match="tier"):
         submit(site, session=session_of(site), tier="rtx-3090")
     with pytest.raises(FormatError, match="tier"):
@@ -188,12 +198,21 @@ def test_the_manifest_format_is_pinned() -> None:
     from cosmiq.runtime import _manifest
 
     assert _manifest.FORMAT == "cosmiq.image-manifest/1"
-    assert _manifest.KEYS == ("format", "image_id", "python", "cosmiq", "torch", "modules", "stdlib")
+    assert _manifest.KEYS == (
+        "format",
+        "image_id",
+        "python",
+        "cosmiq",
+        "torch",
+        "modules",
+        "stdlib",
+    )
     doc = ImageManifest.local().to_json()
     doc["image_id"] = IMAGE_ID
     text = json.dumps(doc, separators=(",", ":"))
     read = ImageManifest.from_json(json.loads(text))
-    assert read.image_id == IMAGE_ID and read.to_json() == doc
+    assert read.image_id == IMAGE_ID
+    assert read.to_json() == doc
 
 
 def fake_package(files: list[tuple[str, int]], manifest_bytes: int = 100) -> _pack.Package:
@@ -248,7 +267,10 @@ def test_the_sites_codes_cosmiq_raises_as_refusals(site: FakeRuntimeSite) -> Non
     site.add(Rule("POST", RUNS, 409, error("SOMETHING_NEW", "a code cosmiq doesn't know")))
     with pytest.raises(RemoteError) as unknown:
         submit(site)
-    assert (unknown.value.code, unknown.value.message) == ("SOMETHING_NEW", "a code cosmiq doesn't know")
+    assert (unknown.value.code, unknown.value.message) == (
+        "SOMETHING_NEW",
+        "a code cosmiq doesn't know",
+    )
     site.add(Rule("POST", RUNS, 404, error("NOT_FOUND", "no such upload")))
     with pytest.raises(RemoteError) as missing:  # not RUN_NOT_FOUND: not a run's own route (n1)
         submit(site)
@@ -323,7 +345,11 @@ def test_attach_and_list(site: FakeRuntimeSite) -> None:
     site.finish(done, "completed")
     run = attach(rid.upper(), api_key=KEY, url=site.url)
     assert run.refresh() is run
-    assert (run.id, run.status, repr(run)) == (rid, "running", f"RemoteRun(id={rid!r}, status='running')")
+    assert (run.id, run.status, repr(run)) == (
+        rid,
+        "running",
+        f"RemoteRun(id={rid!r}, status='running')",
+    )
     with pytest.raises(RefusedError, match="RUN_NOT_FOUND"):
         attach(str(uuid.uuid4()), api_key=KEY, url=site.url)
     for bad in ("../v1/sessions", "x", 5):
@@ -362,7 +388,12 @@ def test_a_run_view_is_read_defensively(site: FakeRuntimeSite) -> None:
     }
     run = RemoteRun(client, full)
     assert (run.code, run.message, run.final_commit) == ("STOPPED", "a stop?[2J", True)
-    assert (run.lineage_id, run.session_id, run.session_opened, run.image_id) == (rid, "s", True, IMAGE_ID)
+    assert (run.lineage_id, run.session_id, run.session_opened, run.image_id) == (
+        rid,
+        "s",
+        True,
+        IMAGE_ID,
+    )
     assert (run.entry, run.max_minutes, run.box_seconds, run.box_minutes) == ("m:f", 30, 90, 1.5)
     assert (run.unverified, run.unverified_bypass_count) == (True, 2)
     assert (run.resume_from, run.resume_step) == ("r0", 99)
@@ -370,7 +401,11 @@ def test_a_run_view_is_read_defensively(site: FakeRuntimeSite) -> None:
     sparse = RemoteRun(client, {"id": rid, "status": "queued", "status_detail": "odd"})
     assert (sparse.code, sparse.message, sparse.final_commit, sparse.box_minutes) == (None,) * 4
     assert (sparse.lineage_id, sparse.max_minutes, sparse.resume_step) == (None, None, None)
-    assert (sparse.unverified, sparse.unverified_bypass_count, sparse.session_opened) == (False, 0, False)
+    assert (sparse.unverified, sparse.unverified_bypass_count, sparse.session_opened) == (
+        False,
+        0,
+        False,
+    )
     assert sparse.checkpoint() is None
     for bad in ([1], {"id": "x", "status": "queued"}, {"id": rid, "status": "paused"}):
         with pytest.raises(RemoteError) as caught:
@@ -411,7 +446,8 @@ def test_events_come_in_order_each_once_and_a_lost_run_says_so(
     assert seen[0] == {"seq": 1, "t": 1.0, "type": "start"}
     assert seen[2] == {"seq": 3, "t": 1.0, "type": "something_new", "x": 1}
     assert seen[-1] == {"seq": None, "type": "status", "status": "lost", "source": "site"}
-    assert run.unverified and run.status == "lost"
+    assert run.unverified
+    assert run.status == "lost"
     assert [e["seq"] for e in run.events(after=2)] == [3, None]
     done, _ = site.runtime()
     site.finish(done, "completed")
@@ -446,7 +482,8 @@ def test_events_that_arent_and_a_detach(
     monkeypatch.setattr(_http.Client, "request", interrupt)
     with pytest.raises(KeyboardInterrupt) as stopped:
         list(run.events())
-    assert stopped.value.__cause__ is None and stopped.value.__suppress_context__
+    assert stopped.value.__cause__ is None
+    assert stopped.value.__suppress_context__
     with pytest.raises(KeyboardInterrupt):
         run.result()
     err = capsys.readouterr().err
@@ -556,7 +593,8 @@ def test_a_remote_checkpoint_and_the_log(site: FakeRuntimeSite) -> None:
         f"RemoteCheckpoint(run={rid!r}, step=199)",
     )
     older = run.checkpoint(99)
-    assert older is not None and older.unverified is False
+    assert older is not None
+    assert older.unverified is False
     assert run.checkpoint(5) is None
     loaded = newest.load()
     assert loaded.header["step"] == 199
@@ -571,7 +609,7 @@ def test_a_remote_checkpoint_and_the_log(site: FakeRuntimeSite) -> None:
     with pytest.raises(RefusedError, match="CHECKPOINT_NONE"):
         older.load()
     assert run.logs() is None
-    site.log(rid, "the log\n".encode())
+    site.log(rid, b"the log\n")
     assert run.logs() == "the log\n"
     log = site.objects_of(rid, "log")[0]
     site.storage[log["path"]] = b"another log\n"

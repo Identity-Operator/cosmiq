@@ -144,11 +144,13 @@ def test_a_completed_run_reaches_the_site_whole(box: BoxRun, site: FakeRuntimeSi
     stored = site.stored_events(rid)
     assert [e["seq"] for e in stored] == list(range(1, len(stored) + 1))  # each once, from 1
     assert [e["seq"] for e in stdout] == [e["seq"] for e in stored]  # the worker sees them too
-    assert stored[0]["type"] == "start" and stored[-1]["type"] == "status"
+    assert stored[0]["type"] == "start"
+    assert stored[-1]["type"] == "status"
     start, end = stored[0]["body"], stored[-1]["body"]
     assert (start["image_id"], start["device_count"]) == (IMAGE_ID, torch.cuda.device_count())
     assert (start["resume_step"], start["entry"]) == (None, box.entry("ok"))
-    assert end["status"] == "completed" and end["final_commit"] is True
+    assert end["status"] == "completed"
+    assert end["final_commit"] is True
     assert (end["image_id"], end["events_refused"], end["committed"]) == (IMAGE_ID, 0, [0, 1, 2])
     assert types(stored).count("checkpoint_committed") == 3
     assert site.committed(rid) == [0, 1, 2]
@@ -164,7 +166,9 @@ def test_a_completed_run_reaches_the_site_whole(box: BoxRun, site: FakeRuntimeSi
         ("log", "commit"),
     ]
     text = "\n".join(requests)
-    assert token not in text and "token=" not in text and site.url not in text
+    assert token not in text
+    assert "token=" not in text
+    assert site.url not in text
     assert site.count("POST", r"/v1/runtimes/[^/]+/objects") == 4  # exactly one create each
     assert site.count("POST", r"/v1/runtimes/[^/]+/result") == 1
 
@@ -232,9 +236,7 @@ def test_an_access_file_others_can_read_is_refused_with_no_request(
     assert site.requests == []
 
 
-def test_a_resume_with_nothing_listed_fails_unreachable(
-    box: BoxRun, site: FakeRuntimeSite
-) -> None:
+def test_a_resume_with_nothing_listed_fails_unreachable(box: BoxRun, site: FakeRuntimeSite) -> None:
     rid, token = site.runtime()
     code, _, _ = box("ok", rid, token, resume_from=str(uuid.UUID(int=5)))
     assert code == 2
@@ -285,11 +287,12 @@ def test_the_largest_event_7a_writes_is_accepted(tmp_path: Path, site: FakeRunti
     client = _http.Client(site.url, _http.RuntimeToken(token, "test"))
     spool = _box.Spool(tmp_path / "events.jsonl")
     events = Events(None, sink=spool.append)
-    poster = _box.EventPoster(client, rid, spool, rng=random.Random())
+    poster = _box.EventPoster(client, rid, spool, rng=random.Random())  # noqa: S311
     events._seq = 10**15 - 1  # the largest seq the probe allows for
     events._clock = lambda: 1e12 + 0.123456
     seq = events.emit("log", {"fields": fields})
-    assert seq is not None and poster.drain(seq, 10.0)
+    assert seq is not None
+    assert poster.drain(seq, 10.0)
     poster.close()
     spool.close()
     assert poster.refused == 0

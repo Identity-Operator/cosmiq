@@ -151,7 +151,7 @@ class FakeRuntimeSite:
         with self.cond:
             run = self.runtimes[rid]
             run["status"] = status
-            run["status_detail"] = None if not detail else detail
+            run["status_detail"] = detail or None
             run["ended_at"] = "2026-11-10T00:01:00.000Z"
             run["box_seconds"] = 59
             if status != "completed":
@@ -172,7 +172,12 @@ class FakeRuntimeSite:
 
     def put_event(self, rid: str, seq: int, kind: str, **body: Any) -> None:
         with self.cond:
-            self.events.setdefault(rid, {})[seq] = {"seq": seq, "t": 1.0, "type": kind, "body": body}
+            self.events.setdefault(rid, {})[seq] = {
+                "seq": seq,
+                "t": 1.0,
+                "type": kind,
+                "body": body,
+            }
             self.cond.notify_all()
 
     def checkpoint(self, rid: str, step: int, data: bytes, *, count: int = 0) -> str:
@@ -382,7 +387,10 @@ class _Handler(BaseHTTPRequestHandler):
         if isinstance(body, bytes):
             data, kind = body, "application/octet-stream"
         else:
-            data, kind = (b"" if body is None else json.dumps(body).encode("utf-8")), "application/json"
+            data, kind = (
+                (b"" if body is None else json.dumps(body).encode("utf-8")),
+                "application/json",
+            )
         self.send_response(status)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(data)))
@@ -427,7 +435,9 @@ class _Handler(BaseHTTPRequestHandler):
         if method == "GET" and rest == ["image"]:
             return 200, site.image, {}
         if method == "GET" and rest == [] and query.get("active") == "1":
-            live = [site.view(r) for r, run in site.runtimes.items() if run["status"] not in TERMINAL]
+            live = [
+                site.view(r) for r, run in site.runtimes.items() if run["status"] not in TERMINAL
+            ]
             return 200, {"runtimes": live}, {}
         if method == "POST" and rest in (["uploads"], []):
             return self._idempotent(rest, raw)
@@ -454,18 +464,26 @@ class _Handler(BaseHTTPRequestHandler):
             stored = site.events.get(rid, {})
             last = page[-1]["seq"] if page else after
             done = site.runtimes[rid]["status"] in TERMINAL and not any(s > last for s in stored)
-            return 200, {
-                "events": page,
-                "last_seq": last,
-                "status": site.runtimes[rid]["status"],
-                "dropped": 0,
-                "done": done,
-            }, {}
+            return (
+                200,
+                {
+                    "events": page,
+                    "last_seq": last,
+                    "status": site.runtimes[rid]["status"],
+                    "dropped": 0,
+                    "done": done,
+                },
+                {},
+            )
         if method == "POST" and rest[1:] == ["stop"]:
             run = site.runtimes[rid]
             if run["status"] == "queued":
                 run["status"], run["ended_at"] = "stopped", "2026-11-10T00:00:05.000Z"
-                run["status_detail"] = {"code": "STOPPED", "message": "stopped", "final_commit": False}
+                run["status_detail"] = {
+                    "code": "STOPPED",
+                    "message": "stopped",
+                    "final_commit": False,
+                }
             elif run["status"] not in TERMINAL:
                 run["_stop"] = True
             site.cond.notify_all()
@@ -585,12 +603,16 @@ class _Handler(BaseHTTPRequestHandler):
                     run["unverified_bypass_count"] = max(run["unverified_bypass_count"], count)
                     run["unverified"] = run["unverified_bypass_count"] > 0
             site.cond.notify_all()
-            return 200, {
-                "accepted": len(fresh),
-                "duplicates": len(batch) - len(fresh),
-                "last_seq": max(stored, default=0),
-                "dropped": 0,
-            }, {}
+            return (
+                200,
+                {
+                    "accepted": len(fresh),
+                    "duplicates": len(batch) - len(fresh),
+                    "last_seq": max(stored, default=0),
+                    "dropped": 0,
+                },
+                {},
+            )
         if method == "POST" and rest == ["objects"]:
             body = json.loads(raw)
             kind, count = body.get("kind"), body.get("unverified_bypass_count")
@@ -613,27 +635,31 @@ class _Handler(BaseHTTPRequestHandler):
                 return 200, {"object_id": same[0]["id"], "state": "committed"}, {}
             if same:
                 o = same[0]
-                return 200, {"object_id": o["id"], "url": site.put_url(o["path"]), "expires_at": ""}, {}
+                return (
+                    200,
+                    {"object_id": o["id"], "url": site.put_url(o["path"]), "expires_at": ""},
+                    {},
+                )
             oid = site._object(rid, kind, step, body["sha256"], body["bytes"])
             site.objects[oid]["count"] = count
             path = site.objects[oid]["path"]
             return 201, {"object_id": oid, "url": site.put_url(path), "expires_at": ""}, {}
         if method == "POST" and len(rest) == 3 and rest[0] == "objects" and rest[2] == "commit":
-            o = site.objects.get(rest[1])
-            if o is None or o["runtime"] != rid or o["state"] == "deleted":
+            found = site.objects.get(rest[1])
+            if found is None or found["runtime"] != rid or found["state"] == "deleted":
                 return 404, error("NOT_FOUND"), {}
-            if o["state"] != "committed":
-                stored = site.storage.get(o["path"])
-                if stored is None:
+            if found["state"] != "committed":
+                data = site.storage.get(found["path"])
+                if data is None:
                     return 409, error("NOT_UPLOADED"), {}
-                if len(stored) != o["bytes"]:
-                    o["state"] = "deleted"
-                    site.storage.pop(o["path"], None)
+                if len(data) != found["bytes"]:
+                    found["state"] = "deleted"
+                    site.storage.pop(found["path"], None)
                     return 409, error("SIZE_MISMATCH"), {}
-                o["state"] = "committed"
+                found["state"] = "committed"
                 site._ready(rid)
                 site.cond.notify_all()
-            return 200, {"object_id": o["id"], "state": "committed", "step": o["step"]}, {}
+            return 200, {"object_id": found["id"], "state": "committed", "step": found["step"]}, {}
         if method == "POST" and rest == ["result"]:
             if len(raw) > 1024 * 1024:
                 return 413, error("TOO_LARGE"), {}

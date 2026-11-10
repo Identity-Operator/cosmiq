@@ -27,10 +27,10 @@ import sys
 import tarfile
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from io import BytesIO
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from cosmiq._errors import FormatError
 from cosmiq.remote import RemoteSession, _http
@@ -198,13 +198,12 @@ def _image(client: _http.Client) -> tuple[str, ImageManifest]:
     if image_id is None:
         raise RefusedError(
             "IMAGE_UNPINNED",
-            "the site has no pinned box image yet, so no remote run starts on an unidentified "
-            "one",
+            "the site has no pinned box image yet, so no remote run starts on an unidentified one",
         )
     if not isinstance(image_id, str) or _http.HEX64.fullmatch(image_id) is None:
         raise _bad(f"an image_id that isn't 64 hex digits ({_http.printable(str(image_id), 80)})")
     try:
-        manifest = ImageManifest.from_json(answer.get("manifest"))
+        manifest = ImageManifest.from_json(cast(Mapping[str, Any], answer.get("manifest")))
     except FormatError as error:
         raise _bad(f"an image manifest that isn't one: {error}") from None
     if manifest.image_id is not None and manifest.image_id != image_id:

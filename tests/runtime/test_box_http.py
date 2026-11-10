@@ -44,10 +44,10 @@ def access_doc(**more: object) -> dict[str, Any]:
     return doc
 
 
-def candidate(step: int, **more: object) -> dict[str, Any]:
+def candidate(n: int, **more: object) -> dict[str, Any]:
     found: dict[str, Any] = {
-        "object_id": str(uuid.UUID(int=step + 1)),
-        "step": step,
+        "object_id": str(uuid.UUID(int=n + 1)),
+        "step": n,
         "sha256": "cd" * 32,
         "bytes": 100,
         "url": "https://storage.example/x?token=secret",
@@ -159,7 +159,10 @@ BAD_DOCS: list[tuple[str, object]] = [
     ("a site URL in plain http", access_doc(site_url="http://identityoperator.com")),
     ("a site URL that isn't one", access_doc(site_url="ftp://x")),
     ("a resume that isn't a list", access_doc(resume={"a": 1})),
-    ("more than 3 candidates", access_doc(resume_from=RID, resume=[candidate(i) for i in range(4)])),
+    (
+        "more than 3 candidates",
+        access_doc(resume_from=RID, resume=[candidate(i) for i in range(4)]),
+    ),
     ("candidates without resume_from", access_doc(resume=[candidate(1)])),
     ("a candidate with a key missing", access_doc(resume_from=RID, resume=[{"step": 1}])),
     ("a candidate that's a list", access_doc(resume_from=RID, resume=[[1]])),
@@ -273,7 +276,13 @@ def once_with(outcome: object, **kwargs: Any) -> _http.Attempt:
 
 def test_one_attempt_gives_its_answer_or_why_none_came() -> None:
     ok = once_with(_Answer(200, b'{"accepted": 3}'), timeout=7.5)
-    assert (ok.ok, ok.status, ok.data, ok.code, ok.failure) == (True, 200, {"accepted": 3}, None, None)
+    assert (ok.ok, ok.status, ok.data, ok.code, ok.failure) == (
+        True,
+        200,
+        {"accepted": 3},
+        None,
+        None,
+    )
     broken = once_with(_Answer(200, b"not json"))
     assert (broken.ok, broken.status, broken.failure) == (False, 0, "bad_response")
     refused = once_with(http_error(429, b'{"error": {"code": "RATE"}}', {"Retry-After": "2"}))
@@ -334,7 +343,8 @@ def test_signed_transfers_send_no_authorization(site: FakeRuntimeSite, tmp_path:
     assert site.storage["u/b"] == data
     gone = _http.put_signed(site.put_url("u/c"), tmp_path / "missing", sha, len(data))
     assert (gone.sent, gone.status, "u/c" in site.storage) == (False, 0, False)
-    assert gone.failure is not None and gone.failure.startswith("unreadable")
+    assert gone.failure is not None
+    assert gone.failure.startswith("unreadable")
     changed = _http.put_signed(site.put_url("u/c"), data + b"x", sha, len(data))
     assert (changed.sent, "u/c" in site.storage) == (False, False)
     fetched = _http.get_signed(site.get_url("u/a"), len(data))
@@ -350,7 +360,8 @@ def test_signed_transfers_send_no_authorization(site: FakeRuntimeSite, tmp_path:
     assert all(r["headers"]["content-type"] == "application/octet-stream" for r in puts)
     closed = _http.get_signed("http://127.0.0.1:9/x", 10, timeout=2.0)  # nothing listens
     assert closed.status == 0
-    assert closed.failure is not None and closed.failure.startswith("no answer")
+    assert closed.failure is not None
+    assert closed.failure.startswith("no answer")
 
 
 def test_a_storage_answer_that_breaks_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
