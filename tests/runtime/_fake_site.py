@@ -19,6 +19,7 @@ import secrets
 import threading
 import uuid
 from dataclasses import dataclass, field
+from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -48,6 +49,46 @@ class Rule:
 
 def error(code: str, message: str = "refused") -> dict[str, Any]:
     return {"error": {"code": code, "message": message}}
+
+
+MAX_BODY_JS = 6144
+"""L13: the site's per-event cap, on `JSON.stringify(body)` in UTF-8."""
+
+
+def js_number(x: float) -> str:
+    """A number as JavaScript's `String(x)` writes it (ECMA-262 Number::toString): the same
+    shortest digits as Python's `repr`, placed as JavaScript places them."""
+    if x == 0:
+        return "0"
+    exponent = Decimal(repr(abs(float(x)))).normalize().as_tuple()
+    digits = "".join(str(d) for d in exponent.digits)
+    k, n = len(digits), len(digits) + int(exponent.exponent)
+    if k <= n <= 21:
+        text = digits + "0" * (n - k)
+    elif 0 < n <= 21:
+        text = digits[:n] + "." + digits[n:]
+    elif -6 < n <= 0:
+        text = "0." + "0" * -n + digits
+    else:
+        mantissa = digits[0] + ("." + digits[1:] if k > 1 else "")
+        text = f"{mantissa}e{'+' if n - 1 >= 0 else '-'}{abs(n - 1)}"
+    return ("-" if x < 0 else "") + text
+
+
+def js_stringify(value: object) -> str:
+    """`JSON.stringify(value)` as the site's JavaScript writes it (no spaces, raw non-ASCII)."""
+    if isinstance(value, dict):
+        items = (f"{json.dumps(k, ensure_ascii=False)}:{js_stringify(v)}" for k, v in value.items())
+        return "{" + ",".join(items) + "}"
+    if isinstance(value, list):
+        return "[" + ",".join(js_stringify(v) for v in value) + "]"
+    if isinstance(value, bool) or value is None or isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, int) and abs(value) < 2**53:
+        return str(value)
+    if isinstance(value, int | float):
+        return js_number(float(value))
+    raise TypeError(f"not JSON: {type(value).__name__}")
 
 
 class FakeRuntimeSite:
@@ -588,10 +629,9 @@ class _Handler(BaseHTTPRequestHandler):
             batch = json.loads(raw)["events"]
             if len(raw) > 256 * 1024 or len(batch) > 1000:
                 return 413, error("TOO_LARGE"), {}
-            for event in batch:  # L4: the body, as compact JSON, at most 4,096 bytes
-                text = json.dumps(event["body"], separators=(",", ":"), ensure_ascii=True)
-                if len(text.encode("utf-8")) > 4096:
-                    return 413, error("TOO_LARGE", "an event's body is over 4 KiB"), {}
+            for event in batch:  # L13: JSON.stringify(body), at most 6,144 bytes in UTF-8
+                if len(js_stringify(event["body"]).encode("utf-8")) > MAX_BODY_JS:
+                    return 413, error("TOO_LARGE", "an event's body is over 6 KiB"), {}
             stored = site.events.setdefault(rid, {})
             fresh = [e for e in batch if e["seq"] not in stored]
             for event in fresh:

@@ -21,7 +21,7 @@ from cosmiq.remote import _http
 from cosmiq.runtime import RefusedError, _box, _entry, _env, _steps, attach
 from cosmiq.runtime._events import MAX_LINE, Events, line
 
-from ._fake_site import IMAGE_ID, KEY, FakeRuntimeSite
+from ._fake_site import IMAGE_ID, KEY, MAX_BODY_JS, FakeRuntimeSite, js_number, js_stringify
 from .test_box import write_package
 
 pytestmark = [pytest.mark.enable_socket, pytest.mark.allow_hosts(["127.0.0.1"])]
@@ -271,6 +271,44 @@ def test_a_resume_fetches_verifies_and_falls_back(box: BoxRun, site: FakeRuntime
     assert site.runtimes[second]["result"] == {"done": 5, "t": 5.0}  # restored at t = 2
     record = json.loads((work / "resume.json").read_text(encoding="utf-8"))
     assert (record["from"], record["step"], record["object_id"]) == (first, 1, kept[1]["id"])
+
+
+def test_a_4096_byte_body_of_small_floats_is_accepted(
+    tmp_path: Path, site: FakeRuntimeSite
+) -> None:
+    """L13: cosmiq's body is at most 4,096 bytes of Python's compact JSON; JavaScript writes
+    floats in [1e-6, 1e-4) up to 2 characters longer (`1e-05` as `0.00001`), so the site caps
+    `JSON.stringify(body)` at 6,144 bytes. A 4,096-byte body made of such floats is accepted."""
+    assert (js_number(1e-05), js_number(1.5e-05), js_number(1e-07), js_number(-0.5)) == (
+        "0.00001",
+        "0.000015",
+        "1e-7",
+        "-0.5",
+    )
+    assert (js_number(1e16), js_number(123.0), js_number(2.5e21)) == (
+        "10000000000000000",
+        "123",
+        "2.5e+21",
+    )
+    values: list[float] = []
+    body: dict[str, Any] = {"fields": {"x": values, "pad": ""}}
+    while len(json.dumps(body, separators=(",", ":"))) <= 4096 - 6:
+        values.append(1e-05)
+    body["fields"]["pad"] = "p" * (4096 - len(json.dumps(body, separators=(",", ":"))))
+    text = json.dumps(body, separators=(",", ":"), ensure_ascii=True)
+    assert len(text) == 4096
+    assert 4096 < len(js_stringify(body)) <= MAX_BODY_JS
+    rid, token = site.runtime()
+    client = _http.Client(site.url, _http.RuntimeToken(token, "test"))
+    spool = _box.Spool(tmp_path / "events.jsonl")
+    poster = _box.EventPoster(client, rid, spool, rng=random.Random())  # noqa: S311
+    raw = json.dumps({"seq": 1, "t": 1.0, "type": "log", **body}, separators=(",", ":"))
+    spool.append((raw + "\n").encode("ascii"))
+    assert poster.drain(1, 10.0)
+    poster.close()
+    spool.close()
+    assert poster.refused == 0
+    assert site.stored_events(rid)[0]["body"] == body
 
 
 def test_the_largest_event_7a_writes_is_accepted(tmp_path: Path, site: FakeRuntimeSite) -> None:
