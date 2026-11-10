@@ -12,10 +12,13 @@ import math
 import random
 import struct
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 from unittest import mock
 
+import coverage
 import numpy as np
 import pytest
 import torch
@@ -461,10 +464,26 @@ def long_key_over_a_long_list(scale: int) -> bytes:
     return craft(doc, blob)
 
 
-def timed_load(data: bytes) -> tuple[float, object]:
+@contextmanager
+def untraced() -> Iterator[None]:
+    """Time the decoder, not the tracer: check_all's branch coverage makes these pure-Python
+    loops about 4.5 times slower (on the gate box, under the same load: 0.73 s a load plain, 3.3 s
+    traced; bench/stage7a/box-out3/m4_cov_probe.txt). Without coverage, it does nothing."""
+    measuring = coverage.Coverage.current()
+    if measuring is None:
+        yield
+        return
+    measuring.stop()
+    try:
+        yield
+    finally:
+        measuring.start()
+
+
+def timed_load(data: bytes) -> float:
     began = time.perf_counter()
-    loaded = load_checkpoint(data)
-    return time.perf_counter() - began, loaded
+    load_checkpoint(data)
+    return time.perf_counter() - began
 
 
 def test_a_long_key_over_a_long_list_loads_in_linear_time() -> None:
@@ -472,13 +491,12 @@ def test_a_long_key_over_a_long_list_loads_in_linear_time() -> None:
     in under 2.0 s, each of 3 times; the 4-MiB file's time (the least of 3) is at most 6 times the
     1-MiB file's (the least of 3)."""
     one, four = long_key_over_a_long_list(1), long_key_over_a_long_list(4)
-    ones = [timed_load(one) for _ in range(3)]
-    fours = [timed_load(four) for _ in range(3)]
-    times_one, times_four = [t for t, _ in ones], [t for t, _ in fours]
-    assert all(t < 2.0 for t in times_one), times_one
-    loaded = ones[0][1]
-    assert isinstance(loaded, ck.Checkpoint)
+    loaded = load_checkpoint(one)  # untimed, under coverage if it's on
     assert len(loaded.state["k" * (1 << 20)]) == 524_288
+    with untraced():
+        times_one = [timed_load(one) for _ in range(3)]
+        times_four = [timed_load(four) for _ in range(3)]
+    assert all(t < 2.0 for t in times_one), times_one
     assert min(times_four) <= 6 * min(times_one), (times_one, times_four)
 
 
