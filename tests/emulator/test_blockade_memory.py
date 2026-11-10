@@ -32,6 +32,7 @@ from cosmiq.emulator import (
 from cosmiq.emulator import _blockade as engine
 from cosmiq.emulator import _blockade_envelope as env
 from cosmiq.emulator import _blockade_memory as memory
+from cosmiq.emulator._blockade_api import MAX_MEMORY_NOTE
 
 REF = get("cosmiq-ref-1")
 OM, DM = env.OMEGA_MAX, env.DELTA_MAX
@@ -265,7 +266,7 @@ def test_the_readout_composes_its_dense_rows_by_phase() -> None:
 def test_the_default_budget_is_the_smaller_of_half_the_ram_and_whats_free(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Audit m3: on the CPU, half the machine's RAM or the memory available now."""
+    """Audit m3: on the CPU, half the machine's RAM or, on Linux, the memory available now."""
     cpu, cuda = torch.device("cpu"), torch.device("cuda")
     assert 0 < memory.default_budget(cpu) <= _memory.default_max_memory(cpu)
     meminfo = tmp_path / "meminfo"
@@ -276,18 +277,21 @@ def test_the_default_budget_is_the_smaller_of_half_the_ram_and_whats_free(
     monkeypatch.setattr(_memory, "default_max_memory", lambda device: 1000)
     assert memory.default_budget(cpu) == 1000
     assert memory.default_budget(cuda) == 1000  # 80% of the free CUDA memory, as before
-    pages = {"SC_PAGE_SIZE": 4096, "SC_AVPHYS_PAGES": 3}
-    monkeypatch.setattr(os, "sysconf", lambda name: pages[name])
-    meminfo.write_text("MemTotal:       1000 kB\n")  # no MemAvailable: the free pages
-    assert memory.available() == 3 * 4096
-    monkeypatch.setattr(memory, "MEMINFO", tmp_path / "missing")
-    assert memory.available() == 3 * 4096
-
-    def unsaid(name: str) -> int:
-        raise ValueError(name)
-
-    monkeypatch.setattr(os, "sysconf", unsaid)
+    meminfo.write_text("MemTotal:       1000 kB\n")  # no MemAvailable: not checked
     assert memory.available() == sys.maxsize
+    assert memory.default_budget(cpu) == 1000
+
+
+def test_off_linux_the_default_budget_is_half_the_total_ram(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Re-check n2: with no /proc/meminfo (macOS), half of SC_PHYS_PAGES, not the free pages
+    (SC_AVPHYS_PAGES), which there are a small part of what a run could get."""
+    pages = {"SC_PAGE_SIZE": 4096, "SC_PHYS_PAGES": 1000, "SC_AVPHYS_PAGES": 3}
+    monkeypatch.setattr(os, "sysconf", lambda name: pages[name])
+    monkeypatch.setattr(memory, "MEMINFO", tmp_path / "missing")
+    assert memory.available() == sys.maxsize
+    assert memory.default_budget(torch.device("cpu")) == 4096 * 1000 // 2
 
 
 # --- exit 7b: refused before anything is allocated -------------------------------------------
@@ -325,7 +329,7 @@ def test_over_the_budget_is_refused_before_any_allocation(untouched: list[str]) 
     """Exit 7b under D75: strict, a size outside the table is refused as BLK_SIZE before the
     guard; through the hatch, BLK_MEMORY, before anything is allocated or counted."""
     before = _provenance.unverified_bypass_count()
-    strict = Emulator(space="blockade", max_memory=10**6)
+    strict = Emulator(space="blockade")
     with pytest.raises(CapabilityRefusal) as refused:
         strict.run(chain(32), spec=REF, observables=[density()])
     assert refused.value.codes == ("BLK_SIZE",)
@@ -343,22 +347,32 @@ def test_over_the_budget_is_refused_before_any_allocation(untouched: list[str]) 
 
 
 def test_a_tested_call_never_meets_the_guard(monkeypatch: pytest.MonkeyPatch) -> None:
-    """D75: strict or through an unverified emulator, a tested call runs as in 6b, whatever
-    max_memory= says, and its report has no guard note."""
+    """D75: strict or through an unverified emulator, a tested call runs as in 6b, with no
+    guard. A strict emulator refuses max_memory= as 6b did; on an unverified one a tested call
+    notes that it wasn't applied (re-check N1)."""
     plain = Emulator(space="blockade").run(chain(8), spec=REF, observables=[density()])
+    with pytest.raises(CapabilityRefusal) as refused:
+        Emulator(space="blockade", max_memory=10**9)
+    assert refused.value.codes == ("BLK_OPTIONS",)
+    assert str(refused.value).startswith(
+        "[BLK_OPTIONS] space='blockade' doesn't split a run by memory, so no max_memory=; fix: "
+        "leave max_memory None"
+    )
 
     def never(*args: Any, **kwargs: Any) -> Any:
         raise AssertionError("the guard ran")
 
     monkeypatch.setattr(memory, "check", never)
     monkeypatch.setattr(memory, "counts", never)
-    for unverified in (None, "a study"):
-        emulator = Emulator(space="blockade", max_memory=1, unverified=unverified)
+    for budget in (None, 1):
+        emulator = Emulator(space="blockade", max_memory=budget, unverified="a study")
         result = emulator.run(chain(8), spec=REF, observables=[density()])
         assert result.report.verified
         assert torch.equal(result.expectations["density"], plain.expectations["density"])
-        assert result.report.notes == plain.report.notes
         assert not any("memory guard" in note for note in result.report.notes)
+        extra = () if budget is None else (MAX_MEMORY_NOTE,)
+        assert result.report.notes == plain.report.notes + extra
+    assert MAX_MEMORY_NOTE == "max_memory= not applied: the guard is for bypassing calls only"
 
 
 def test_more_than_63_atoms_is_refused(untouched: list[str]) -> None:

@@ -40,7 +40,10 @@ REFUSES = {
     "BLK_C64_OMEGA_GRAD": "complex64 with a gradient with respect to Ω",
     "BLK_OBSERVABLE": "observables other than density, correlation, probabilities, projector",
     "BLK_SAMPLES_ONLY": "samples-only mode",
-    "BLK_OPTIONS": "method, backend, a gradient mode or tol= that blockade would ignore",
+    "BLK_OPTIONS": (
+        "method, backend, a gradient mode or tol= that blockade would ignore; max_memory= on a "
+        "strict emulator"
+    ),
     "BLK_STATE": "keep_state, initial=",
     "BLK_NOISE": "noise='hardware', T0, T1 or T2 in the subspace",
     "BLK_MPS": "the MPS device",

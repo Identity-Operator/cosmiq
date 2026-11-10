@@ -228,7 +228,9 @@ class Emulator(torch.nn.Module):
             if space not in _SPACES:
                 raise FormatError(f"space must be one of {', '.join(_SPACES)}; got {space!r}")
             if space == "blockade":
-                _blockade_api.check_options(self.options, samples_only, blockade)
+                _blockade_api.check_options(
+                    self.options, samples_only, blockade, reason is not None
+                )
             elif blockade is not None:
                 raise FormatError("blockade= is for space='blockade'")
         self.space = space

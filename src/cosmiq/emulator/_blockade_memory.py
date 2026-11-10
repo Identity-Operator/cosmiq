@@ -102,12 +102,12 @@ allowance (N). A sum, not a max: every transient is counted as if it lived the w
   allocator's arenas (the measured peak is RSS, contracts C8 exit 7c).
 
 **The budget** is `max_memory=`, else `default_budget(device)`: on the CPU half the machine's
-total RAM or the memory available now, whichever is less; on CUDA 80% of the free memory.
+total RAM or, on Linux, the memory available now, whichever is less (off Linux free memory
+isn't checked); on CUDA 80% of the free memory.
 Exit 7c measures estimate against peak RSS on the gate box; the ratio is reported, not a rule.
 """
 
 import math
-import os
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -158,25 +158,26 @@ def atoms(shape: Shape) -> None:
 
 
 def available() -> int:
-    """The memory a new allocation can take now: Linux's MemAvailable, else the free pages
-    (SC_AVPHYS_PAGES), else sys.maxsize when the OS says neither."""
+    """The memory a new allocation can take now, Linux's MemAvailable; sys.maxsize where it
+    isn't there (off Linux), so the default budget is half the total RAM. Free memory isn't
+    checked off Linux (re-check n2): SC_AVPHYS_PAGES counts only free pages, which on macOS is
+    a small part of what a run could get."""
     try:
-        for line in MEMINFO.read_text().splitlines():
-            if line.startswith("MemAvailable:"):
-                return int(line.split()[1]) * 1024
+        text = MEMINFO.read_text()
     except OSError:
-        pass
-    try:
-        return int(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_AVPHYS_PAGES"))
-    except (AttributeError, ValueError, OSError):
         return sys.maxsize
+    for line in text.splitlines():
+        if line.startswith("MemAvailable:"):
+            return int(line.split()[1]) * 1024
+    return sys.maxsize
 
 
 def default_budget(device: torch.device) -> int:
     """The guard's budget without `max_memory=` (audit m3): on CUDA 80% of the free memory
-    (`_memory.default_max_memory`); on the CPU half the machine's total RAM or the memory
-    available now, whichever is less, so a loaded machine refuses instead of swapping. The
-    full space keeps `_memory.default_max_memory` (its engine choices assume a fixed one)."""
+    (`_memory.default_max_memory`); on the CPU half the machine's total RAM or, on Linux, the
+    memory available now, whichever is less, so a loaded machine refuses instead of swapping
+    (off Linux, half the total RAM). The full space keeps `_memory.default_max_memory` (its
+    engine choices assume a fixed one)."""
     budget = _memory.default_max_memory(device)
     if device.type == "cuda":
         return budget

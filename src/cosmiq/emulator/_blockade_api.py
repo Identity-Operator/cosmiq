@@ -75,6 +75,8 @@ UNVERIFIED_NOTE = (
     "no accuracy claim (unverified): this call bypassed refusals through unverified=, so no "
     "tested cell covers it"
 )
+MAX_MEMORY_NOTE = "max_memory= not applied: the guard is for bypassing calls only"
+"""A tested call through an unverified emulator with max_memory= (D75, re-check N1)."""
 _KINDS: tuple[tuple[type[Observable], str], ...] = (
     (_Density, "density"),
     (_Correlation, "correlation"),
@@ -84,9 +86,12 @@ _KINDS: tuple[tuple[type[Observable], str], ...] = (
 """The memory guard's name for each observable space='blockade' reads."""
 
 
-def check_options(options: EngineOptions, samples_only: bool, blockade: object) -> None:
+def check_options(
+    options: EngineOptions, samples_only: bool, blockade: object, unverified: bool = False
+) -> None:
     """The constructor's options that space='blockade' runs with: the tested ones. max_memory=
-    is the memory guard's budget (contracts C7), for the calls that meet it (D75)."""
+    is the memory guard's budget (contracts C7), and only a call that bypassed a refusal meets
+    the guard (D75), so a strict emulator refuses it, as in 6b (re-check N1)."""
     if blockade not in (None, "kings"):
         raise FormatError(f"blockade must be None or 'kings', not {blockade!r}")
     fixed = {"method": options.method, "backend": options.backend}
@@ -106,6 +111,13 @@ def check_options(options: EngineOptions, samples_only: bool, blockade: object) 
     if options.tol is not None:
         refuse(
             "BLK_OPTIONS", why="runs its tested tolerance (Chebyshev to 1e-13 per cell), so no tol="
+        )
+    if options.max_memory is not None and not unverified:
+        refuse(
+            "BLK_OPTIONS",
+            why="doesn't split a run by memory, so no max_memory=",
+            fix="leave max_memory None (it is the memory guard's budget, which only a call "
+            "through unverified= that bypasses a refusal meets)",
         )
     if samples_only:
         refuse("BLK_SAMPLES_ONLY")
@@ -276,6 +288,8 @@ def run(
     notes += _notes(shape, programs, sub, min(gaps), levels, chosen, step, not hits)
     if guard is not None:
         notes.append(guard)
+    elif emulator.options.max_memory is not None:
+        notes.append(MAX_MEMORY_NOTE)
     seconds = time.perf_counter() - start
     info = EngineInfo(
         method="blockade",

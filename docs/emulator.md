@@ -394,8 +394,9 @@ result = emu.run(cq.Schedule.from_drive(reg, cq.Drive(drive)), spec=device, obse
 - **Memory:** a call that bypassed a refusal through `unverified=` meets a memory guard: before
   anything of the subspace's size is allocated, it counts the subspace and estimates the call's
   bytes, and refuses it (`BLK_MEMORY`, a MemoryError) above the budget: `max_memory=` in bytes,
-  by default half the machine's total RAM or the memory available, whichever is less, on the
-  CPU (80% of the free GPU memory on CUDA). A tested call doesn't meet it (D75). See "The memory
+  by default half the machine's total RAM or, on Linux, the memory available, whichever is
+  less, on the CPU (80% of the free GPU memory on CUDA). A tested call doesn't meet it (D75), so
+  a strict blockade emulator refuses `max_memory=` (`BLK_OPTIONS`), as in 6b. See "The memory
   guard" below.
 - **Only in your process:** a job carries no space, so a session (`cq.remote.session`,
   `cq.remote.local()`) or the `cosmiq.remote` PennyLane device given `space="blockade"` refuses
@@ -691,7 +692,7 @@ Every refusal the emulator raises on purpose has a code (generated from the regi
 | `BLK_C64_OMEGA_GRAD` | NOT_IMPLEMENTED | no | complex64 with a gradient with respect to Ω | fix: complex128 (precision='double') |
 | `BLK_OBSERVABLE` | NOT_IMPLEMENTED | no | observables other than density, correlation, probabilities, projector | fix: weight probabilities() yourself; kept hard conservatively (contracts C3, m3): reclassifying needs a test |
 | `BLK_SAMPLES_ONLY` | NOT_IMPLEMENTED | no | samples-only mode |  |
-| `BLK_OPTIONS` | NOT_IMPLEMENTED | no | method, backend, a gradient mode or tol= that blockade would ignore | fix: leave method and backend 'auto', gradient 'auto', 'checkpoint' or 'none', and tol None |
+| `BLK_OPTIONS` | NOT_IMPLEMENTED | no | method, backend, a gradient mode or tol= that blockade would ignore; max_memory= on a strict emulator | fix: leave method and backend 'auto', gradient 'auto', 'checkpoint' or 'none', and tol None |
 | `BLK_STATE` | NOT_IMPLEMENTED | no | keep_state, initial= | fix: ask for observables or shots, or use space='full' |
 | `BLK_NOISE` | NOT_IMPLEMENTED | no | noise='hardware', T0, T1 or T2 in the subspace | fix: NoiseModel.from_spec(spec, include=['spam']) without spam.preparation_error, or noise=None |
 | `BLK_MPS` | NOT_IMPLEMENTED | no | the MPS device | fix: device='cpu' or 'cuda' |
@@ -753,9 +754,12 @@ on those 6 gradient cells, from the 1.4 to 1.9 KB the gate box measured per oper
 2.14.1, CPU), and checked against the same peaks. The checks on cells it wasn't fitted on are
 exit 7c's chain 24 gradient and the held-out cells below.
 
-Above the budget (`max_memory=`, else on the CPU half the machine's total RAM or the memory
-available now, whichever is less, and on CUDA 80% of the free memory) the call is refused with
-`BLK_MEMORY`, naming D_P, the estimate and the budget. More than 63 atoms is refused first
+Above the budget (`max_memory=`, else on the CPU half the machine's total RAM or, on Linux, the
+memory available now, whichever is less, and on CUDA 80% of the free memory) the call is
+refused with `BLK_MEMORY`, naming D_P, the estimate and the budget. Off Linux free memory isn't
+checked: the default is half the total RAM. `max_memory=` is taken by an unverified emulator
+only; a strict one refuses it (`BLK_OPTIONS`), and a tested call through an unverified one
+notes "max_memory= not applied: the guard is for bypassing calls only". More than 63 atoms is refused first
 (`BLK_ATOMS_63`: the keys are int64).
 
 The Chebyshev bound assumes every Schrieffer-Wolff denominator is at least κ·Ω·w, which the

@@ -32,8 +32,9 @@ features:
     subspace exactly and estimates the call's bytes, and refuses a call above the budget
     (``BLK_MEMORY``, a MemoryError). A tested call, strict or through an unverified emulator,
     doesn't meet it and runs as before (D75). ``max_memory=`` is now accepted in
-    ``space="blockade"`` as that budget; the default is half the machine's total RAM or the
-    memory available, whichever is less, on the CPU. The gradient part of the estimate holds
+    ``space="blockade"`` as that budget by an unverified emulator only (a strict one still
+    refuses it); the default is half the machine's total RAM or, on Linux, the memory
+    available, whichever is less, on the CPU. The gradient part of the estimate holds
     one fitted term (the checkpointed graph's bytes per operation). More than 63 atoms is
     refused (``BLK_ATOMS_63``).
 upgrade:

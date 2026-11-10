@@ -94,9 +94,12 @@ def test_the_options_it_refuses(kwargs: dict[str, Any], error: type, match: str)
 
 
 def test_max_memory_is_the_memory_guards_budget() -> None:
-    """Stage 6c-1 (contracts C7): space='blockade' takes max_memory=, its memory guard's
-    budget."""
-    assert Emulator(space="blockade", max_memory=10**9).options.max_memory == 10**9
+    """Stage 6c-1 (contracts C7, D75): an unverified blockade emulator takes max_memory=, its
+    memory guard's budget; a strict one refuses it, as in 6b (re-check N1)."""
+    hatch = Emulator(space="blockade", max_memory=10**9, unverified="a study")
+    assert hatch.options.max_memory == 10**9
+    with pytest.raises(CapabilityError, match=r"so no max_memory="):
+        Emulator(space="blockade", max_memory=10**9)
 
 
 def test_its_repr() -> None:

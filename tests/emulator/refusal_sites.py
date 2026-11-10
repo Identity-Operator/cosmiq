@@ -33,7 +33,7 @@ SITES: dict[tuple[str, str, str], int] = {
     ("BLK_MPS", "emulator._blockade_api", "run"): 1,
     ("BLK_NOISE", "emulator._blockade_api", "_check_noise"): 2,
     ("BLK_OBSERVABLE", "emulator._blockade_api", "_check_request"): 1,
-    ("BLK_OPTIONS", "emulator._blockade_api", "check_options"): 3,
+    ("BLK_OPTIONS", "emulator._blockade_api", "check_options"): 4,
     ("BLK_PROGRAM", "emulator._blockade_envelope", "_classify"): 3,
     ("BLK_READOUT_CUDA", "emulator._blockade_api", "_check_noise"): 1,
     ("BLK_REGIME", "emulator._blockade_api", "_regime"): 1,
