@@ -334,16 +334,22 @@ def read_access(path: str) -> RuntimeAccess:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     except OSError as error:
         raise _refused_access(f"{path} can't be opened ({error.strerror})") from None
-    with os.fdopen(fd, "rb") as file:
-        info = os.fstat(file.fileno())
-        if not stat.S_ISREG(info.st_mode):
-            raise _refused_access(f"{path} isn't a regular file")
-        if info.st_uid != os.getuid():
-            raise _refused_access(f"{path} isn't this user's (owner {info.st_uid})")
+    try:  # checked on the descriptor before any read: a directory opens too
+        info = os.fstat(fd)
         mode = stat.S_IMODE(info.st_mode)
-        if mode & 0o077:
-            raise _refused_access(f"{path} is open to others (mode {mode:o}); it must be 0600")
-        raw = file.read(MAX_ACCESS + 1)
+        if not stat.S_ISREG(info.st_mode):
+            why = f"{path} isn't a regular file"
+        elif info.st_uid != os.getuid():
+            why = f"{path} isn't this user's (owner {info.st_uid})"
+        elif mode & 0o077:
+            why = f"{path} is open to others (mode {mode:o}); it must be 0600"
+        else:
+            why = ""
+        raw = b"" if why else _read_fd(fd, MAX_ACCESS + 1)
+    finally:
+        os.close(fd)
+    if why:
+        raise _refused_access(why)
     if len(raw) > MAX_ACCESS:
         raise _refused_access(f"{path} is over {MAX_ACCESS} bytes")
     try:
@@ -351,6 +357,16 @@ def read_access(path: str) -> RuntimeAccess:
     except (UnicodeDecodeError, ValueError):
         raise _refused_access(f"{path} isn't JSON") from None
     return _access_doc(doc)
+
+
+def _read_fd(fd: int, limit: int) -> bytes:
+    """At most `limit` bytes from a descriptor, to its end."""
+    chunks: list[bytes] = []
+    size = 0
+    while size < limit and (chunk := os.read(fd, limit - size)):
+        chunks.append(chunk)
+        size += len(chunk)
+    return b"".join(chunks)
 
 
 def _access_doc(doc: object) -> RuntimeAccess:

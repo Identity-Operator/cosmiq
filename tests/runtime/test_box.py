@@ -33,6 +33,8 @@ RID = str(uuid.UUID(int=11))
 def jitter(seed: int | None = None) -> random.Random:
     """A backoff's jitter source (not a secret's)."""
     return random.Random(seed)  # noqa: S311
+
+
 OID = str(uuid.UUID(int=12))
 NONE = _http.Attempt(0, {}, None, None, "no answer")
 
@@ -911,9 +913,7 @@ class Poster:
         self.script = script
         self.spool = _box.Spool(tmp_path / "events.jsonl")
         self.events = Events(None, sink=self.spool.append)
-        self.poster = _box.EventPoster(
-            script.client, RID, self.spool, rng=jitter(4), log_fd=log_fd
-        )
+        self.poster = _box.EventPoster(script.client, RID, self.spool, rng=jitter(4), log_fd=log_fd)
 
     def batches(self) -> list[list[dict[str, Any]]]:
         return [json.loads(str(body))["events"] for kind, body in self.script.calls]

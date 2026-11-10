@@ -286,20 +286,20 @@ def test_the_largest_event_7a_writes_is_accepted(tmp_path: Path, site: FakeRunti
     rid, token = site.runtime()
     client = _http.Client(site.url, _http.RuntimeToken(token, "test"))
     spool = _box.Spool(tmp_path / "events.jsonl")
-    events = Events(None, sink=spool.append)
     poster = _box.EventPoster(client, rid, spool, rng=random.Random())  # noqa: S311
-    events._seq = 10**15 - 1  # the largest seq the probe allows for
-    events._clock = lambda: 1e12 + 0.123456
-    seq = events.emit("log", {"fields": fields})
+    spool.append(probe)  # the line itself, as the spool gets it (past the 20,000 cap's seq)
+    events = Events(None, sink=spool.append)
+    seq = events.emit("log", {"fields": {"y": "b" * 4000}})  # a 7a line near 4 KiB too
     assert seq is not None
     assert poster.drain(seq, 10.0)
     poster.close()
     spool.close()
     assert poster.refused == 0
-    assert len(spool.path.read_bytes()) == MAX_LINE
-    stored = site.stored_events(rid)
-    assert stored[0]["body"] == {"fields": fields}
-    body = json.dumps(stored[0]["body"], separators=(",", ":"))
+    assert len(probe) == MAX_LINE
+    stored = site.stored_events(rid)  # by seq: the 7a line (1), then the probe's (10**15)
+    assert [e["seq"] for e in stored] == [1, 10**15]
+    assert stored[-1]["body"] == {"fields": fields}
+    body = json.dumps(stored[-1]["body"], separators=(",", ":"))
     assert len(body) < MAX_LINE
     with pytest.raises(RefusedError, match="TOO_LARGE"):  # one byte more: log() refuses
         _steps.log(x="a" * (fill + 1))

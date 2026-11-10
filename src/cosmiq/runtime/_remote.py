@@ -495,10 +495,13 @@ class RemoteRun:
         """True when the run reported bypassing an emulator refusal (self-reported: R4)."""
         return self._get("unverified") is True or self._unverified_seen
 
-    @property
-    def unverified_bypass_count(self) -> int:
+    def _bypasses(self) -> int:
         found = self._get("unverified_bypass_count")
         return found if type(found) is int else 0
+
+    unverified_bypass_count = property(
+        _bypasses, doc="The largest bypass count the run reported (self-reported, R4)."
+    )
 
     @property
     def resume_from(self) -> str | None:
@@ -571,7 +574,7 @@ class RemoteRun:
                     yield event
                 if page.get("done") is True:
                     status = page.get("status")
-                    self._view["status"] = status if status in TERMINAL else self.status
+                    self._view = self._fetch_view()  # the ended run's view: its result, its detail
                     if status == "lost":
                         yield {"seq": None, "type": "status", "status": "lost", "source": "site"}
                     return

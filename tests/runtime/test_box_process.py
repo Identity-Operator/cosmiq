@@ -45,6 +45,15 @@ def site(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeRuntimeSite]:
         yield fake
 
 
+def _default_sigint() -> None:
+    """The run's SIGINT as under the real service: its default. A pytest started in the
+    background (as on the gate box: `nohup ... &`) ignores SIGINT, and an ignored signal stays
+    ignored across exec, which would hide a SIGINT before the guard (the first box run's 0 and
+    5 ms cases ended `completed`). uvicorn handles SIGINT, so exec resets it for the real run
+    (7b re-audit, M1's note)."""
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+
+
 class Worker:
     """The worker's part, for one run: its workdir, access file and process."""
 
@@ -101,6 +110,7 @@ class Worker:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            preexec_fn=_default_sigint,
         )
         return deadline
 

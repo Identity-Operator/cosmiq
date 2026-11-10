@@ -25,7 +25,7 @@ from ._fake_site import FakeRuntimeSite
 pytestmark = [pytest.mark.enable_socket, pytest.mark.allow_hosts(["127.0.0.1"])]
 
 TOKEN = "Ab3_-" * 8 + "xyz"
-RID = str(uuid.UUID(int=7))
+RID = "0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"  # letters, so an upper-case one differs
 
 
 def access_doc(**more: object) -> dict[str, Any]:
