@@ -391,11 +391,12 @@ result = emu.run(cq.Schedule.from_drive(reg, cq.Drive(drive)), spec=device, obse
   `samples_only=True`, gradients other than `"auto"`, `"checkpoint"` or `"none"`, and a device
   whose C6 isn't 5420158.53 rad·µm⁶/µs. Every refusal names its code (`[BLK_SIZE] ...`); the
   table under "Unverified mode" lists them all.
-- **Memory:** before anything of the subspace's size is allocated, the memory guard counts the
-  subspace and estimates the call's bytes, and refuses it (`BLK_MEMORY`, a MemoryError) above
-  the budget: `max_memory=` in bytes, by default half the RAM on the CPU (80% of the free GPU
-  memory on CUDA). It can refuse a tested cell on a small machine; `max_memory=` overrides the
-  default. See "The memory guard" below.
+- **Memory:** a call that bypassed a refusal through `unverified=` meets a memory guard: before
+  anything of the subspace's size is allocated, it counts the subspace and estimates the call's
+  bytes, and refuses it (`BLK_MEMORY`, a MemoryError) above the budget: `max_memory=` in bytes,
+  by default half the machine's total RAM or the memory available, whichever is less, on the
+  CPU (80% of the free GPU memory on CUDA). A tested call doesn't meet it (D75). See "The memory
+  guard" below.
 - **Only in your process:** a job carries no space, so a session (`cq.remote.session`,
   `cq.remote.local()`) or the `cosmiq.remote` PennyLane device given `space="blockade"` refuses
   it (`RemoteError`, code `blockade_local_only`) rather than run the full space.
@@ -764,44 +765,60 @@ gradient run can need more memory than estimated, in its backward pass and in it
 #### Checked against the measured peak (exit 7c)
 
 The 6c-1 gate ran each fixed cell in a fresh process on a rented CPU box (AMD Ryzen Threadripper
-2970WX, 48 CPUs, 125.8 GiB RAM, torch 2.14.1+cpu, this release's run path; two cells at a time, 4
-threads each) and compared its peak RSS, less the RSS just before the call, with the guard's
-estimate for the same call; the budget was half the box's RAM. Forward runs are class a and
-gradient runs the class f layout; cells outside the tested table ran through an unverified
-emulator, which measures memory, not accuracy. The rule is estimate ≥ peak; the ratio is reported,
-not a rule. All 14 measured cells hold. Forward estimates are 1.94 to 9.79 times the peak and
-gradient estimates 6.02 to 15.26 times: each category is a worst case, and the gradient's graph
-allowance and Chebyshev term count are generous. The 7 cells marked "not run (box time)" didn't fit
-the gate's box time and claim nothing; their estimates are listed. The 3 cells marked "refused,
-peak not measured" have estimates over the box's budget, so the guard refuses them there; they
-weren't started.
+2970WX, 48 CPUs, 125.8 GiB RAM, torch 2.14.1+cpu; two cells at a time, 4 threads each) and compared
+its peak RSS, less the RSS just before the call, with the guard's estimate for the same call. The
+estimates below are this release's (with the two tightenings of the 6c-1 code audit: each cell's
+Chebyshev terms from its own drive, and the readout composed by phase); the engine the peaks were
+measured on is this release's. Forward runs are class a (kings: its class d sweep) and gradient
+runs the class f layout; densities only, so the readout term R isn't checked here. The rule is
+estimate ≥ peak; the ratio is reported, not a rule. All 14 measured cells hold: forward estimates
+are 1.94 to 9.79 times the peak, gradient estimates 3.59 to 6.97 times. The gradient cells but
+chain 24 are the ones the graph term was fitted on (above), so they don't test it. The 8 cells
+marked "not run (box time)" didn't fit the gate's box time and claim nothing. The 2 cells marked
+"refused, peak not measured" have estimates over that box's budget (half its RAM), so the guard
+would refuse them there; they weren't started.
 
 | Cell | Run | Batch | D_P | Estimate (GiB) | Peak RSS (GiB) | Estimate/peak | Holds | Seconds |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | chain 16 | forward | 1 | 2584 | 0.278 | 0.030 | 9.19 | yes | 2.8 |
 | chain 16 | forward | 8 | 2584 | 0.278 | 0.028 | 9.79 | yes | 22.4 |
-| chain 16 | gradient | 1 | 2584 | 4.026 | 0.514 | 7.83 | yes | 27.3 |
-| chain 16 | gradient | 8 | 2584 | 30.117 | 3.267 | 9.22 | yes | 196.4 |
+| chain 16 | gradient | 1 | 2584 | 1.845 | 0.514 | 3.59 | yes | 27.3 |
+| chain 16 | gradient | 8 | 2584 | 12.665 | 3.267 | 3.88 | yes | 196.4 |
 | chain 24 | forward | 1 | 121393 | 2.362 | 1.219 | 1.94 | yes | 298.8 |
 | chain 24 | forward | 8 | 121393 | | not run (box time); estimate 2.362 GiB | | | |
-| chain 24 | gradient | 1 | 121393 | 12.669 | 2.105 | 6.02 | yes | 2416.5 |
-| chain 24 | gradient | 8 | 121393 | 75.219 | refused, peak not measured (estimate over the budget, 62.884 GiB) | | | |
+| chain 24 | gradient | 1 | 121393 | 8.925 | 2.105 | 4.24 | yes | 2416.5 |
+| chain 24 | gradient | 8 | 121393 | | not run (box time); estimate 46.226 GiB | | | |
 | chain 28 | forward | 1 | 832040 | | not run (box time); estimate 14.649 GiB | | | |
 | chain 28 | forward | 8 | 832040 | | not run (box time); estimate 14.649 GiB | | | |
-| chain 28 | gradient | 1 | 832040 | | not run (box time); estimate 54.561 GiB | | | |
-| chain 28 | gradient | 8 | 832040 | 258.650 | refused, peak not measured (estimate over the budget, 62.884 GiB) | | | |
+| chain 28 | gradient | 1 | 832040 | | not run (box time); estimate 49.178 GiB | | | |
+| chain 28 | gradient | 8 | 832040 | 222.636 | refused, peak not measured (estimate over the budget, 62.884 GiB) | | | |
 | tri 4x6 | forward | 1 | 9945 | 0.564 | 0.217 | 2.60 | yes | 13.1 |
 | tri 4x6 | forward | 8 | 9945 | 0.564 | 0.217 | 2.60 | yes | 119.2 |
-| tri 4x6 | gradient | 1 | 9945 | 7.151 | 0.696 | 10.28 | yes | 85.8 |
-| tri 4x6 | gradient | 8 | 9945 | 51.957 | 3.918 | 13.26 | yes | 1936.0 |
+| tri 4x6 | gradient | 1 | 9945 | 4.063 | 0.696 | 5.84 | yes | 85.8 |
+| tri 4x6 | gradient | 8 | 9945 | 27.289 | 3.918 | 6.97 | yes | 1936.0 |
 | tri 4x8 | forward | 1 | 178193 | | not run (box time); estimate 8.116 GiB | | | |
 | tri 4x8 | forward | 8 | 178193 | | not run (box time); estimate 8.116 GiB | | | |
-| tri 4x8 | gradient | 1 | 178193 | | not run (box time); estimate 29.759 GiB | | | |
-| tri 4x8 | gradient | 8 | 178193 | 149.574 | refused, peak not measured (estimate over the budget, 62.884 GiB) | | | |
+| tri 4x8 | gradient | 1 | 178193 | | not run (box time); estimate 24.895 GiB | | | |
+| tri 4x8 | gradient | 8 | 178193 | 112.152 | refused, peak not measured (estimate over the budget, 62.884 GiB) | | | |
 | kings 4x6 at (4.8, 3.4) | forward | 1 | 4375 | 0.363 | 0.079 | 4.60 | yes | 3.8 |
 | kings 4x6 at (4.8, 3.4) | forward | 8 | 4375 | 0.363 | 0.088 | 4.14 | yes | 31.4 |
-| kings 4x6 at (4.8, 3.4) | gradient | 1 | 4375 | 5.316 | 0.436 | 12.19 | yes | 30.0 |
-| kings 4x6 at (4.8, 3.4) | gradient | 8 | 4375 | 39.589 | 2.594 | 15.26 | yes | 357.2 |
+| kings 4x6 at (4.8, 3.4) | gradient | 1 | 4375 | 2.488 | 0.436 | 5.70 | yes | 30.0 |
+| kings 4x6 at (4.8, 3.4) | gradient | 8 | 4375 | 16.977 | 2.594 | 6.55 | yes | 357.2 |
+
+**The held-out check (D75).** The graph term was then checked on cells it wasn't fitted on, with
+the rule fixed before they ran: estimate ≥ measured peak RSS on chain 20 gradient at batches 1 and
+4, tri 4x5 gradient at batch 4, square 4x5 gradient at batch 1 and kings 4x5 forward at batch 8
+(tested cells run with the guard switched on, to read the estimate a call through the hatch would
+get), on the same box type (2970WX, 125.8 GiB RAM, torch 2.14.1+cpu). All 5 hold, at 4.53 to 10.20
+times the peak.
+
+| Cell | Run | Batch | D_P | Estimate (GiB) | Peak RSS (GiB) | Estimate/peak | Holds | Seconds |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| chain 20 | gradient | 1 | 17711 | 3.020 | 0.667 | 4.53 | yes | 87.2 |
+| chain 20 | gradient | 4 | 17711 | 10.131 | 1.949 | 5.20 | yes | 324.1 |
+| tri 4x5 | gradient | 4 | 2347 | 10.123 | 1.446 | 7.00 | yes | 99.0 |
+| square 4x5 | gradient | 1 | 6743 | 3.774 | 0.602 | 6.27 | yes | 92.1 |
+| kings 4x5 at (4.8, 3.4) | forward | 8 | 1213 | 0.275 | 0.027 | 10.20 | yes | 13.4 |
 
 ## Shots
 
