@@ -106,20 +106,15 @@ def interrupted(
     return future.result()
 
 
-def then_resumed(
-    plan: Plan, base: Path, name: str, k: int, when: str, sig: int, **kw: Any
-) -> tuple[LocalRun, LocalRun]:
-    """A signalled run, then its resume, as soon as it ended."""
-    stopped = interrupted(plan, base / name, k, when, sig, **kw)
-    return stopped, resume(plan, base / f"{name}-resume", stopped.run_dir)
+def resumed_after(plan: Plan, base: Path, name: str, signalled: "Future[LocalRun]") -> LocalRun:
+    """The resume of a signalled run, started as soon as that run ended."""
+    return resume(plan, base / f"{name}-resume", signalled.result().run_dir)
 
 
-def flipped(
-    plan: Plan, base: Path, killed: "Future[tuple[LocalRun, LocalRun]]", k: int
-) -> LocalRun:
+def flipped(plan: Plan, base: Path, killed: "Future[LocalRun]", k: int) -> LocalRun:
     """E1c-L (iii): a copy of a killed run, one byte flipped in its newest committed checkpoint
     (k), resumed."""
-    source = killed.result()[0].run_dir
+    source = killed.result().run_dir
     copy = base / "e1c-iii-source"
     shutil.copytree(source, copy)
     damaged = copy / ".ckpt" / _store.checkpoint_name(k)
@@ -234,31 +229,35 @@ def run_exits(plan: Plan, base: Path) -> dict[str, Any]:
         )
         plain_f = pool.submit(plain, plan, base / "plain-digests.json")
         stops_f = [
-            pool.submit(then_resumed, plan, base, f"e1b-{k}", k, "body", signal.SIGINT)
+            pool.submit(interrupted, plan, base / f"e1b-{k}", k, "body", signal.SIGINT)
             for k in picked["e1b"]
         ]
         group_f = pool.submit(group_stop, plan, base / "e1b-group", picked["e1b"][0])
         kills_f = [
-            pool.submit(then_resumed, plan, base, f"e1c-{k}", k, "after_save", signal.SIGKILL)
+            pool.submit(interrupted, plan, base / f"e1c-{k}", k, "after_save", signal.SIGKILL)
             for k in picked["e1c"]
         ]
         k_ii = picked["e1c_ii"]
         failed_f = pool.submit(
-            then_resumed,
-            plan,
-            base,
-            "e1c-ii",
-            k_ii,
-            "after_save",
-            signal.SIGKILL,
-            fail_commit=True,
+            interrupted, plan, base / "e1c-ii", k_ii, "after_save", signal.SIGKILL, fail_commit=True
         )
+        stop_resumes_f = [
+            pool.submit(resumed_after, plan, base, f"e1b-{k}", f)
+            for k, f in zip(picked["e1b"], stops_f, strict=True)
+        ]
+        kill_resumes_f = [
+            pool.submit(resumed_after, plan, base, f"e1c-{k}", f)
+            for k, f in zip(picked["e1c"], kills_f, strict=True)
+        ]
+        failed_resume_f = pool.submit(resumed_after, plan, base, "e1c-ii", failed_f)
         flipped_f = pool.submit(flipped, plan, base, kills_f[0], picked["e1c"][0])
         reference = reference_f.result()
         phase1 = time.monotonic() - began
-        stops, stop_resumes = zip(*(f.result() for f in stops_f), strict=True)
-        kills, kill_resumes = zip(*(f.result() for f in kills_f), strict=True)
-        failed, failed_resume = failed_f.result()
+        stops = [f.result() for f in stops_f]
+        stop_resumes = [f.result() for f in stop_resumes_f]
+        kills = [f.result() for f in kills_f]
+        kill_resumes = [f.result() for f in kill_resumes_f]
+        failed, failed_resume = failed_f.result(), failed_resume_f.result()
         flipped_resume = flipped_f.result()
         group = group_f.result()
         plain_run = plain_f.result()
@@ -274,7 +273,7 @@ def run_exits(plan: Plan, base: Path) -> dict[str, Any]:
         "draws": picked,
         "seconds": {"reference": phase1, "all": time.monotonic() - began},
     }
-    record["E1b-L"] = _e1b(plan, picked, list(stops), list(stop_resumes), reference, group)
+    record["E1b-L"] = _e1b(plan, picked, stops, stop_resumes, reference, group)
     record["E1c-L"] = _e1c(
         plan,
         picked,
