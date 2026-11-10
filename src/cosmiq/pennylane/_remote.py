@@ -61,7 +61,7 @@ from cosmiq.pennylane._device import (
     _targeted,
 )
 from cosmiq.pennylane._operation import RydbergEvolution
-from cosmiq.remote._build import emulator_options, refuse_blockade
+from cosmiq.remote._build import emulator_options, refuse_blockade, refuse_unverified
 from cosmiq.remote._errors import RemoteError
 from cosmiq.remote._session import _Session
 
@@ -140,10 +140,12 @@ class RemoteDevice(EmulatorDevice):
                 "session must be a cq.remote session (cq.remote.session(...) or "
                 f"cq.remote.local()), not {type(session).__name__}"
             )
-        super().__init__(
-            wires=wires, target=target, emulator=session.emulator if emulator is None else emulator
-        )
+        chosen = session.emulator if emulator is None else emulator
+        if isinstance(chosen, Emulator):  # before the local device's own PL_UNVERIFIED
+            refuse_unverified(chosen)
+        super().__init__(wires=wires, target=target, emulator=chosen)
         refuse_blockade(self._emulator)  # a job carries no space (fix audit m8)
+        refuse_unverified(self._emulator)  # nor unverified= (Stage 6c-1, contracts C6)
         self._session = session
         self._sent_spec = None if isinstance(target, str) else self.target
         self._spec_digest = _canonical.sha256(self.target.model_dump(mode="json"))

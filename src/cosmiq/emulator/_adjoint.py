@@ -33,6 +33,7 @@ from typing import Any, cast
 import torch
 from torch.autograd.function import once_differentiable
 
+from cosmiq._errors import refuse
 from cosmiq.emulator._contracts import EngineInfo
 from cosmiq.emulator._memory import CHECKPOINT_SLOTS, checkpoint_plan
 from cosmiq.emulator._precision import column_step, renormalize, row_norms
@@ -135,13 +136,14 @@ def _backward(
             if run.mode == "auto":
                 del pair, lam0, grad_u  # the fallback needs their memory
                 if run.checkpoint_bytes > run.max_memory:
-                    raise MemoryError(
+                    why = (
                         f"the adjoint's certificate {certificate:.1e} is above"
                         f" {run.limit:.0e}, and the checkpoint fallback needs about"
                         f" {run.checkpoint_bytes / 2**30:.2f} GiB, more than max_memory"
                         f" ({run.max_memory / 2**30:.2f} GiB); use precision='double'"
                         " or a smaller batch"
                     )
+                    refuse("ENG_MEMORY", why=why)
                 grad_u, lam0 = checkpoint_backward(run, state, grad, need_u)
                 info.gradient_mode = "checkpoint"
                 note = (

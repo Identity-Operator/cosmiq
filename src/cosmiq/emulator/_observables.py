@@ -23,7 +23,7 @@ from typing import Any, ClassVar
 import numpy as np
 import torch
 
-from cosmiq._errors import FormatError
+from cosmiq._errors import FormatError, refuse
 from cosmiq.emulator._noise import Value
 
 LARGE_BYTES = 2 * 2**30
@@ -289,11 +289,8 @@ def refuse_large(batch: int, n_atoms: int, allow_large: bool) -> None:
     """MemoryError when [batch, 2^n_atoms] float64 is above LARGE_BYTES and not allowed."""
     size = batch * 2**n_atoms * 8
     if size > LARGE_BYTES and not allow_large:
-        raise MemoryError(
-            f"probabilities for {batch} row(s) of {n_atoms} atoms take {size / 2**30:.1f} GiB, "
-            f"above the {LARGE_BYTES // 2**30} GiB limit; fix: pass allow_large=True, or ask "
-            "for density(), correlation() or projector(...) instead"
-        )
+        gib, limit = size / 2**30, LARGE_BYTES // 2**30
+        refuse("PROBS_LARGE", batch=batch, atoms=n_atoms, gib=gib, limit=limit)
 
 
 def _nonzero(value: Value) -> bool:

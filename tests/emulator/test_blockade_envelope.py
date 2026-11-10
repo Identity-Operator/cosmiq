@@ -278,7 +278,9 @@ def test_a_batch_names_its_row() -> None:
     drive = cq.GlobalDrive(cq.pwl([0.0, 4.0], [om, om]), cq.constant(4.0, 0.0))
     schedule = cq.Schedule.from_drive(cq.Register(chain.nominal), cq.Drive(drive))
     assert env.classify(schedule, 0, chain) == B
-    with pytest.raises(CapabilityError, match=r"^batch row 1: this program isn't a tested class"):
+    with pytest.raises(
+        CapabilityError, match=r"^\[BLK_PROGRAM\] batch row 1: this program isn't a tested class"
+    ):
         env.classify(schedule, 1, chain)
 
 
@@ -484,7 +486,9 @@ def test_every_cell_is_allowed_or_refused_by_name(family: str, program: Program)
             expected = expected_level(family, program, n, spacing)
             if expected is None:
                 for single, cuda in ((False, False), (False, True), (True, True)):
-                    with pytest.raises(CapabilityError, match=r"^(the|a|one) .* on "):
+                    with pytest.raises(
+                        CapabilityError, match=r"^\[[A-Z0-9_]+\] (the|a|one) .* on "
+                    ):
                         env.allowed(shape, program, single, cuda)
                 continue
             assert env.allowed(shape, program, False, False) == expected
@@ -538,8 +542,8 @@ def test_the_refusals_name_the_limit() -> None:
         env.allowed(shape_of("square", 24), Program("f"), False, False)
     with pytest.raises(
         CapabilityError,
-        match=r"^one phase step \(class e\) on square 4x6 runs only inside a program allowed "
-        r"there on its own, and the constant drive \(class b\) on square 4x6: this class",
+        match=r"^\[BLK_CELL\] one phase step \(class e\) on square 4x6 runs only inside a program "
+        r"allowed there on its own, and the constant drive \(class b\) on square 4x6: this class",
     ):
         env.allowed(shape_of("square", 24), Program("b", 1e-9), False, False)
     with pytest.raises(
@@ -559,14 +563,14 @@ def test_the_named_refusals_hold_on_every_device_and_precision(single: bool, cud
     """D66's refusals are checked before the precision and the device (fix audit m6)."""
     with pytest.raises(
         CapabilityError,
-        match=r"^the gradient layout \(class f\) on tri 3x3 is refused: .*its densities missed "
-        r"the 1e-3 rule \(1.0022708198137997e-3",
+        match=r"^\[BLK_FAILED\] the gradient layout \(class f\) on tri 3x3 is refused: .*its "
+        r"densities missed the 1e-3 rule \(1.0022708198137997e-3",
     ):
         env.allowed(shape_of("tri", 9), Program("f"), single, cuda)
     with pytest.raises(
         CapabilityError,
-        match=r"^the gradient layout \(class f\) on square 4x6 is refused: its Jacobians against "
-        r"round 5's stored reference Jacobians weren't run",
+        match=r"^\[BLK_UNRUN\] the gradient layout \(class f\) on square 4x6 is refused: its "
+        r"Jacobians against round 5's stored reference Jacobians weren't run",
     ):
         env.allowed(shape_of("square", 24), Program("f"), single, cuda)
 
@@ -580,7 +584,8 @@ def test_the_cuda_refusals_name_the_limit() -> None:
     assert env.allowed(square, A, False, False) == ALL
     with pytest.raises(
         CapabilityError,
-        match=r"^the sweep \(class a\) on square 4x6 is refused on CUDA: the GPU session ran no "
+        match=r"^\[BLK_CUDA\] the sweep \(class a\) on square 4x6 is refused on CUDA: the GPU "
+        r"session ran no "
         r"case of its own: its only square 4x6 case was round 5's P5 sweep, whose branches all "
         r"step the phase at 2 µs, so the sweep without a step was compared only up to 2 µs; "
         r"fix: device='cpu'$",
@@ -590,8 +595,9 @@ def test_the_cuda_refusals_name_the_limit() -> None:
     assert env.allowed(square, stepped, False, False) == ALL
     with pytest.raises(
         CapabilityError,
-        match=r"^one phase step \(class e\) on square 4x6 runs only inside a program allowed "
-        r"there on its own, and the sweep \(class a\) on square 4x6 is refused on CUDA: ",
+        match=r"^\[BLK_CUDA\] one phase step \(class e\) on square 4x6 runs only inside a "
+        r"program allowed there on its own, and the sweep \(class a\) on square 4x6 is refused "
+        r"on CUDA: ",
     ):
         env.allowed(square, stepped, False, True)
     for family in ("chain", "tri"):
@@ -600,7 +606,8 @@ def test_the_cuda_refusals_name_the_limit() -> None:
         assert env.allowed(shape, Program("b", -0.3, env.CONSTANT), False, True) == ALL
         with pytest.raises(
             CapabilityError,
-            match=r"^one phase step \(class e\) on (chain 24|tri 4x6): on CUDA it was tested "
+            match=r"^\[BLK_CUDA\] one phase step \(class e\) on (chain 24|tri 4x6): on CUDA it "
+            r"was tested "
             r"only inside the constant drive \(class b\) \(round 5's P5 at N = 24\), not "
             r"inside the sweep \(class a\); fix: device='cpu'$",
         ):
@@ -610,7 +617,8 @@ def test_the_cuda_refusals_name_the_limit() -> None:
     assert env.allowed(kings, Program("d", 0.2, env.CONSTANT), False, True) == ALL
     with pytest.raises(
         CapabilityError,
-        match=r"^one phase step \(class e\) on kings 4x6 at 4.8 µm: on CUDA it was tested only "
+        match=r"^\[BLK_CUDA\] one phase step \(class e\) on kings 4x6 at 4.8 µm: on CUDA it was "
+        r"tested only "
         r"inside the kings constant drive \(class d\) .*, not inside the kings sweep "
         r"\(class d\); fix: device='cpu'$",
     ):

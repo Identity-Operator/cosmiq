@@ -7,7 +7,7 @@ differentiable by plain autograd. Refused above `MAX_ATOMS` atoms.
 
 import torch
 
-from cosmiq._errors import FormatError
+from cosmiq._errors import refuse
 from cosmiq.emulator._contracts import Problem
 from cosmiq.emulator._hamiltonian import interaction_diagonal, single_atom_h
 
@@ -43,10 +43,7 @@ def hamiltonians(h: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
 def check_size(atoms: int) -> None:
     """FormatError above MAX_ATOMS."""
     if atoms > MAX_ATOMS:
-        raise FormatError(
-            f"dense builds {2**atoms} x {2**atoms} matrices; it's refused above {MAX_ATOMS}"
-            f" atoms (this problem has {atoms}); use 'split'"
-        )
+        refuse("DENSE_SIZE", size=2**atoms, limit=MAX_ATOMS, atoms=atoms)
 
 
 def evolve_dense(problem: Problem) -> torch.Tensor:

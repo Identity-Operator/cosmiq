@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 import torch
 
-from cosmiq._errors import FormatError
+from cosmiq._errors import FormatError, refuse
 from cosmiq._program import AnalogProgram, Bounded
 from cosmiq.emulator import EmulationResult, Emulator, NoiseModel
 from cosmiq.emulator._api import Noise
@@ -134,6 +134,8 @@ def estimate(
         raise TypeError(
             f"emulator must be a cq.Emulator or a cq.remote session, not {type(emulator).__name__}"
         )
+    elif emulator.unverified is not None:  # a GradientEstimate carries no report (6c-1, M6)
+        refuse("GE_UNVERIFIED")
     shots = None if shots is None else _count(shots, "shots")
     samples = None if samples is None else _count(samples, "samples")
     step = None if step is None else _step(step)

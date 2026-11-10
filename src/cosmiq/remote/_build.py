@@ -227,11 +227,32 @@ def refuse_blockade(emulator: Emulator) -> None:
         )
 
 
+UNVERIFIED_LOCAL_ONLY = "unverified_local_only"
+"""RemoteError's code for an `Emulator(..., unverified=...)` given to a session (Stage 6c-1,
+contracts C6)."""
+
+
+def refuse_unverified(emulator: Emulator) -> None:
+    """A job carries no `unverified=`, and device-faithful paths never run past a refusal, so
+    an unverified emulator is refused on every session path, by name, instead of being run
+    strict without a word."""
+    if emulator.unverified is not None:
+        raise RemoteError(
+            f"an Emulator with unverified={emulator.unverified!r} runs only in this process, "
+            "through Emulator.run: a session's job (remote or local()) carries no unverified=, "
+            "and its results carry no provenance; fix: run that Emulator here, or give the "
+            "session an Emulator without unverified=",
+            code=UNVERIFIED_LOCAL_ONLY,
+        )
+
+
 def emulator_options(emulator: Emulator, target: Target) -> dict[str, Any]:
     """A job's `emulator` section: the options as the box will run them, `precision="auto"`
-    resolved as the box would (double on the CPU, single on CUDA). `space="blockade"` is
-    refused (`refuse_blockade`): the section has no field for it."""
+    resolved as the box would (double on the CPU, single on CUDA). `space="blockade"` and
+    `unverified=` are refused (`refuse_blockade`, `refuse_unverified`): the section has no
+    field for them."""
     refuse_blockade(emulator)
+    refuse_unverified(emulator)
     options = emulator.options
     precision = options.precision
     if precision == "auto":

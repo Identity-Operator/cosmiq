@@ -42,7 +42,7 @@ from typing import Any
 import torch
 from torch.utils.checkpoint import checkpoint
 
-from cosmiq._errors import FormatError
+from cosmiq._errors import FormatError, refuse
 from cosmiq.emulator import _kron, _split
 from cosmiq.emulator._contracts import EngineInfo, EngineOptions, Problem
 from cosmiq.emulator._hamiltonian import interaction_diagonal, phase_factor
@@ -64,24 +64,24 @@ def check_options(options: EngineOptions) -> None:
     if options.method != "density_matrix":
         return
     if options.backend == "triton":
-        raise FormatError(
+        why = (
             "method='density_matrix' runs on torch: backend='triton' is refused; fix:"
             " backend='auto', 'torch-kron' or 'torch-ref'"
         )
+        refuse("DM_OPTIONS", why=why)
     if options.precision == "single":
-        raise FormatError(
-            "method='density_matrix' runs in complex128 only (complex64 is untested);"
-            " fix: precision='auto' or 'double'"
-        )
+        refuse("DM_C64")
     if options.order == 4:
-        raise FormatError(
-            "method='density_matrix' steps by Strang only (order 2): order=4 is refused"
+        refuse(
+            "DM_OPTIONS",
+            why="method='density_matrix' steps by Strang only (order 2): order=4 is refused",
         )
     if options.gradient not in ("auto", "none"):
-        raise FormatError(
+        why = (
             "method='density_matrix' differentiates by autograd, checkpointed per cell:"
             f" gradient={options.gradient!r} is refused; fix: gradient='auto' or 'none'"
         )
+        refuse("DM_OPTIONS", why=why)
 
 
 def check_problem(problem: Problem, grad: bool) -> None:
@@ -101,16 +101,13 @@ def check_size(atoms: int, grad: bool) -> None:
     end and `memory_estimate` call it before they size any chunk, so that a run too large
     always meets this error, never a MemoryError (contracts §A1)."""
     if atoms > MAX_ATOMS:
-        raise FormatError(
-            f"method='density_matrix' takes at most {MAX_ATOMS} atoms (rho is"
-            f" {_matrix_bytes(MAX_ATOMS) / 2**20:.0f} MiB a row there); this problem has {atoms}"
-        )
+        refuse("DM_SIZE", limit=MAX_ATOMS, mib=_matrix_bytes(MAX_ATOMS) / 2**20, atoms=atoms)
     if grad and atoms > GRADIENT_ATOMS:
-        raise FormatError(
-            f"method='density_matrix' takes gradients for at most {GRADIENT_ATOMS} atoms;"
-            f" this problem has {atoms}, with inputs that require grad; fix: run it forward"
+        why = (
+            f"; this problem has {atoms}, with inputs that require grad; fix: run it forward"
             " (torch.no_grad()), or with fewer atoms"
         )
+        refuse("DM_GRAD_SIZE", limit=GRADIENT_ATOMS, why=why)
 
 
 def populations(state: torch.Tensor) -> torch.Tensor:

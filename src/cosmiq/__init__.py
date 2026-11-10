@@ -6,7 +6,14 @@ from typing import TYPE_CHECKING
 from cosmiq import _entry  # noqa: F401
 from cosmiq._deprecation import CosmiqDeprecationWarning
 from cosmiq._drives import Drive, GlobalDrive, LocalDetuning
-from cosmiq._errors import CapabilityError, ConstraintError, CosmiqError, FormatError, Violation
+from cosmiq._errors import (
+    CapabilityError,
+    ConstraintError,
+    CosmiqError,
+    FormatError,
+    UnverifiedWarning,
+    Violation,
+)
 from cosmiq._program import AnalogProgram, Bounded, bounded, program, project_
 from cosmiq._register import Register
 from cosmiq._schedule import Channel, Samples, Schedule, sample
@@ -73,6 +80,7 @@ __all__ = [
     "Samples",
     "Schedule",
     "ScheduleData",
+    "UnverifiedWarning",
     "Violation",
     "Waveform",
     "__version__",

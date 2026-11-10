@@ -27,7 +27,7 @@ import numpy.typing as npt
 import torch
 from torch.utils.checkpoint import checkpoint, set_checkpoint_early_stop
 
-from cosmiq._errors import CapabilityError, FormatError
+from cosmiq._errors import Checks, FormatError, refuse, through
 from cosmiq._schedule import Samples, Schedule
 from cosmiq._wire import CHANNEL_ORDER, ScheduleData
 from cosmiq.devices._registry import cached
@@ -39,6 +39,7 @@ from cosmiq.emulator import (
     _hardware,
     _memory,
     _noise,
+    _provenance,
     _sampling,
     _trajectory,
 )
@@ -81,9 +82,9 @@ Noise = Literal["device", "hardware"] | NoiseModel | None
 FORWARD_ONLY = (
     "noise='hardware' (T2, ramps, mid-sequence loss) takes gradients only under"
     f" method='density_matrix' (exact, at most {_density.GRADIENT_ATOMS} atoms) or"
-    f" gradient='trajectory' (experimental, at most {_trajectory.MAX_ATOMS} atoms); fix: one"
-    " of those, or noise='device'"
+    f" gradient='trajectory' (experimental, at most {_trajectory.MAX_ATOMS} atoms)"
 )
+"""NOISE_HW_GRAD's text at the front end (its fix: one of those, or noise='device')."""
 
 
 class EmulationResult:
@@ -155,6 +156,17 @@ class Emulator(torch.nn.Module):
     - `space`: "full" (the 2^N state space) or "blockade", the blockade fast mode: allowed
       only on the registers, programs and observables round 5 tested (docs/emulator.md),
       everything else refused; `blockade="kings"` blockades the diagonals of a square lattice.
+    - `unverified`: None, or the reason you run past refusals for lack of evidence (Stage 6c-1,
+      docs/emulator.md "Unverified mode"): in `space="blockade"`, an untested or failed cell
+      then warns (`cq.UnverifiedWarning`) and runs, and its report says `verified=False`. Hard
+      refusals stay hard, and remote sessions, `cq.remote.local()`, PennyLane and
+      `cq.gradients.estimate` refuse such an emulator. Read-only; logged at WARNING when built
+      and when unpickled. No accuracy claim of any kind applies to a result that bypassed a
+      refusal.
+
+    `last_report` is the report of this emulator's last successful call (`run`, `forward` or
+    `vjp`), None before one or after a refused call. Shared across threads, the last writer
+    wins.
     """
 
     def __init__(
@@ -170,56 +182,92 @@ class Emulator(torch.nn.Module):
         max_memory: int | None = None,
         space: Literal["full", "blockade"] = "full",
         blockade: Literal["kings"] | None = None,
+        unverified: str | None = None,
     ) -> None:
         super().__init__()
-        self.device = _torch_device(device)
-        for name, value, allowed in (
-            ("precision", precision, _PRECISIONS),
-            ("method", method, _METHODS),
-            ("backend", backend, _BACKENDS),
-            ("gradient", gradient, _GRADIENTS),
-        ):
-            if value not in allowed:
-                raise FormatError(f"{name} must be one of {', '.join(allowed)}; got {value!r}")
-        if tol is not None:
-            tol = _positive(tol, "tol")
-        if not isinstance(samples_only, bool):
-            raise FormatError(f"samples_only must be True or False, not {samples_only!r}")
-        if observable is not None and not isinstance(observable, Observable):
-            raise TypeError(
-                "observable must be an Observable (density(), ...), not "
-                f"{type(observable).__name__}"
-            )
-        if samples_only and observable is not None:
-            raise FormatError(
-                "samples-only mode exposes shots only, so no observable; fix: drop observable="
-            )
-        if max_memory is not None and (
-            isinstance(max_memory, bool) or not isinstance(max_memory, int) or max_memory < 1
-        ):
-            raise FormatError(f"max_memory is a number of bytes >= 1, not {max_memory!r}")
-        self.options = EngineOptions(method, backend, precision, gradient, tol, max_memory)
-        _density.check_options(self.options)
-        _trajectory.check_options(self.options)
-        if gradient == "trajectory" and (method in ("krylov", "dense") or backend == "triton"):
-            raise FormatError(
-                "gradient='trajectory' runs on method='split' (or 'auto') with backend"
-                f" torch-kron or torch-ref, not method={method!r}, backend={backend!r}"
-            )
-        if space not in _SPACES:
-            raise FormatError(f"space must be one of {', '.join(_SPACES)}; got {space!r}")
-        if space == "blockade":
-            _blockade_api.check_options(self.options, samples_only, blockade)
-        elif blockade is not None:
-            raise FormatError("blockade= is for space='blockade'")
+        reason = _reason(unverified)
+        self._unverified = reason
+        self._unverified_site = None if reason is None else _provenance.site()
+        self._last_report: EmulationReport | None = None
+        with through(reason is not None):
+            self.device = _torch_device(device)
+            for name, value, allowed in (
+                ("precision", precision, _PRECISIONS),
+                ("method", method, _METHODS),
+                ("backend", backend, _BACKENDS),
+                ("gradient", gradient, _GRADIENTS),
+            ):
+                if value not in allowed:
+                    raise FormatError(f"{name} must be one of {', '.join(allowed)}; got {value!r}")
+            if tol is not None:
+                tol = _positive(tol, "tol")
+            if not isinstance(samples_only, bool):
+                raise FormatError(f"samples_only must be True or False, not {samples_only!r}")
+            if observable is not None and not isinstance(observable, Observable):
+                raise TypeError(
+                    "observable must be an Observable (density(), ...), not "
+                    f"{type(observable).__name__}"
+                )
+            if samples_only and observable is not None:
+                raise FormatError(
+                    "samples-only mode exposes shots only, so no observable; fix: drop observable="
+                )
+            if max_memory is not None and (
+                isinstance(max_memory, bool) or not isinstance(max_memory, int) or max_memory < 1
+            ):
+                raise FormatError(f"max_memory is a number of bytes >= 1, not {max_memory!r}")
+            self.options = EngineOptions(method, backend, precision, gradient, tol, max_memory)
+            _density.check_options(self.options)
+            _trajectory.check_options(self.options)
+            if gradient == "trajectory" and (method in ("krylov", "dense") or backend == "triton"):
+                why = (
+                    "runs on method='split' (or 'auto') with backend torch-kron or torch-ref, not"
+                    f" method={method!r}, backend={backend!r}"
+                )
+                refuse("TRAJ_SCOPE", why=why)
+            if space not in _SPACES:
+                raise FormatError(f"space must be one of {', '.join(_SPACES)}; got {space!r}")
+            if space == "blockade":
+                _blockade_api.check_options(self.options, samples_only, blockade)
+            elif blockade is not None:
+                raise FormatError("blockade= is for space='blockade'")
         self.space = space
         self.blockade = blockade
         self.samples_only = samples_only
         self.observable = observable
+        _provenance.built(self)
+
+    @property
+    def unverified(self) -> str | None:
+        """The reason given to `unverified=`, or None: read-only (contracts C5.1)."""
+        return self._unverified
+
+    @property
+    def last_report(self) -> EmulationReport | None:
+        """The report of this emulator's last successful `run`, `forward` or `vjp`; None
+        before one, and after a refused or failed call. Shared across threads, the last
+        writer wins."""
+        return self._last_report
+
+    def __getstate__(self) -> dict[str, Any]:
+        """Pickling and copying leave the last call's report out."""
+        state = self.__dict__.copy()
+        state["_last_report"] = None
+        return state
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        """Unpickling (pickle, `torch.load` of a whole model, `copy.deepcopy`) logs an
+        unverified emulator again, and starts with no report."""
+        super().__setstate__(state)  # type: ignore[no-untyped-call,unused-ignore]
+        self.__dict__.setdefault("_unverified", None)
+        self.__dict__.setdefault("_unverified_site", None)
+        self._last_report = None
+        _provenance.built(self, "unpickled")
 
     def forward(self, schedule: Schedule) -> torch.Tensor:
         """The value of `observable` (set in the constructor), [B, ...]: for
         `nn.Sequential(program, emulator)`."""
+        self._last_report = None
         if self.samples_only:
             raise FormatError("samples-only mode exposes shots only, so forward() has no value")
         if self.observable is None:
@@ -264,21 +312,59 @@ class Emulator(torch.nn.Module):
         - `initial`: start from this state instead of |g…g⟩ (noiseless runs only): complex,
           [2^N] for every row or [B, 2^N], in `CONVENTIONS.state_order`, each row of norm 1.
           Gradients flow back to it, so runs and gates chain into one torch graph.
+
+        Through an `Emulator(..., unverified=...)`, a blockade call that bypasses a refusal
+        warns (`cq.UnverifiedWarning`) and reports `verified=False`.
         """
-        if self.space == "blockade":
-            return _blockade_api.run(
-                self,
-                schedule,
-                observables=observables,
-                shots=shots,
-                noise=noise,
-                trajectories=trajectories,
-                seed=seed,
-                spec=spec,
-                dt=dt,
-                keep_state=keep_state,
-                initial=initial,
-            )
+        self._last_report = None
+        checks = Checks(allow_unverified=self._unverified is not None)
+        with through(self._unverified is not None):
+            if self.space == "blockade":
+                result = _blockade_api.run(
+                    self,
+                    schedule,
+                    observables=observables,
+                    shots=shots,
+                    noise=noise,
+                    trajectories=trajectories,
+                    seed=seed,
+                    spec=spec,
+                    dt=dt,
+                    keep_state=keep_state,
+                    initial=initial,
+                    checks=checks,
+                )
+            else:
+                checks.close()  # the full space bypasses nothing in 6c-1 (contracts C5.2, C12)
+                result = self._full(
+                    schedule,
+                    observables,
+                    shots,
+                    noise,
+                    trajectories,
+                    seed,
+                    spec,
+                    dt,
+                    keep_state,
+                    initial,
+                )
+        self._last_report = result.report
+        return result
+
+    def _full(
+        self,
+        schedule: Schedule | ScheduleData,
+        observables: Sequence[Observable],
+        shots: int | None,
+        noise: Noise,
+        trajectories: int | None,
+        seed: int | None,
+        spec: DeviceSpec | None,
+        dt: float | None,
+        keep_state: bool,
+        initial: torch.Tensor | None,
+    ) -> EmulationResult:
+        """`run` in the full space."""
         start = time.perf_counter()
         observables = _observables(observables)
         shots = _optional_count(shots, "shots")
@@ -297,10 +383,11 @@ class Emulator(torch.nn.Module):
         detach = self.samples_only or self.options.gradient == "none"
         density = self.options.method == "density_matrix"
         if density and keep_state:
-            raise FormatError(
+            why = (
                 "keep_state is refused under method='density_matrix', which evolves rho, not ψ;"
                 " fix: ask for observables (probabilities() reads diag(rho))"
             )
+            refuse("DM_OPTIONS", why=why)
         trajectory = self.options.gradient == "trajectory"
         if trajectory:
             _trajectory_rules(model, len(schedule.register))
@@ -308,13 +395,14 @@ class Emulator(torch.nn.Module):
             _hardware_method(self.options)
             forward_only = not (density or trajectory or detach)
             if forward_only and _requires_grad(schedule, model, initial):
-                raise FormatError(FORWARD_ONLY)
+                refuse("NOISE_HW_GRAD", why=FORWARD_ONLY)
         if keep_state and not model.is_empty:
-            raise FormatError(
+            why = (
                 "keep_state is for noiseless runs: with noise, the state alone isn't what the "
                 "device reads (draws per trajectory, then readout errors and loss); fix: drop "
                 "noise=, or ask for observables (probabilities() includes the noise)"
             )
+            refuse("API_STATE_NOISE", why=why)
         if initial is not None:
             initial = _initial(initial, schedule, model, self.samples_only)
         with torch.no_grad() if detach else contextlib.nullcontext():
@@ -351,6 +439,7 @@ class Emulator(torch.nn.Module):
         `data` is a loaded document's ScheduleData; its slots (the `free` values, in wire
         order) become leaf tensors. `cotangents` has one [B, ...] array per observable, by
         name, shaped like its value."""
+        self._last_report = None
         if self.samples_only:
             raise FormatError("samples-only mode exposes no gradient, so no vjp")
         if self.options.gradient == "none":
@@ -361,14 +450,12 @@ class Emulator(torch.nn.Module):
             (isinstance(noise, str) and noise == "hardware")
             or (isinstance(noise, NoiseModel) and noise.hardware)
         ):
-            raise FormatError(FORWARD_ONLY)
+            refuse("NOISE_HW_GRAD", why=FORWARD_ONLY)
         if not isinstance(data, ScheduleData):
             raise TypeError(f"vjp needs a ScheduleData (formats.loads), not {type(data).__name__}")
         if density and len(data.labels) > _density.GRADIENT_ATOMS:
-            raise FormatError(
-                f"method='density_matrix' takes gradients for at most {_density.GRADIENT_ATOMS}"
-                f" atoms, so no vjp for this document's {len(data.labels)}"
-            )
+            why = f", so no vjp for this document's {len(data.labels)}"
+            refuse("DM_GRAD_SIZE", limit=_density.GRADIENT_ATOMS, why=why)
         observables = _observables(observables)
         if not observables:
             raise FormatError("vjp needs at least one observable to take the gradient of")
@@ -382,27 +469,31 @@ class Emulator(torch.nn.Module):
                 f"cotangents must have one entry per observable, {sorted(names)}; got "
                 f"{sorted(map(str, cotangents))}"
             )
-        # The leaf slots go into the schedule inside enable_grad too, so that a call under
-        # torch.no_grad() (or from a backward pass) still differentiates.
-        with torch.enable_grad():  # type: ignore[no-untyped-call,unused-ignore]  # typed in torch >= 2.5 stubs
-            schedule, slots = _leaf_slots(data)
-            result = self.run(
-                schedule,
-                observables=observables,
-                noise=noise,
-                trajectories=trajectories,
-                seed=seed,
-                spec=spec,
-                dt=dt,
-            )
-            total = slots.new_zeros(())
-            for name in names:
-                value = result.expectations[name]
-                weight = _cotangent(cotangents[name], value, name)
-                total = total + (weight * value).sum()
-            grad = None
-            if total.requires_grad:  # not when the document has no slots
-                (grad,) = torch.autograd.grad(total, [slots], allow_unused=True)
+        try:
+            # The leaf slots go into the schedule inside enable_grad too, so that a call under
+            # torch.no_grad() (or from a backward pass) still differentiates.
+            with torch.enable_grad():  # type: ignore[no-untyped-call,unused-ignore]  # typed in torch >= 2.5 stubs
+                schedule, slots = _leaf_slots(data)
+                result = self.run(
+                    schedule,
+                    observables=observables,
+                    noise=noise,
+                    trajectories=trajectories,
+                    seed=seed,
+                    spec=spec,
+                    dt=dt,
+                )
+                total = slots.new_zeros(())
+                for name in names:
+                    value = result.expectations[name]
+                    weight = _cotangent(cotangents[name], value, name)
+                    total = total + (weight * value).sum()
+                grad = None
+                if total.requires_grad:  # not when the document has no slots
+                    (grad,) = torch.autograd.grad(total, [slots], allow_unused=True)
+        except BaseException:  # a failure after the run leaves no report
+            self._last_report = None
+            raise
         return (torch.zeros_like(slots) if grad is None else grad).detach().cpu()
 
     def extra_repr(self) -> str:
@@ -426,6 +517,8 @@ class Emulator(torch.nn.Module):
             parts.append(f"space={self.space!r}")
         if self.blockade is not None:
             parts.append(f"blockade={self.blockade!r}")
+        if self._unverified is not None:
+            parts.append(f"unverified={self._unverified!r}")
         return ", ".join(parts)
 
     # --- the run ------------------------------------------------------------------------
@@ -506,11 +599,7 @@ class Emulator(torch.nn.Module):
         )
         bounds = [(r0, min(total, r0 + chunk)) for r0 in range(0, total, chunk)]
         if trajectory and grad and len(bounds) > 1:
-            raise FormatError(
-                f"gradient='trajectory' runs its {total} trajectories in one chunk, and they'd"
-                f" need {len(bounds)} here (memory); fix: fewer trajectories=, fewer atoms, or a"
-                " larger max_memory"
-            )
+            refuse("TRAJ_CHUNK", total=total, chunks=len(bounds))
         checkpointed = grad and len(bounds) > 1
         if len(bounds) > 1:
             notes.append(
@@ -675,12 +764,12 @@ class Emulator(torch.nn.Module):
             complex128 = self.options.method == "density_matrix" or (
                 self.options.gradient == "trajectory"
             )  # neither takes complex64
-            single = "" if complex128 else "use precision='single', "
-            raise MemoryError(
+            single = "" if complex128 else " (precision='single' would take about half)"
+            why = (
                 f"one trajectory of {n_atoms} atoms needs about {_size(need(1))}, above the "
-                f"{_size(max(budget, 0))} budget; fix: raise max_memory, {single}or emulate"
-                " fewer atoms"
+                f"{_size(max(budget, 0))} budget{single}"
             )
+            refuse("ENG_MEMORY", why=why)
         low, high = 1, total  # need(low) fits, need(high) doesn't
         while high - low > 1:
             middle = (low + high) // 2
@@ -1114,11 +1203,11 @@ def _model(noise: object, spec: DeviceSpec) -> NoiseModel:
 def _hardware_method(options: EngineOptions) -> None:
     """`noise="hardware"` runs on split: krylov and dense refuse it."""
     if options.method in ("krylov", "dense"):
-        raise FormatError(
+        why = (
             f"noise='hardware' runs on method='split': T2's quantum jumps make each trajectory's "
-            f"evolution non-Hermitian, which {options.method} can't take; fix: method='auto' or "
-            "'split'"
+            f"evolution non-Hermitian, which {options.method} can't take"
         )
+        refuse("ENG_OPEN", why=why)
 
 
 def _engine_options(options: EngineOptions, model: NoiseModel) -> EngineOptions:
@@ -1177,10 +1266,11 @@ def _initial(
             "drop initial="
         )
     if not model.is_empty:
-        raise FormatError(
+        why = (
             "initial= is for noiseless runs: vacancies and preparation errors act on |g…g⟩, "
             "not on a given state; fix: drop noise="
         )
+        refuse("API_STATE_NOISE", why=why)
     if not isinstance(initial, torch.Tensor) or not initial.is_complex():
         kind = initial.dtype if isinstance(initial, torch.Tensor) else type(initial).__name__
         raise FormatError(f"initial must be a complex torch tensor, not {kind}")
@@ -1207,18 +1297,17 @@ def _initial(
 
 def _trajectory_rules(model: NoiseModel, atoms: int) -> None:
     """`gradient="trajectory"` (contracts §A2): only with noise="hardware" (or a NoiseModel
-    with hardware=True) whose T2 or loss during the sequence acts, and N ≤ 10."""
+    with hardware=True) whose T2 or loss during the sequence acts, and N ≤ `_trajectory.MAX_ATOMS`
+    (6)."""
     if not model.hardware or (_hardware.rates(model) is None and _hardware.mid_loss(model) == 0):
-        raise FormatError(
-            "gradient='trajectory' is the gradient through noise='hardware''s quantum jumps and"
-            " losses: it needs noise='hardware' (or a NoiseModel with hardware=True) with T2 or"
-            " loss during the sequence"
+        why = (
+            "is the gradient through noise='hardware''s quantum jumps and losses: it needs"
+            " noise='hardware' (or a NoiseModel with hardware=True) with T2 or loss during the"
+            " sequence"
         )
+        refuse("TRAJ_SCOPE", why=why)
     if atoms > _trajectory.MAX_ATOMS:
-        raise FormatError(
-            f"gradient='trajectory' takes at most {_trajectory.MAX_ATOMS} atoms; this schedule"
-            f" has {atoms}"
-        )
+        refuse("TRAJ_SIZE", limit=_trajectory.MAX_ATOMS, what="schedule", atoms=atoms)
 
 
 def _trajectories(
@@ -1340,6 +1429,19 @@ def _complex(values: Any) -> bool:
         return False
 
 
+def _reason(unverified: object) -> str | None:
+    """`unverified=`: None, or a reason of 1 to 500 characters once stripped."""
+    if unverified is None:
+        return None
+    if not isinstance(unverified, str) or not 1 <= len(unverified.strip()) <= 500:
+        shown = unverified if isinstance(unverified, str) else type(unverified).__name__
+        raise FormatError(
+            "unverified= is the reason to run past refusals for lack of evidence: a string of "
+            f"1 to 500 characters (not blank), or None; got {shown!r}"
+        )
+    return unverified.strip()
+
+
 def _torch_device(device: object) -> torch.device | None:
     if device is None:
         return None
@@ -1351,19 +1453,13 @@ def _torch_device(device: object) -> torch.device | None:
         raise FormatError(f"{device!r} isn't a torch device") from None
     _refuse_mps(chosen)
     if chosen.type == "cuda" and not torch.cuda.is_available():
-        raise CapabilityError(
-            "device='cuda', but this torch has no CUDA device; fix: device='cpu', or install "
-            "a CUDA build of torch on a machine with a GPU"
-        )
+        refuse("API_NO_CUDA")
     return chosen
 
 
 def _refuse_mps(device: torch.device) -> None:
     if device.type == "mps":
-        raise FormatError(
-            "the emulator doesn't run on 'mps': it has no complex128 (plan §4.7); fix: "
-            "device='cpu' or 'cuda'"
-        )
+        refuse("API_MPS")
 
 
 def _positive(value: object, name: str) -> float:

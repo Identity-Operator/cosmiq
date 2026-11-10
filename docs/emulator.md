@@ -387,9 +387,15 @@ result = emu.run(cq.Schedule.from_drive(reg, cq.Drive(drive)), spec=device, obse
   CPU. `precision="single"` (complex64) on CUDA only, in densities only, at its cells in the
   table.
 - **What it refuses besides the table:** `keep_state`, `initial=`, `diagonal()`, any `dt=`
-  other than 0.02, `method=`, `backend=`, `tol=` and `max_memory=` other than their defaults,
+  other than 0.02, `method=`, `backend=` and `tol=` other than their defaults,
   `samples_only=True`, gradients other than `"auto"`, `"checkpoint"` or `"none"`, and a device
-  whose C6 isn't 5420158.53 rad·µm⁶/µs.
+  whose C6 isn't 5420158.53 rad·µm⁶/µs. Every refusal names its code (`[BLK_SIZE] ...`); the
+  table under "Unverified mode" lists them all.
+- **Memory:** before anything of the subspace's size is allocated, the memory guard counts the
+  subspace and estimates the call's bytes, and refuses it (`BLK_MEMORY`, a MemoryError) above
+  the budget: `max_memory=` in bytes, by default half the RAM on the CPU (80% of the free GPU
+  memory on CUDA). It can refuse a tested cell on a small machine; `max_memory=` overrides the
+  default. See "The memory guard" below.
 - **Only in your process:** a job carries no space, so a session (`cq.remote.session`,
   `cq.remote.local()`) or the `cosmiq.remote` PennyLane device given `space="blockade"` refuses
   it (`RemoteError`, code `blockade_local_only`) rather than run the full space.
@@ -583,6 +589,165 @@ claimed.**
 
 T3 readout is an exact classical map on bitstrings, checked in round 4 (full SW3, N <= 12).
 Chains run only at the lengths tested here (D67).
+
+## Unverified mode (Stage 6c-1)
+
+A refusal for lack of evidence means "not shown to be accurate", not "wrong". If you need to
+run such a cell anyway, for a study of your own, say so on the emulator:
+
+```
+emu = cq.Emulator(space="blockade", unverified="chain 32 scaling study, compared elsewhere")
+result = emu.run(cq.Schedule.from_drive(cq.Register.chain(32, 4.8), cq.Drive(drive)),
+                 spec=device, observables=[density()])
+result.report.verified      # False
+result.report.bypassed      # ('BLK_SIZE',)
+```
+
+**No accuracy claim of any kind applies to a result that bypassed a refusal.** A tested call
+through an unverified emulator keeps its claim, and reports `verified=True`.
+
+- **What it is:** `Emulator(..., unverified="reason")`, on the object only: a reason of 1 to 500
+  characters, read-only afterwards, shown in the emulator's repr. There's no global switch, no
+  context manager and no environment variable. In 6c-1 it bypasses blockade refusals only, and
+  only the UNTESTED and FAILED ones marked "yes" in the table below; every other kind stays
+  hard.
+- **What a bypassed call runs.** A family's shape at another size runs on the same blockade
+  graph rule (chains, then triangles, then squares, built as `Register.chain`, `.triangular` and
+  `.rectangular` build them, at 4.8 µm; kings only with `blockade="kings"`, at its three
+  pairs). A cell outside the table, complex64 on the CPU, CUDA where it wasn't run, readout
+  errors on CUDA, and every observable of a density-only cell run as asked. Gradients outside
+  class f run by autograd on whatever requires grad (but the phase and the local detuning,
+  whose gradient would be 0). Another `dt=` must divide 2 µs (`BLK_DT_GRID`); it then sets every
+  cell, the phase step's cell included. Another device C6 is used for the couplings, the regime
+  check and the engine, while the programs are still matched against the tested constants.
+- **What you get:**
+  - one `cq.UnverifiedWarning` per call that bypassed something (a `UserWarning`, so shown by
+    default; `warnings.filterwarnings("ignore")` hides it, which is why the rest exists). It
+    points at your line, and names the reason, where the emulator was built, each code with its
+    message (a FAILED one with its measured value against its rule), and says that no accuracy
+    claim applies;
+  - a WARNING line on the `cosmiq.emulator` logger when the emulator is built, and again when
+    it's unpickled (pickle, `torch.load` of a whole model, `copy.deepcopy`);
+  - `report.verified`, `report.bypassed` (the codes, in the order they were met) and
+    `report.reason`, and the report's notes say "no accuracy claim (unverified)";
+  - `emu.last_report`, the report of the emulator's last successful call (`run`, `forward`,
+    `vjp`), for `forward()` users; shared across threads, the last writer wins;
+  - `cq.emulator.unverified_bypass_count()`, the number of calls in this process that bypassed
+    a refusal and passed their pre-run checks: it only grows and can't be reset. A forked child
+    starts from its parent's count at the fork; a spawned one from 0. The Stage 7 runtime reads
+    it for a run's status; nothing that decides whether a call runs reads it.
+- **What stays refused, and why:**
+  - registers that aren't a tested family at its spacing, programs outside classes a, b, d, e
+    and f, and the 5.15-5.45 µm band: they would need a blockade-graph rule and a kick rule,
+    which are physics choices nobody has designed or tested;
+  - the regime check (κ = 10): below κ, measured errors reached 0.44 (round 4, Q2). It is
+    necessary but not sufficient (ud9 passed it and still missed 1e-3); under the hatch it is
+    the only accuracy guard left;
+  - the jump rule: the subspace drops the norm a phase step leaks out of it (2.5e-3 to 7.3e-3
+    in round 3), and the rule caps the estimate of that leak at 1e-4. It is a design rule, not a
+    measured break;
+  - every NOT_IMPLEMENTED, INVALID and LIMIT code, whose error names the fix;
+  - the full space's five size, precision and device caps, marked "not yet (6c-2)": they are
+    UNTESTED, but stay hard until 6c-2 (their error says so through an unverified emulator).
+- **Where it's refused:** a job carries no `unverified=` and its results no provenance, so
+  remote sessions, `cq.remote.local()`, a run's `emulator=`, and the `cosmiq.remote` PennyLane
+  device refuse an unverified emulator (`RemoteError`, code `unverified_local_only`); the local
+  PennyLane device and `cq.gradients.estimate` refuse it too (`[PL_UNVERIFIED]`,
+  `[GE_UNVERIFIED]`), since their results carry no report; a vQPU session takes no `emulator=`
+  at all; and Stage 7's rehearsal (`train.local(rehearse=...)`, not built yet) is to refuse it
+  with `REHEARSAL_UNVERIFIED`.
+- **CUDA execution under the hatch was not run.** The CUDA codes are bypassed by the same code
+  path, checked on the CPU with the device check mocked.
+
+#### The refusal codes
+
+Every refusal the emulator raises on purpose has a code (generated from the registry):
+
+<!-- refusal table: generated by tools/refusal_table.py from the registry -->
+
+| Code | Kind | Bypassable | Refuses | Fix, numbers or record |
+| --- | --- | --- | --- | --- |
+| `BLK_REGISTER` | NOT_IMPLEMENTED | no | a register that isn't a tested family at its tested spacing | fix: space='full' (other registers would need a blockade-graph rule, which isn't designed yet) |
+| `BLK_BAND` | NOT_IMPLEMENTED | no | a register whose nearest spacing is in 5.15-5.45 µm (but kings at 5.2) | stage-6b-feasibility-5.md P4: the largest feature errors anywhere (6.9e-5, 3.2e-4, 0.0096 in its records), cause unknown |
+| `BLK_SIZE` | UNTESTED | yes | a tested family at a size outside the table | the envelope's CELLS (_blockade_envelope.py) |
+| `BLK_CELL` | UNTESTED | yes | a (family, class) that wasn't tested; kings e or f off (4.8, 3.4) |  |
+| `BLK_UNRUN` | UNTESTED | yes | a cell whose test wasn't run (square 4x6 class f) | D66 |
+| `BLK_FAILED` | FAILED | yes | a cell that failed its rule (tri 3x3 class f) | measured 0.0010022708198137997 against the rule 0.001; D66 (exit B3.3) |
+| `BLK_C64` | UNTESTED | yes | complex64 outside its tested cells, or on the CPU |  |
+| `BLK_CUDA` | UNTESTED | yes | CUDA outside its tested cells (square a 24, steps outside their base) |  |
+| `BLK_LEVEL` | UNTESTED | yes | correlations, probabilities, projectors or shots on a density-only cell |  |
+| `BLK_GRAD_OBS` | UNTESTED | yes | gradients of anything but densities |  |
+| `BLK_GRAD_CLASS` | UNTESTED | yes | gradients outside class f |  |
+| `BLK_GRAD_KNOTS` | UNTESTED | yes | class f knots outside the tested ranges, or other knots with gradients |  |
+| `BLK_DT` | UNTESTED | yes | a dt other than 0.02 µs |  |
+| `BLK_C6` | UNTESTED | yes | a device C6 other than 5420158.53 |  |
+| `BLK_READOUT_CUDA` | UNTESTED | yes | T3 readout errors on CUDA |  |
+| `BLK_PROGRAM` | NOT_IMPLEMENTED | no | a program that isn't class a, b, d, e or f | fix: space='full' (other programs are beyond 6c's scope) |
+| `BLK_STEP` | NOT_IMPLEMENTED | no | several phase steps, one off 2 µs or above 0.3 rad, one in class f | fix: space='full' |
+| `BLK_FEATURES` | NOT_IMPLEMENTED | no | feature programs, a local detuning | fix: space='full' (D66) |
+| `BLK_GRAD_PHASE` | NOT_IMPLEMENTED | no | gradients with respect to the phase or local detuning (they'd be 0) | fix: space='full' |
+| `BLK_GRAD_READOUT` | NOT_IMPLEMENTED | no | gradients with respect to the readout errors | fix: detach the readout errors; kept hard conservatively (contracts C3, m3): reclassifying needs a test |
+| `BLK_C64_OMEGA_GRAD` | NOT_IMPLEMENTED | no | complex64 with a gradient with respect to Ω | fix: complex128 (precision='double') |
+| `BLK_OBSERVABLE` | NOT_IMPLEMENTED | no | observables other than density, correlation, probabilities, projector | fix: weight probabilities() yourself; kept hard conservatively (contracts C3, m3): reclassifying needs a test |
+| `BLK_SAMPLES_ONLY` | NOT_IMPLEMENTED | no | samples-only mode |  |
+| `BLK_OPTIONS` | NOT_IMPLEMENTED | no | method, backend, a gradient mode or tol= that blockade would ignore | fix: leave method and backend 'auto', gradient 'auto', 'checkpoint' or 'none', and tol None |
+| `BLK_STATE` | NOT_IMPLEMENTED | no | keep_state, initial= | fix: ask for observables or shots, or use space='full' |
+| `BLK_NOISE` | NOT_IMPLEMENTED | no | noise='hardware', T0, T1 or T2 in the subspace | fix: NoiseModel.from_spec(spec, include=['spam']) without spam.preparation_error, or noise=None |
+| `BLK_MPS` | NOT_IMPLEMENTED | no | the MPS device | fix: device='cpu' or 'cuda' |
+| `BLK_ATOMS_63` | NOT_IMPLEMENTED | no | more than 63 atoms (int64 keys) |  |
+| `BLK_REGIME` | INVALID | no | min G/(Ω·w) below κ = 10 | fix: a lower Ω or Δ, or space='full'; stage-6-feasibility-4.md Q2 |
+| `BLK_JUMP` | INVALID | no | a phase step whose leakage estimate is above 1e-4 | fix: a smaller step, or space='full' |
+| `BLK_DT_GRID` | INVALID | no | under unverified=, a dt that doesn't divide 2 µs | fix: a dt that divides 2 µs |
+| `BLK_FRAME` | INVALID | no | a frame series that doesn't converge | fix: space='full' |
+| `BLK_MEMORY` | LIMIT | no | an estimate above the memory budget | fix: max_memory=, a smaller register or a bigger machine |
+| `DM_SIZE` | UNTESTED | not yet (6c-2) | density matrix forward above 12 atoms |  |
+| `DM_GRAD_SIZE` | UNTESTED | not yet (6c-2) | density matrix gradients or vjp above 10 atoms |  |
+| `TRAJ_SIZE` | UNTESTED | not yet (6c-2) | the trajectory gradient above 6 atoms |  |
+| `TRAJ_C64` | UNTESTED | not yet (6c-2) | the trajectory gradient in complex64 |  |
+| `ENG_CPU` | UNTESTED | not yet (6c-2) | density matrix or trajectory gradient off the CPU | fix: device='cpu' |
+| `DM_C64` | NOT_IMPLEMENTED | no | density matrix in complex64 | fix: precision='auto' or 'double' |
+| `DM_OPTIONS` | NOT_IMPLEMENTED | no | density matrix with triton, order 4, adjoint or checkpoint, keep_state |  |
+| `TRAJ_ORDER4` | NOT_IMPLEMENTED | no | order 4 with the trajectory gradient |  |
+| `TRAJ_SCOPE` | NOT_IMPLEMENTED | no | the trajectory gradient outside its method, backend and noise |  |
+| `TRAJ_CHUNK` | NOT_IMPLEMENTED | no | a trajectory gradient run that needs chunking |  |
+| `TRAJ_DEFERRAL` | NOT_IMPLEMENTED | no | a deferred jump in a trajectory gradient run |  |
+| `ENG_KRYLOV_GRAD` | NOT_IMPLEMENTED | no | krylov gradients | fix: method='split' |
+| `ENG_OPEN` | NOT_IMPLEMENTED | no | noise='hardware' on krylov, dense or triton | fix: method='split' (or 'auto') on backend 'auto', 'torch-kron' or 'torch-ref' |
+| `NOISE_HW_GRAD` | NOT_IMPLEMENTED | no | gradients under noise='hardware' but density_matrix and trajectory | fix: one of those, or noise='device' |
+| `API_STATE_NOISE` | NOT_IMPLEMENTED | no | keep_state or initial= with noise |  |
+| `API_MPS` | NOT_IMPLEMENTED | no | the MPS device | fix: device='cpu' or 'cuda' |
+| `ENG_TOL_FLOOR` | INVALID | no | tol below the precision's floor | fix: a larger tol |
+| `ENG_CONVERGE` | INVALID | no | krylov not converging | fix: method='split' |
+| `ENG_MEMORY` | LIMIT | no | a run above the memory budget | fix: a larger max_memory=, a smaller batch, or fewer atoms |
+| `ENG_NSUB` | LIMIT | no | more substeps per cell than the limit | fix: a larger dt or tol |
+| `API_NO_CUDA` | LIMIT | no | CUDA asked for, none present | fix: device='cpu', or install a CUDA build of torch on a machine with a GPU |
+| `DENSE_SIZE` | LIMIT | no | dense above 12 atoms | fix: method='split' |
+| `PROBS_LARGE` | LIMIT | no | probabilities() above 2 GiB | fix: pass allow_large=True, or ask for density(), correlation() or projector(...) instead |
+| `PL_UNVERIFIED` | MISUSE | no | an unverified Emulator given to the PennyLane device |  |
+| `GE_UNVERIFIED` | MISUSE | no | an unverified Emulator given to cq.gradients.estimate |  |
+
+<!-- end refusal table -->
+
+#### The memory guard
+
+The blockade path has a memory limit of its own (N1, `_blockade_memory`). Before anything of
+the subspace's size is allocated, it counts the subspace exactly (the independent sets of the
+blockade graph, and from them every size the build makes) without building a key, and
+estimates the call's bytes as a sum of bounds: the persistent structure, the build's
+temporaries, one cell's Chebyshev vectors and coefficients, the frame series and the
+distribution (always complex128), the readout per observable, and with a gradient the frame
+series' graph, one saved state per cell and the backward pass's recompute of a cell, plus
+256 MiB for the runtime. Above the budget (`max_memory=`, else half the RAM on the CPU and 80%
+of the free memory on CUDA) the call is refused with `BLK_MEMORY`, naming D_P, the estimate and
+the budget, with or without `unverified=`. It can refuse a tested cell on a small machine;
+`max_memory=` overrides the default. More than 63 atoms is refused first (`BLK_ATOMS_63`: the
+keys are int64).
+
+The backward pass's bound assumes every Schrieffer-Wolff denominator is at least κ·Ω·w, which
+the regime check enforces for the first order only; near a third-order (two-photon) resonance a
+gradient run can need more memory than estimated.
+
+MEASURED_PLACEHOLDER
 
 ## Shots
 

@@ -1,7 +1,30 @@
-"""cosmiq's exceptions and the structured `Violation` every device check reports."""
+"""cosmiq's exceptions, the structured `Violation` every device check reports, and the
+emulator's refusal registry (Stage 6c-1, notes/stage-6c-contracts.md C1-C3).
 
+**The registry** (`REFUSALS`): every refusal the emulator raises on purpose has a stable code
+and a kind (`Kind`). UNTESTED and FAILED refusals are *bypassable*: an
+`Emulator(..., unverified="reason")` warns and runs past them (in 6c-1, only the blockade codes
+of contracts C3.1). Every other kind stays hard. A refusal is raised through one of two helpers:
+
+- `Checks`, one per call, collects the pre-run checks of `space="blockade"`: `hit` records a
+  bypassable code and returns (the site then continues per contracts C3.2), or raises at once
+  for a hard one; `close` raises one error listing every hit, unless the emulator is
+  unverified, when it returns them.
+- `refuse` raises a hard code anywhere else: at construction, in the engines, in a backward
+  pass.
+
+Each error is a private subclass of the type the site raised before (`CapabilityRefusal`,
+`FormatRefusal`, `MemoryRefusal`, `RuntimeRefusal`), and carries `codes`, `refusals` and `hits`.
+Its message has one line per hit, `[CODE] <message>`, with the measured value against the rule
+for FAILED and the fix for a hard kind.
+"""
+
+import contextlib
+import re
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Literal
+from types import MappingProxyType
+from typing import Literal, NoReturn
 
 
 class CosmiqError(Exception):
@@ -70,3 +93,639 @@ class ConstraintError(CosmiqError):
         count = len(self.violations)
         head = f"{count} device rule{'s' if count != 1 else ''} broken"
         return "\n".join([head, *(str(v) for v in self.violations)])
+
+
+# --- the refusal registry (Stage 6c-1) -------------------------------------------------------
+
+Kind = Literal["UNTESTED", "FAILED", "NOT_IMPLEMENTED", "INVALID", "LIMIT", "MISUSE"]
+"""contracts C2:
+
+- UNTESTED: the same code computes the whole request; there's no accuracy evidence;
+- FAILED: tested under rules written first, and it missed its rule;
+- NOT_IMPLEMENTED: the code would drop, ignore or mangle part of the request;
+- INVALID: known to break, by measurement or by arithmetic;
+- LIMIT: memory or a hardware budget;
+- MISUSE: a wrong argument (only `PL_UNVERIFIED` and `GE_UNVERIFIED` are registered)."""
+
+HARD_KINDS: frozenset[str] = frozenset({"NOT_IMPLEMENTED", "INVALID", "LIMIT", "MISUSE"})
+"""The kinds `unverified=` never bypasses; their line names the fix (`Refusal.alternative`)."""
+CODE_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]{2,40}$")
+DEFERRED_NOTE = "not yet bypassable by unverified= (planned for 6c-2)"
+"""Added to a deferred code's line when the emulator is unverified (contracts C12)."""
+NOT_BYPASSABLE = "not bypassable by unverified="
+"""The last line of an error raised through an unverified emulator: the codes it can't open."""
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """One registered refusal (contracts C1)."""
+
+    code: str
+    """^[A-Z][A-Z0-9_]{2,40}$, unique."""
+    kind: Kind
+    message: str
+    """Stable text with str.format fields, filled per hit. A code whose sites word it
+    differently takes the site's text as a field."""
+    raises: type[Exception]
+    """The type its sites raised before 6c (the error is a private subclass of it)."""
+    alternative: str | None = None
+    """The fix, for a hard kind where contracts C3 names one (added as "; fix: ...")."""
+    measured: float | None = None
+    """FAILED only: the measured value, unrounded."""
+    rule: float | None = None
+    """FAILED only: the rule it missed."""
+    record: str | None = None
+    """The note or record behind it."""
+    deferred: bool = False
+    """UNTESTED in kind, but not bypassable until 6c-2 (contracts C12)."""
+
+    @property
+    def bypassable(self) -> bool:
+        """True when `unverified=` warns and runs past it: UNTESTED or FAILED, not deferred."""
+        return self.kind in ("UNTESTED", "FAILED") and not self.deferred
+
+
+_NEAREST = (
+    "space='full' (other registers would need a blockade-graph rule, which isn't designed yet)"
+)
+_ELSEWHERE = "space='full'"
+
+_TABLE: tuple[Refusal, ...] = (
+    # --- space="blockade" (contracts C3, the blockade table) -------------------------------
+    Refusal(
+        "BLK_REGISTER",
+        "NOT_IMPLEMENTED",
+        "this register of {n} atoms (nearest neighbours {nearest:.3f} µm) isn't a tested "
+        "shape: {tested}, every atom within {tolerance} µm, row by row; rotated or reflected "
+        "registers don't match",
+        CapabilityError,
+        alternative=_NEAREST,
+    ),
+    Refusal(
+        "BLK_BAND",
+        "NOT_IMPLEMENTED",
+        "this register of {n} atoms (nearest neighbours {nearest:.3f} µm; the {low}-{high} µm "
+        "band is refused (round 5's P4)) isn't a tested shape: {tested}, every atom within "
+        "{tolerance} µm, row by row; rotated or reflected registers don't match",
+        CapabilityError,
+        record=(
+            "stage-6b-feasibility-5.md P4: the largest feature errors anywhere (6.9e-5, 3.2e-4, "
+            "0.0096 in its records), cause unknown"
+        ),
+    ),
+    Refusal(
+        "BLK_SIZE",
+        "UNTESTED",
+        "{subject}: {why}",
+        CapabilityError,
+        record="the envelope's CELLS (_blockade_envelope.py)",
+    ),
+    Refusal("BLK_CELL", "UNTESTED", "{label}: {why}", CapabilityError),
+    Refusal("BLK_UNRUN", "UNTESTED", "{label} is refused: {reason}", CapabilityError, record="D66"),
+    Refusal(
+        "BLK_FAILED",
+        "FAILED",
+        "{label} is refused: {reason}",
+        CapabilityError,
+        measured=1.0022708198137997e-3,
+        rule=1e-3,
+        record="D66 (exit B3.3)",
+    ),
+    Refusal(
+        "BLK_C64",
+        "UNTESTED",
+        "{label}: complex64 (precision='single') runs {where}",
+        CapabilityError,
+    ),
+    Refusal("BLK_CUDA", "UNTESTED", "{label}{why}; fix: device='cpu'", CapabilityError),
+    Refusal(
+        "BLK_LEVEL",
+        "UNTESTED",
+        "{what}: this cell was tested in densities only (the sweeps at 28-35 atoms, and "
+        "complex64, which was compared with complex128 in densities); fix: ask for density()",
+        CapabilityError,
+    ),
+    Refusal(
+        "BLK_GRAD_OBS",
+        "UNTESTED",
+        "{name}: gradients in space='blockade' are tested for final densities only (class f); "
+        "fix: ask for density(), or detach the program",
+        CapabilityError,
+    ),
+    Refusal(
+        "BLK_GRAD_CLASS",
+        "UNTESTED",
+        "gradients in space='blockade' are tested only on round 4's gradient layout (class f), "
+        "not on {cls}; fix: detach the program's parameters, or use the class f layout",
+        CapabilityError,
+    ),
+    Refusal("BLK_GRAD_KNOTS", "UNTESTED", "{where}{why}", CapabilityError),
+    Refusal(
+        "BLK_DT",
+        "UNTESTED",
+        "space='blockade' runs on 20 ns cells, as tested; dt must be None or 0.02, not {dt!r}",
+        CapabilityError,
+    ),
+    Refusal(
+        "BLK_C6",
+        "UNTESTED",
+        "space='blockade' was tested with C6 = {tested} rad·µm⁶/µs; this device's is {c6}",
+        CapabilityError,
+    ),
+    Refusal(
+        "BLK_READOUT_CUDA",
+        "UNTESTED",
+        "T3 readout errors in space='blockade' were tested on the CPU, not on CUDA; fix: "
+        "device='cpu', or noise=None",
+        CapabilityError,
+    ),
+    Refusal(
+        "BLK_PROGRAM",
+        "NOT_IMPLEMENTED",
+        "{where}{why}",
+        CapabilityError,
+        alternative="space='full' (other programs are beyond 6c's scope)",
+    ),
+    Refusal("BLK_STEP", "NOT_IMPLEMENTED", "{where}{why}", CapabilityError, alternative=_ELSEWHERE),
+    Refusal(
+        "BLK_FEATURES",
+        "NOT_IMPLEMENTED",
+        "{where}a local detuning makes a feature program: {why}",
+        CapabilityError,
+        alternative="space='full' (D66)",
+    ),
+    Refusal(
+        "BLK_GRAD_PHASE",
+        "NOT_IMPLEMENTED",
+        "gradients in space='blockade' are taken only with respect to the Ω and Δ knots of "
+        "class f, not the {name} (its gradient would come out 0)",
+        CapabilityError,
+        alternative=_ELSEWHERE,
+    ),
+    Refusal(
+        "BLK_GRAD_READOUT",
+        "NOT_IMPLEMENTED",
+        "gradients in space='blockade' are taken with respect to class f's knots only, not the "
+        "readout errors",
+        CapabilityError,
+        alternative="detach the readout errors",
+        record="kept hard conservatively (contracts C3, m3): reclassifying needs a test",
+    ),
+    Refusal(
+        "BLK_C64_OMEGA_GRAD",
+        "NOT_IMPLEMENTED",
+        "a complex64 step takes Ω as a constant: no gradient with respect to Ω in complex64",
+        CapabilityError,
+        alternative="complex128 (precision='double')",
+    ),
+    Refusal(
+        "BLK_OBSERVABLE",
+        "NOT_IMPLEMENTED",
+        "{name}: space='blockade' measures density(), correlation(), probabilities() and "
+        "projector(...) only (diagonal() weights weren't tested)",
+        CapabilityError,
+        alternative="weight probabilities() yourself",
+        record="kept hard conservatively (contracts C3, m3): reclassifying needs a test",
+    ),
+    Refusal(
+        "BLK_SAMPLES_ONLY",
+        "NOT_IMPLEMENTED",
+        "samples-only mode wasn't tested with space='blockade', and its path doesn't implement "
+        "it (it would return the expectations samples-only mode hides)",
+        CapabilityError,
+    ),
+    Refusal(
+        "BLK_OPTIONS",
+        "NOT_IMPLEMENTED",
+        "space='blockade' {why}",
+        CapabilityError,
+        alternative="leave method and backend 'auto', gradient 'auto', 'checkpoint' or 'none', "
+        "and tol None",
+    ),
+    Refusal(
+        "BLK_STATE",
+        "NOT_IMPLEMENTED",
+        "keep_state and initial= are refused in space='blockade': its state is the dressed "
+        "subspace amplitudes, not a 2^N vector",
+        CapabilityError,
+        alternative="ask for observables or shots, or use space='full'",
+    ),
+    Refusal(
+        "BLK_NOISE",
+        "NOT_IMPLEMENTED",
+        "{why}",
+        CapabilityError,
+        alternative="NoiseModel.from_spec(spec, include=['spam']) without "
+        "spam.preparation_error, or noise=None",
+    ),
+    Refusal(
+        "BLK_MPS",
+        "NOT_IMPLEMENTED",
+        "the emulator doesn't run on 'mps': it has no complex128 (plan §4.7)",
+        FormatError,
+        alternative="device='cpu' or 'cuda'",
+    ),
+    Refusal(
+        "BLK_ATOMS_63",
+        "NOT_IMPLEMENTED",
+        "{shape} has {n} atoms: the blockade subspace's keys are int64 bit masks, so it holds "
+        "at most 63",
+        CapabilityError,
+    ),
+    Refusal(
+        "BLK_REGIME",
+        "INVALID",
+        "{where}the regime check fails: min G/(Ω·w) = {gap:.4g} < κ = {kappa:g} (G = V - "
+        "max(Δ + local detuning) on a blockade edge); below κ, measured errors reached 0.44 "
+        "(round 4 Q2); the check is necessary, not sufficient (ud9)",
+        CapabilityError,
+        alternative="a lower Ω or Δ, or space='full'",
+        record="stage-6-feasibility-4.md Q2",
+    ),
+    Refusal(
+        "BLK_JUMP",
+        "INVALID",
+        "{where}the phase step of {step:+.4g} rad fails the jump rule: leakage {leak:.3g} > "
+        "{limit:g} on a blockade edge (the subspace drops the leaked norm, 2.5e-3 to 7.3e-3 in "
+        "round 3; the rule caps its estimate: a design rule, not a measured break)",
+        CapabilityError,
+        alternative="a smaller step, or space='full'",
+    ),
+    Refusal(
+        "BLK_DT_GRID",
+        "INVALID",
+        "dt = {dt!r} µs doesn't divide the 2 µs step time (2.0/dt = {ratio!r}), so a phase "
+        "step can't sit on a cell boundary",
+        CapabilityError,
+        alternative="a dt that divides 2 µs",
+    ),
+    Refusal(
+        "BLK_FRAME",
+        "INVALID",
+        "the frame series didn't converge",
+        RuntimeError,
+        alternative=_ELSEWHERE,
+    ),
+    Refusal(
+        "BLK_MEMORY",
+        "LIMIT",
+        "{shape}: the blockade run needs about {estimate} bytes (D_P = {dp}), above the "
+        "{budget}-byte memory budget",
+        MemoryError,
+        alternative="max_memory=, a smaller register or a bigger machine",
+    ),
+    # --- the full space: every code hard in 6c-1 (contracts C3, the full-space table) --------
+    Refusal(
+        "DM_SIZE",
+        "UNTESTED",
+        "method='density_matrix' takes at most {limit} atoms (rho is {mib:.0f} MiB a row "
+        "there); this problem has {atoms}",
+        FormatError,
+        deferred=True,
+    ),
+    Refusal(
+        "DM_GRAD_SIZE",
+        "UNTESTED",
+        "method='density_matrix' takes gradients for at most {limit} atoms{why}",
+        FormatError,
+        deferred=True,
+    ),
+    Refusal(
+        "TRAJ_SIZE",
+        "UNTESTED",
+        "gradient='trajectory' takes at most {limit} atoms; this {what} has {atoms}",
+        FormatError,
+        deferred=True,
+    ),
+    Refusal(
+        "TRAJ_C64",
+        "UNTESTED",
+        "gradient='trajectory' is tested on CPU only, in complex128: precision='single' is "
+        "refused; fix: precision='auto' or 'double'",
+        FormatError,
+        deferred=True,
+    ),
+    Refusal(
+        "ENG_CPU",
+        "UNTESTED",
+        "{what} is tested on CPU only, not on {device}; fix: run it on the CPU (device='cpu')",
+        FormatError,
+        alternative="device='cpu'",
+        deferred=True,
+    ),
+    Refusal(
+        "DM_C64",
+        "NOT_IMPLEMENTED",
+        "method='density_matrix' runs in complex128 only (complex64 is untested)",
+        FormatError,
+        alternative="precision='auto' or 'double'",
+    ),
+    Refusal("DM_OPTIONS", "NOT_IMPLEMENTED", "{why}", FormatError),
+    Refusal(
+        "TRAJ_ORDER4",
+        "NOT_IMPLEMENTED",
+        "gradient='trajectory' records and replays Strang only (order 2): order=4 is refused; "
+        "fix: order=2, or neither n_sub nor order",
+        FormatError,
+    ),
+    Refusal("TRAJ_SCOPE", "NOT_IMPLEMENTED", "gradient='trajectory' {why}", FormatError),
+    Refusal(
+        "TRAJ_CHUNK",
+        "NOT_IMPLEMENTED",
+        "gradient='trajectory' runs its {total} trajectories in one chunk, and they'd need "
+        "{chunks} here (memory); fix: fewer trajectories=, fewer atoms, or a larger max_memory",
+        FormatError,
+    ),
+    Refusal(
+        "TRAJ_DEFERRAL",
+        "NOT_IMPLEMENTED",
+        "gradient='trajectory': a trajectory was due a jump with nothing in r (it keeps its "
+        "clock, 5a's deferral rule), whose probability the replay doesn't model; this run is "
+        "refused (a measure-zero event for a state that depends on the parameters)",
+        FormatError,
+    ),
+    Refusal(
+        "ENG_KRYLOV_GRAD",
+        "NOT_IMPLEMENTED",
+        "krylov is forward-only in this version; inputs that require grad need 'split' (or "
+        "method='auto', which picks it)",
+        FormatError,
+        alternative="method='split'",
+    ),
+    Refusal(
+        "ENG_OPEN",
+        "NOT_IMPLEMENTED",
+        "{why}",
+        FormatError,
+        alternative="method='split' (or 'auto') on backend 'auto', 'torch-kron' or 'torch-ref'",
+    ),
+    Refusal(
+        "NOISE_HW_GRAD",
+        "NOT_IMPLEMENTED",
+        "{why}",
+        FormatError,
+        alternative="one of those, or noise='device'",
+    ),
+    Refusal("API_STATE_NOISE", "NOT_IMPLEMENTED", "{why}", FormatError),
+    Refusal(
+        "API_MPS",
+        "NOT_IMPLEMENTED",
+        "the emulator doesn't run on 'mps': it has no complex128 (plan §4.7)",
+        FormatError,
+        alternative="device='cpu' or 'cuda'",
+    ),
+    Refusal(
+        "ENG_TOL_FLOOR",
+        "INVALID",
+        "tol must be at least {floor:.1e} in {dtype}, got {tol!r}",
+        FormatError,
+        alternative="a larger tol",
+    ),
+    Refusal(
+        "ENG_CONVERGE",
+        "INVALID",
+        "krylov couldn't resolve cell {cell} in {pieces} pieces",
+        RuntimeError,
+        alternative="method='split'",
+    ),
+    Refusal(
+        "ENG_MEMORY",
+        "LIMIT",
+        "{why}",
+        MemoryError,
+        alternative="a larger max_memory=, a smaller batch, or fewer atoms",
+    ),
+    Refusal(
+        "ENG_NSUB",
+        "LIMIT",
+        "tol={tol:g} needs about {n_sub} substeps per cell (the estimate is {estimate:.2e} at "
+        "{at}); loosen tol, or use method='krylov' when no gradient is needed",
+        FormatError,
+        alternative="a larger dt or tol",
+    ),
+    Refusal(
+        "API_NO_CUDA",
+        "LIMIT",
+        "device='cuda', but this torch has no CUDA device",
+        CapabilityError,
+        alternative="device='cpu', or install a CUDA build of torch on a machine with a GPU",
+    ),
+    Refusal(
+        "DENSE_SIZE",
+        "LIMIT",
+        "dense builds {size} x {size} matrices; it's refused above {limit} atoms (this problem "
+        "has {atoms})",
+        FormatError,
+        alternative="method='split'",
+    ),
+    Refusal(
+        "PROBS_LARGE",
+        "LIMIT",
+        "probabilities for {batch} row(s) of {atoms} atoms take {gib:.1f} GiB, above the "
+        "{limit} GiB limit",
+        MemoryError,
+        alternative="pass allow_large=True, or ask for density(), correlation() or "
+        "projector(...) instead",
+    ),
+    # --- MISUSE, registered so that the refusal names itself (contracts C2, C6) ------------
+    Refusal(
+        "PL_UNVERIFIED",
+        "MISUSE",
+        "an unverified Emulator isn't taken here: PennyLane results carry no report; use "
+        "Emulator.run",
+        FormatError,
+    ),
+    Refusal(
+        "GE_UNVERIFIED",
+        "MISUSE",
+        "an unverified Emulator isn't taken here: a GradientEstimate carries no report; use "
+        "Emulator.run",
+        FormatError,
+    ),
+)
+
+REFUSALS: Mapping[str, Refusal] = MappingProxyType({r.code: r for r in _TABLE})
+"""Every registered refusal, by code (contracts C3)."""
+
+
+@dataclass(frozen=True)
+class Hit:
+    """One refusal met by one call: its code, and the fields its message is filled with."""
+
+    code: str
+    detail: Mapping[str, object]
+
+
+def line(hit: Hit, *, flagged: bool = False) -> str:
+    """The hit's line: `[CODE] <message>`, the measured value against the rule (FAILED), the fix
+    (a hard kind), and with `flagged` (through an unverified emulator) the deferred note."""
+    refusal = REFUSALS[hit.code]
+    text = f"[{refusal.code}] {refusal.message.format(**hit.detail)}"
+    if refusal.kind == "FAILED":
+        text += f": measured {refusal.measured!r} against the rule {refusal.rule!r}"
+    if refusal.kind in HARD_KINDS and refusal.alternative:
+        text += f"; fix: {refusal.alternative}"
+    if refusal.deferred and flagged:
+        text += f"; {DEFERRED_NOTE}"
+    return text
+
+
+def _codes(hits: Sequence[Hit]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(hit.code for hit in hits))
+
+
+class Refused(Exception):  # noqa: N818 (the contract's names, contracts C1)
+    """The refusal errors' common base (`CapabilityRefusal`, `FormatRefusal`, `MemoryRefusal`,
+    `RuntimeRefusal`): what every one carries."""
+
+    codes: tuple[str, ...] = ()
+    """The codes, in hit order, without duplicates."""
+    refusals: tuple[Refusal, ...] = ()
+    hits: tuple[Hit, ...] = ()
+    _flagged: bool = False
+    _extra: tuple[str, ...] = ()
+
+    def _fill(self, hits: Sequence[Hit], flagged: bool, extra: Sequence[str] = ()) -> None:
+        self.hits = tuple(hits)
+        self.codes = _codes(hits)
+        self.refusals = tuple(REFUSALS[code] for code in self.codes)
+        self._flagged, self._extra = flagged, tuple(extra)
+        lines = list(dict.fromkeys(line(hit, flagged=flagged) for hit in self.hits))
+        hard = [code for code in self.codes if not REFUSALS[code].bypassable]
+        if flagged and hard:
+            lines.append(f"{NOT_BYPASSABLE}: {', '.join(hard)}")
+        self.args = ("\n".join([*lines, *self._extra]),)
+
+    def _flag(self) -> None:
+        """Raised through an unverified emulator: name what it can't open."""
+        self._fill(self.hits, True, self._extra)
+
+    def _add(self, text: str) -> None:
+        """One more line at the end."""
+        self._fill(self.hits, self._flagged, (*self._extra, text))
+
+
+class CapabilityRefusal(CapabilityError, Refused):  # noqa: N818
+    """A registered refusal that sites raised as CapabilityError."""
+
+
+class FormatRefusal(FormatError, Refused):  # noqa: N818
+    """A registered refusal that sites raised as FormatError."""
+
+
+class MemoryRefusal(CosmiqError, MemoryError, Refused):  # noqa: N818
+    """A registered refusal that sites raised as MemoryError (a LIMIT)."""
+
+
+class RuntimeRefusal(CosmiqError, RuntimeError, Refused):  # noqa: N818
+    """A registered refusal that sites raised as RuntimeError."""
+
+
+_CLASSES: Mapping[type[Exception], type[Refused]] = MappingProxyType(
+    {
+        CapabilityError: CapabilityRefusal,
+        FormatError: FormatRefusal,
+        MemoryError: MemoryRefusal,
+        RuntimeError: RuntimeRefusal,
+    }
+)
+
+
+def _error(hits: Sequence[Hit], flagged: bool) -> Refused:
+    """The error for these hits: the type of the first hard one's `raises`, else the first's."""
+    first = next((h for h in hits if not REFUSALS[h.code].bypassable), hits[0])
+    error = _CLASSES[REFUSALS[first.code].raises]()
+    error._fill(hits, flagged)
+    return error
+
+
+def _hit(code: str, detail: Mapping[str, object]) -> Hit:
+    return Hit(code, dict(detail))  # a plain dict, so the error pickles
+
+
+class Checks:
+    """One call's pre-run checks of `space="blockade"` (contracts C1): bypassable hits are
+    recorded, and `close` raises them, or returns them when the emulator is unverified."""
+
+    def __init__(self, allow_unverified: bool) -> None:
+        self._allow = bool(allow_unverified)
+        self._hits: list[Hit] = []
+        self._closed = False
+
+    def hit(self, code: str, **detail: object) -> None:
+        """Records a bypassable code (the site then continues), or raises at once for a hard
+        one, listing it first and then every hit recorded so far."""
+        if not REFUSALS[code].bypassable:
+            self.fail(code, **detail)
+        self._open()
+        self._hits.append(_hit(code, detail))
+
+    def fail(self, code: str, **detail: object) -> NoReturn:
+        """`hit` for a code that is never bypassable: raises at once."""
+        self._open()
+        if REFUSALS[code].bypassable:
+            raise RuntimeError(f"internal: {code} is bypassable; it goes through Checks.hit")
+        raise _error([_hit(code, detail), *self._hits], self._allow)
+
+    def close(self) -> tuple[Hit, ...]:
+        """No hits: (). Hits: one error listing them all, or, when the emulator is unverified,
+        the hits (the warning and the count come later, contracts C5.2)."""
+        self._open()
+        self._closed = True
+        hits = tuple(self._hits)
+        if hits and not self._allow:
+            raise _error(hits, False)
+        return hits
+
+    def _open(self) -> None:
+        if self._closed:
+            raise RuntimeError("internal: check after close")
+
+
+def refuse(code: str, **detail: object) -> NoReturn:
+    """Raises a hard code where no `Checks` collects (construction, the engines, a backward
+    pass). Never a bypassable code."""
+    if REFUSALS[code].bypassable:
+        raise RuntimeError(f"internal: {code} is bypassable; refuse() raises hard codes only")
+    raise _error([_hit(code, detail)], False)
+
+
+@contextlib.contextmanager
+def through(unverified: bool) -> Iterator[None]:
+    """Around an unverified emulator's construction and calls: a refusal raised inside names
+    the codes `unverified=` can't open (deferred ones with their note)."""
+    try:
+        yield
+    except Refused as error:
+        if unverified:
+            error._flag()
+        raise
+
+
+class UnverifiedWarning(UserWarning):
+    """A call through `Emulator(..., unverified="reason")` bypassed at least one refusal
+    (contracts C5.4): no accuracy claim applies to its result.
+
+    - `codes`, `refusals`, `hits`: what it bypassed;
+    - `reason`: the emulator's `unverified`;
+    - `site`: "file:line" where the emulator was built."""
+
+    def __init__(
+        self, message: str = "", *, hits: Sequence[Hit] = (), reason: str = "", site: str = ""
+    ) -> None:
+        self.hits = tuple(hits)
+        self.codes = _codes(self.hits)
+        self.refusals = tuple(REFUSALS[code] for code in self.codes)
+        self.reason = reason
+        self.site = site
+        if not message:
+            count = len(self.codes)
+            message = "\n".join(
+                [
+                    f"unverified run ({reason}; emulator built at {site}): {count} "
+                    f"refusal{'s' if count != 1 else ''} bypassed",
+                    *dict.fromkeys(line(hit) for hit in self.hits),
+                    "no accuracy claim applies to this result",
+                ]
+            )
+        super().__init__(message)

@@ -9,7 +9,7 @@ from typing import Literal, cast
 
 import torch
 
-from cosmiq._errors import FormatError
+from cosmiq._errors import FormatError, refuse
 from cosmiq.emulator import _density, _memory, _split, _trajectory, _triton
 from cosmiq.emulator._adjoint import Run, SplitFunction
 from cosmiq.emulator._contracts import (
@@ -95,19 +95,15 @@ def evolve(problem: Problem, options: EngineOptions | None = None) -> Evolution:
     if grad and options.gradient == "none":
         raise FormatError("gradient='none', but some of the problem's inputs require grad")
     if grad and options.method == "krylov":
-        raise FormatError(
-            "krylov is forward-only in this version; inputs that require grad need 'split'"
-            " (or method='auto', which picks it)"
-        )
+        refuse("ENG_KRYLOV_GRAD")
     if options.method == "dense":
         check_size(problem.n_atoms)
     tol = default_tol(dtype) if options.tol is None else options.tol
     # Under "auto", a tol only complex128 can reach moves the run to double, below.
     floor_dtype = C128 if options.precision == "auto" else dtype
     if not tol >= finest_tol(floor_dtype):
-        raise FormatError(
-            f"tol must be at least {finest_tol(floor_dtype):.1e} in {dtype_name(floor_dtype)},"
-            f" got {tol!r}"
+        refuse(
+            "ENG_TOL_FLOOR", floor=finest_tol(floor_dtype), dtype=dtype_name(floor_dtype), tol=tol
         )
     budget = _Memory.of(options, device)
     notes: list[str] = []
@@ -236,7 +232,7 @@ def _evolve_density(
     check_cpu(device, "method='density_matrix'")
     tol = default_tol(C128) if options.tol is None else options.tol
     if not tol >= finest_tol(C128):
-        raise FormatError(f"tol must be at least {finest_tol(C128):.1e} in complex128, got {tol!r}")
+        refuse("ENG_TOL_FLOOR", floor=finest_tol(C128), dtype="complex128", tol=tol)
     budget = _Memory.of(options, device)
     name = "torch-ref" if options.backend == "torch-ref" else "torch-kron"
     atoms, cells = problem.n_atoms, problem.n_cells
@@ -326,11 +322,7 @@ def _evolve_trajectory(problem: Problem, options: EngineOptions, start: float) -
         )
         info = evolve(detached, options).info
     if record.deferred:
-        raise FormatError(
-            "gradient='trajectory': a trajectory was due a jump with nothing in r (it keeps its"
-            " clock, 5a's deferral rule), whose probability the replay doesn't model; this run"
-            " is refused (a measure-zero event for a state that depends on the parameters)"
-        )
+        refuse("TRAJ_DEFERRAL")
     budget = _Memory.of(options, problem.omega.device)
     scheme = _split.STRANG  # the record pass's: `_order` and `_check_options` keep it there
     dtype = C128 if info.dtype == "complex128" else torch.complex64
@@ -346,7 +338,7 @@ def _evolve_trajectory(problem: Problem, options: EngineOptions, start: float) -
         rotation_weights=len(scheme.rotation_weights),
     )
     if need > budget.limit:
-        raise MemoryError(_too_big(need, budget.limit, problem, "trajectory replay", dtype))
+        refuse("ENG_MEMORY", why=_too_big(need, budget.limit, problem, "trajectory replay", dtype))
     state, score = _trajectory.replay(problem, info)
     info.notes = (
         *info.notes,
@@ -652,9 +644,8 @@ def _main(
         **sizes,  # type: ignore[arg-type]
     )
     if grad and mode == "checkpoint" and checkpoint_bytes > budget.limit:
-        raise MemoryError(
-            _too_big(checkpoint_bytes, budget.limit, problem, "split, checkpoint", dtype)
-        )
+        why = _too_big(checkpoint_bytes, budget.limit, problem, "split, checkpoint", dtype)
+        refuse("ENG_MEMORY", why=why)
     state: torch.Tensor
     if grad:
         u = _split.tracked_scheme_u(
@@ -827,7 +818,7 @@ def _fits(
     known (its gradient's per-cell recompute)."""
     need = _need(problem, method, backend, dtype, grad, scheme, n_sub)
     if need > budget:
-        raise MemoryError(_too_big(need, budget, problem, method, dtype))
+        refuse("ENG_MEMORY", why=_too_big(need, budget, problem, method, dtype))
 
 
 def _too_big(need: int, budget: int, problem: Problem, what: str, dtype: torch.dtype) -> str:
@@ -867,10 +858,7 @@ def check_cpu(device: torch.device, what: str) -> None:
     """FormatError off the CPU for `what` (`method="density_matrix"`, `gradient="trajectory"`):
     they ran only on CPUs, in complex128, so far."""
     if device.type != "cpu":
-        raise FormatError(
-            f"{what} is tested on CPU only, not on {device.type}; fix: run it on the CPU"
-            " (device='cpu')"
-        )
+        refuse("ENG_CPU", what=what, device=device.type)
 
 
 def _check_options(options: EngineOptions) -> None:
@@ -915,22 +903,21 @@ def _check_open(options: EngineOptions, grad: bool, problem: Problem) -> None:
     """An open problem (damping or a per-cell callback) runs forward, on split, on torch;
     with a gradient only under `gradient="trajectory"` (`_trajectory.check`)."""
     if grad and options.gradient != "trajectory":
-        raise FormatError(
+        why = (
             "damping and a per-cell callback (noise='hardware') take gradients only under"
             " gradient='trajectory' (experimental); method='density_matrix' takes T2 and losses"
             " as channels instead: the problem's inputs can't require grad here"
         )
+        refuse("NOISE_HW_GRAD", why=why)
     if options.method in ("krylov", "dense"):
-        raise FormatError(
+        why = (
             f"method={options.method!r} can't run damping or a per-cell callback (noise="
-            "'hardware'): the evolution is non-Hermitian, which only split's diagonal step"
-            " takes; fix: method='split' or 'auto'"
+            "'hardware'): the evolution is non-Hermitian, which only split's diagonal step takes"
         )
+        refuse("ENG_OPEN", why=why)
     if options.backend == "triton":
-        raise FormatError(
-            "backend='triton' doesn't run damping or a per-cell callback (noise='hardware'); fix:"
-            " backend='auto' or 'torch-kron'"
-        )
+        why = "backend='triton' doesn't run damping or a per-cell callback (noise='hardware')"
+        refuse("ENG_OPEN", why=why)
     if grad:
         _trajectory.check(problem)
 

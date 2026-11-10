@@ -36,7 +36,14 @@ from cosmiq.emulator._observables import Observable
 from cosmiq.formats import _canonical, _jobs
 from cosmiq.formats import dumps as dump_document
 from cosmiq.remote import _bridge, _http, _vqpu
-from cosmiq.remote._build import Request, Target, build, circuits_job, refuse_blockade
+from cosmiq.remote._build import (
+    Request,
+    Target,
+    build,
+    circuits_job,
+    refuse_blockade,
+    refuse_unverified,
+)
 from cosmiq.remote._decode import Decoded, decode, per_group
 from cosmiq.remote._errors import RemoteError
 from cosmiq.remote._execute import execute
@@ -399,6 +406,7 @@ class _Session(ABC):
         if not isinstance(emulator, Emulator):
             raise TypeError(f"emulator must be a cq.Emulator, not {type(emulator).__name__}")
         refuse_blockade(emulator)
+        refuse_unverified(emulator)
         self._emulator = emulator
 
     @abstractmethod

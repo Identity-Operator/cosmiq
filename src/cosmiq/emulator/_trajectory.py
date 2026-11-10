@@ -37,7 +37,7 @@ from typing import cast
 import torch
 from torch.utils.checkpoint import checkpoint
 
-from cosmiq._errors import FormatError
+from cosmiq._errors import FormatError, refuse
 from cosmiq.emulator import _density, _kron, _split
 from cosmiq.emulator._contracts import (
     DEPHASING,
@@ -73,15 +73,9 @@ def check_options(options: EngineOptions) -> None:
     if options.gradient != "trajectory":
         return
     if options.order == 4:
-        raise FormatError(
-            "gradient='trajectory' records and replays Strang only (order 2): order=4 is"
-            " refused; fix: order=2, or neither n_sub nor order"
-        )
+        refuse("TRAJ_ORDER4")
     if options.precision == "single":
-        raise FormatError(
-            "gradient='trajectory' is tested on CPU only, in complex128: precision='single' is"
-            " refused; fix: precision='auto' or 'double'"
-        )
+        refuse("TRAJ_C64")
 
 
 def check(problem: Problem) -> None:
@@ -89,10 +83,7 @@ def check(problem: Problem) -> None:
     (`_engine._check_open` refuses the rest), can take the trajectory gradient: N ≤
     `MAX_ATOMS`, with its record."""
     if problem.n_atoms > MAX_ATOMS:
-        raise FormatError(
-            f"gradient='trajectory' takes at most {MAX_ATOMS} atoms; this problem has"
-            f" {problem.n_atoms}"
-        )
+        refuse("TRAJ_SIZE", limit=MAX_ATOMS, what="problem", atoms=problem.n_atoms)
     if problem.record is None:
         raise FormatError(
             "gradient='trajectory' needs the problem's Record, which its callback fills (the"

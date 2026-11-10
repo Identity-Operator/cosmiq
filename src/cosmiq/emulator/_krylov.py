@@ -9,6 +9,7 @@ halves until it is. The tridiagonal T and every inner product and norm are float
 
 import torch
 
+from cosmiq._errors import refuse
 from cosmiq.emulator._contracts import Problem
 from cosmiq.emulator._dense import initial_state
 from cosmiq.emulator._hamiltonian import bit_sum
@@ -53,7 +54,7 @@ def evolve_krylov(
             else:
                 break
             if pieces >= MAX_PIECES:
-                raise RuntimeError(f"krylov couldn't resolve cell {k} in {MAX_PIECES} pieces")
+                refuse("ENG_CONVERGE", cell=k, pieces=MAX_PIECES)
             pieces *= 2
         psi, total, exponentials = out, total + error, exponentials + pieces
         if pieces > 1 and 3 * used <= M_MAX:

@@ -85,13 +85,18 @@ def nn(corr: torch.Tensor, edges: list[tuple[int, int]]) -> torch.Tensor:
         ({"space": "blockade", "backend": "torch-ref"}, CapabilityError, "backend must be"),
         ({"space": "blockade", "gradient": "adjoint"}, CapabilityError, "gradient must be"),
         ({"space": "blockade", "tol": 1e-9}, CapabilityError, "so no tol="),
-        ({"space": "blockade", "max_memory": 10**9}, CapabilityError, "no max_memory="),
         ({"space": "blockade", "samples_only": True}, CapabilityError, "samples-only mode"),
     ],
 )
 def test_the_options_it_refuses(kwargs: dict[str, Any], error: type, match: str) -> None:
     with pytest.raises(error, match=match):
         Emulator(**kwargs)
+
+
+def test_max_memory_is_the_memory_guards_budget() -> None:
+    """Stage 6c-1 (contracts C7): space='blockade' takes max_memory=, its memory guard's
+    budget."""
+    assert Emulator(space="blockade", max_memory=10**9).options.max_memory == 10**9
 
 
 def test_its_repr() -> None:
@@ -139,11 +144,13 @@ def test_the_cuda_refusals_through_the_api(monkeypatch: pytest.MonkeyPatch) -> N
     single = Emulator(device="cuda", space="blockade", precision="single")
     square = cq.Register.rectangular(4, 6, 4.8)
     with pytest.raises(
-        CapabilityError, match=r"^the sweep \(class a\) on square 4x6 is refused on CUDA: "
+        CapabilityError, match=r"^\[BLK_CUDA\] the sweep \(class a\) on square 4x6 is refused on "
     ):
         double.run(schedule(square, sweep()), spec=REF, observables=[density()])
     stepped = sweep(phase=cq.pwc([0.0, 2.0, 4.0], [0.0, 0.1]))
-    with pytest.raises(CapabilityError, match=r"^one phase step \(class e\) on square 4x6 runs"):
+    with pytest.raises(
+        CapabilityError, match=r"^\[BLK_CUDA\] one phase step \(class e\) on square 4x6 runs"
+    ):
         double.run(schedule(square, stepped), spec=REF, observables=[density()])
     with pytest.raises(
         CapabilityError, match=r"on CUDA it was tested only inside the constant drive \(class b\)"
@@ -191,12 +198,14 @@ def test_every_rows_checks_come_before_any_row_runs(monkeypatch: pytest.MonkeyPa
     emulator = Emulator(space="blockade", blockade="kings")
     late = torch.tensor([0.0, 25.5], dtype=F64)
     hot = layout([3.4, 3.4, 3.4, -99.0, late, late])
-    with pytest.raises(CapabilityError, match=r"^batch row 1: the regime check fails"):
+    with pytest.raises(CapabilityError, match=r"^\[BLK_REGIME\] batch row 1: the regime check"):
         emulator.run(kings(4.8, hot, 3, 4), spec=REF)
     s = _blockade_envelope.kings_scale(4.8, 3.4)
     steps = torch.tensor([[0.0, 0.05], [0.0, 0.3]], dtype=F64)
     stepped = sweep(3.4, s, cq.pwc([0.0, 2.0, 4.0], steps))
-    with pytest.raises(CapabilityError, match=r"^batch row 1: the phase step of \+0.3 rad fails"):
+    with pytest.raises(
+        CapabilityError, match=r"^\[BLK_JUMP\] batch row 1: the phase step of \+0.3"
+    ):
         emulator.run(kings(4.8, stepped, 3, 4), spec=REF)
     assert ran == []
     emulator.run(kings(4.8, layout([3.4, 3.4, 3.4, -99.0, 0.0, 0.0]), 3, 4), spec=REF)
@@ -227,7 +236,7 @@ def test_a_density_only_cell(monkeypatch: pytest.MonkeyPatch) -> None:
         CapabilityError, match=r"tested in densities only \(.*\); fix: ask for density"
     ):
         BLOCKADE.run(chain(8, sweep()), spec=REF, observables=[correlation()])
-    with pytest.raises(CapabilityError, match=r"^shots: this cell"):
+    with pytest.raises(CapabilityError, match=r"^\[BLK_LEVEL\] shots: this cell"):
         BLOCKADE.run(chain(8, sweep()), spec=REF, observables=[density()], shots=10)
     result = BLOCKADE.run(chain(8, sweep()), spec=REF, observables=[density()])
     assert "this cell was tested in densities only" in " ".join(result.report.notes)

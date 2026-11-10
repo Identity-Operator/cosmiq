@@ -10,7 +10,7 @@ import math
 
 import torch
 
-from cosmiq._errors import FormatError
+from cosmiq._errors import refuse
 
 CHUNK = 1 << 18
 """Amplitudes per chunk, all rows together, when a complex64 array is widened to complex128
@@ -50,10 +50,7 @@ KRYLOV_ROUNDING = 0.0625
 def storage_dtype(precision: str, device: torch.device) -> torch.dtype:
     """The complex dtype a state is stored in, for `precision` on `device`."""
     if device.type == "mps":
-        raise FormatError(
-            "the emulator doesn't run on 'mps': it has no complex128 (plan §4.7);"
-            " use device 'cpu' or 'cuda'"
-        )
+        refuse("API_MPS")
     if precision == "double":
         return torch.complex128
     if precision == "single":

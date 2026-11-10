@@ -39,7 +39,7 @@ import numpy.typing as npt
 import torch
 from torch.utils.checkpoint import checkpoint
 
-from cosmiq._errors import CapabilityError
+from cosmiq._errors import refuse
 
 F64, F32 = torch.float64, torch.float32
 C128, C64 = torch.complex128, torch.complex64
@@ -503,10 +503,7 @@ class Subspace:
         the diagonal on the spectrum before the cast (`Sub4.ham`), and takes Ω's drive term as
         a constant, so it refuses an Ω that needs a gradient (it would be silently wrong)."""
         if chi.dtype == C64 and isinstance(om, torch.Tensor) and om.requires_grad:
-            raise CapabilityError(
-                "a complex64 step takes Ω as a constant: no gradient with respect to Ω in "
-                "complex64; fix: complex128"
-            )
+            refuse("BLK_C64_OMEGA_GRAD")
         d, w = self.coefficients(om, de)
         lo, hi = self.bounds(_value(om), d, w)
         shift = 0.0
@@ -545,7 +542,7 @@ class Subspace:
                 < FRAME_TOL * scale
             ):
                 return wp, wq
-        raise RuntimeError("the frame series didn't converge")
+        refuse("BLK_FRAME")
 
     def distribution(
         self, chi: torch.Tensor, om: Scalar, de: Scalar

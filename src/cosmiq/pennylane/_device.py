@@ -43,7 +43,7 @@ from pennylane.exceptions import DeviceError
 from pennylane.transforms import broadcast_expand, split_to_single_terms
 from pennylane.transforms.core import CompilePipeline, Transform, transform
 
-from cosmiq._errors import CapabilityError, ConstraintError, FormatError
+from cosmiq._errors import CapabilityError, ConstraintError, FormatError, refuse
 from cosmiq._program import AnalogProgram
 from cosmiq._register import Register
 from cosmiq._schedule import Schedule
@@ -676,6 +676,8 @@ def _emulator(emulator: object) -> Emulator:
         return Emulator()
     if not isinstance(emulator, Emulator):
         raise TypeError(f"emulator must be a cq.Emulator, not {type(emulator).__name__}")
+    if emulator.unverified is not None:  # its results would carry no provenance (6c-1, C6)
+        refuse("PL_UNVERIFIED")
     if emulator.samples_only:
         raise FormatError(
             "a samples-only Emulator starts every atom in g and returns no state, so it can't "

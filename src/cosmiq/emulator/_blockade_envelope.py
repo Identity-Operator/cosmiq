@@ -19,17 +19,26 @@ A request is matched in three steps:
 
 The numbers are round 5's (its raw records, `bench/stage6b-feasibility-5/programs5.json` and
 `results_box/results/*.json`) and the 6b exits'.
+
+**Stage 6c-1** (contracts C1-C3): every refusal here has a registered code and goes through the
+call's `Checks`. A bypassable one (UNTESTED or FAILED: a size outside the table, a cell, a
+precision or device that wasn't run, the observables of a density-only cell, gradients outside
+class f) is recorded and the check continues with a defined value (contracts C3.2): `recognise`
+returns the family shape at any size, and `allowed` returns `NONE`, no claim. The hard ones
+(unrecognised registers and programs, the band, phase gradients) raise at once. Called without
+`checks`, each function checks strictly on its own, as before 6c.
 """
 
+import contextlib
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
 import numpy.typing as npt
 import torch
 
-from cosmiq._errors import CapabilityError
+from cosmiq._errors import Checks
 from cosmiq._schedule import Schedule
 from cosmiq._wire import ChannelName
 
@@ -85,6 +94,9 @@ bitstring distribution, projectors (not claimed) and shots."""
 DENSITY = "density"
 """A cell's observables: densities only (the stored sweeps at 28-35, which ran no P6, and
 complex64, compared with complex128 in densities only)."""
+NONE = "none claimed"
+"""No cell at all: a run that bypassed a refusal through `unverified=` (contracts C3.2). Every
+observable runs as asked, and no accuracy claim applies."""
 
 CHAIN_SIZES = (8, 12, 16, 20, 24, 28)
 """The chain lengths round 5 ran; no other length is allowed (D67: no interpolation)."""
@@ -129,6 +141,12 @@ REFUSED: Mapping[tuple[str, str, int], str] = {
 }
 """Cells of contracts §B2 that failed a 6b test or whose test wasn't run, refused by name
 (D66)."""
+REFUSED_CODES: Mapping[tuple[str, str, int], str] = {
+    ("tri", "f", 9): "BLK_FAILED",
+    ("square", "f", 24): "BLK_UNRUN",
+}
+"""Each `REFUSED` cell's code: tri 3x3's failed its rule (FAILED), square 4x6's wasn't run
+(UNTESTED; audit m6)."""
 C64_CELLS: Mapping[tuple[str, str], Mapping[int, str]] = {
     ("chain", "a"): {24: DENSITY},
     ("chain", "b"): dict.fromkeys((24, 28), DENSITY),
@@ -315,37 +333,84 @@ def _candidates(n: int, kings: bool) -> list[tuple[str, int, int, float]]:
     return out
 
 
-def recognise(positions: Floats, blockade: str | None) -> Shape:
-    """The whitelisted shape these positions are, or CapabilityError naming the limit."""
-    positions = np.asarray(positions, dtype=np.float64)
+def _families(n: int, kings: bool) -> list[tuple[str, int, int, float]]:
+    """Every shape of a tested family with n atoms at its tested spacing, in the order
+    `unverified=` tries them (contracts C3.2): the chain (1 x n), then triangles, then squares
+    (rows >= 2 and columns >= 2, both r x c and c x r, fewer rows first); with
+    blockade="kings", kings lattices only, at the three pairs."""
+    grids = [(r, n // r) for r in range(2, n // 2 + 1) if n % r == 0 and n // r >= 2]
+    if kings:
+        return [("kings", r, c, a) for r, c in grids for a, _ in KINGS_PAIRS]
+    out = [("chain", 1, n, SPACING)] if n >= 2 else []
+    for family in ("tri", "square"):
+        out += [(family, r, c, SPACING) for r, c in grids]
+    return out
+
+
+def _match(positions: Floats, family: str, rows: int, cols: int, a: float) -> Shape | None:
+    nominal = canonical(family, rows, cols, a)
+    moved = positions - positions[0]
+    if np.linalg.norm(moved - (nominal - nominal[0]), axis=1).max() <= POSITION_TOLERANCE:
+        return Shape(family, rows, cols, a, nominal - nominal[0] + positions[0])
+    return None
+
+
+@contextlib.contextmanager
+def _collecting(checks: Checks | None) -> Iterator[Checks]:
+    """The call's checks; without them, strict checks of this function's own, closed (and so
+    raised) when it returns."""
+    own = Checks(allow_unverified=False) if checks is None else checks
+    yield own
+    if checks is None:
+        own.close()
+
+
+def recognise(positions: Floats, blockade: str | None, checks: Checks | None = None) -> Shape:
+    """The whitelisted shape these positions are. A tested family's shape at another size is
+    a BLK_SIZE hit (the shape is returned); anything else is refused (BLK_REGISTER, or
+    BLK_BAND in the 5.15-5.45 µm band)."""
+    with _collecting(checks) as own:
+        shape = _recognise(np.asarray(positions, dtype=np.float64), blockade, own)
+    return shape
+
+
+def _recognise(positions: Floats, blockade: str | None, checks: Checks) -> Shape:
     n, kings = len(positions), blockade == "kings"
     for family, rows, cols, a in _candidates(n, kings):
-        nominal = canonical(family, rows, cols, a)
-        moved = positions - positions[0]
-        if np.linalg.norm(moved - (nominal - nominal[0]), axis=1).max() <= POSITION_TOLERANCE:
-            return Shape(family, rows, cols, a, nominal - nominal[0] + positions[0])
+        shape = _match(positions, family, rows, cols, a)
+        if shape is not None:
+            return shape
     d = np.linalg.norm(positions[:, None] - positions[None], axis=-1)
     nearest = float(np.min(d[~np.eye(n, dtype=bool)])) if n > 1 else 0.0
-    band = ""
-    if REFUSED_BAND[0] <= nearest <= REFUSED_BAND[1]:
-        band = f"; the {REFUSED_BAND[0]}-{REFUSED_BAND[1]} µm band is refused (round 5's P4)"
     if kings:
-        allowed = (
+        tested = (
             "blockade='kings' takes the square lattices 3x3, 3x4, 4x4, 4x5 and 4x6 "
             "(rows x columns, Register.rectangular) at 4.8, 5.2 or 5.6 µm"
         )
     else:
-        allowed = (
+        tested = (
             "space='blockade' takes chains of 8, 12, 16, 20, 24 or 28 atoms (Register.chain; "
             "no lengths in between), the triangular patches 3x3, 3x4, 4x4, 4x5, 4x6, 4x7, 5x6, "
             "4x8 and 5x7 (rows x columns, Register.triangular) and the square lattices 3x4, "
             "4x4, 4x5 and 4x6 (Register.rectangular), all at 4.8 µm"
         )
-    raise CapabilityError(
-        f"this register of {n} atoms (nearest neighbours {nearest:.3f} µm{band}) isn't a "
-        f"tested shape: {allowed}, every atom within {POSITION_TOLERANCE} µm, row by row; "
-        "rotated or reflected registers don't match"
+    rest = (
+        f"{tested}, every atom within {POSITION_TOLERANCE} µm, row by row; rotated or reflected "
+        "registers don't match"
     )
+    for family, rows, cols, a in _families(n, kings):
+        shape = _match(positions, family, rows, cols, a)
+        if shape is not None:
+            subject = (
+                f"this register of {n} atoms ({shape.name}, nearest neighbours {nearest:.3f} µm) "
+                "isn't a tested shape"
+            )
+            checks.hit("BLK_SIZE", subject=subject, why=rest)
+            return shape
+    common = {"n": n, "nearest": nearest, "tested": tested, "tolerance": POSITION_TOLERANCE}
+    if REFUSED_BAND[0] <= nearest <= REFUSED_BAND[1]:
+        checks.fail("BLK_BAND", low=REFUSED_BAND[0], high=REFUSED_BAND[1], **common)
+    checks.fail("BLK_REGISTER", **common)
 
 
 # --- the programs ------------------------------------------------------------------------
@@ -401,8 +466,15 @@ def _near(times: Sequence[float], layout: Sequence[float]) -> bool:
     )
 
 
-def classify(schedule: Schedule, row: int, shape: Shape, gradient: bool = False) -> Program:
-    """Row `row`'s class, or CapabilityError naming why it is none of them.
+def classify(
+    schedule: Schedule,
+    row: int,
+    shape: Shape,
+    gradient: bool = False,
+    checks: Checks | None = None,
+) -> Program:
+    """Row `row`'s class, or a refusal naming why it is none of them (BLK_PROGRAM, BLK_STEP,
+    BLK_FEATURES, all hard; class f's knots outside the tested ranges are BLK_GRAD_KNOTS).
 
     The program is compared with each class's as a function of time, not on the 20 ns cells:
     Ω and Δ are piecewise linear (R16), so they match a class within `VALUE_TOLERANCE` at
@@ -410,23 +482,28 @@ def classify(schedule: Schedule, row: int, shape: Shape, gradient: bool = False)
     differs between the cell midpoints doesn't match. Class f is the pwl layout itself (5 Ω
     and 3 Δ knots at its times). With `gradient`, a program in that layout is class f even
     when its knots draw the sweep or a kings program, since gradients are taken only there."""
+    with _collecting(checks) as own:
+        program = _classify(schedule, row, shape, gradient, own)
+    return program
+
+
+def _classify(
+    schedule: Schedule, row: int, shape: Shape, gradient: bool, checks: Checks
+) -> Program:
     where = f"batch row {row}: " if schedule.batch_size > 1 else ""
     if "local_detuning" in schedule.channels:
-        raise CapabilityError(
-            f"{where}a local detuning makes a feature program: {FEATURES_REFUSED}"
-        )
+        checks.fail("BLK_FEATURES", where=where, why=FEATURES_REFUSED)
     amplitude, detuning = schedule.channels["amplitude"], schedule.channels["detuning"]
     if amplitude.kind != "pwl" or detuning.kind != "pwl":
-        raise CapabilityError(
-            f"{where}Ω and Δ must be piecewise linear, as every tested program was; "
-            f"{_unknown(shape)}"
-        )
-    step = _step(schedule, row, where)
+        why = f"Ω and Δ must be piecewise linear, as every tested program was; {_unknown(shape)}"
+        checks.fail("BLK_PROGRAM", where=where, why=why)
+    step = _step(schedule, row, where, checks)
     if not math.isclose(schedule.duration, DURATION, abs_tol=TIME_TOLERANCE):
-        raise CapabilityError(
-            f"{where}the program lasts {schedule.duration:g} µs; classes a, b, d, e and f last "
-            f"4 µs, and {FEATURES_REFUSED}"
+        why = (
+            f"the program lasts {schedule.duration:g} µs; classes a, b, d, e and f last 4 µs, "
+            f"and {FEATURES_REFUSED}"
         )
+        checks.fail("BLK_PROGRAM", where=where, why=why)
     layout = _near(amplitude.times, F_OMEGA_TIMES) and _near(detuning.times, F_DELTA_TIMES)
     if not (gradient and layout):
         base = _base(schedule, row, shape)
@@ -434,35 +511,38 @@ def classify(schedule: Schedule, row: int, shape: Shape, gradient: bool = False)
             return Program(base[0], step, base[1])
     if layout:
         if step is not None:
-            raise CapabilityError(
-                f"{where}a phase step inside the gradient layout (class f); a step is allowed "
-                "only inside the sweep or the constant drive (class e)"
+            why = (
+                "a phase step inside the gradient layout (class f); a step is allowed only "
+                "inside the sweep or the constant drive (class e)"
             )
-        _check_knots(schedule, row, shape, where)
+            checks.fail("BLK_STEP", where=where, why=why)
+        _check_knots(schedule, row, shape, where, checks)
         return Program("f")
-    raise CapabilityError(f"{where}{_unknown(shape)}")
+    checks.fail("BLK_PROGRAM", where=where, why=_unknown(shape))
 
 
-def _step(schedule: Schedule, row: int, where: str) -> float | None:
+def _step(schedule: Schedule, row: int, where: str, checks: Checks) -> float | None:
     """Class e's δφ: the phase (piecewise constant, R16) may change once, at exactly 2 µs,
     by at most `STEP_MAX`; None when it never changes."""
     phase = schedule.channels["phase"]
     values = phase.values[row].detach().cpu().numpy()
     edges = [k for k in range(1, len(values)) if values[k] != values[k - 1]]
     if len(edges) > 1:
-        raise CapabilityError(
-            f"{where}the phase steps {len(edges)} times; space='blockade' allows one step, at "
-            f"t = 2 µs with |δφ| <= {STEP_MAX} (class e)"
+        why = (
+            f"the phase steps {len(edges)} times; space='blockade' allows one step, at t = 2 µs "
+            f"with |δφ| <= {STEP_MAX} (class e)"
         )
+        checks.fail("BLK_STEP", where=where, why=why)
     if not edges:
         return None
     k = edges[0]
     at, dphi = phase.times[k], float(values[k] - values[k - 1])
     if abs(at - STEP_TIME) > TIME_TOLERANCE or abs(dphi) > STEP_MAX:
-        raise CapabilityError(
-            f"{where}a phase step of {dphi:+.4g} rad at t = {at!r} µs; space='blockade' allows "
-            f"one step, at t = 2 µs exactly with |δφ| <= {STEP_MAX} (class e)"
+        why = (
+            f"a phase step of {dphi:+.4g} rad at t = {at!r} µs; space='blockade' allows one "
+            f"step, at t = 2 µs exactly with |δφ| <= {STEP_MAX} (class e)"
         )
+        checks.fail("BLK_STEP", where=where, why=why)
     return dphi
 
 
@@ -495,23 +575,26 @@ def _base(schedule: Schedule, row: int, shape: Shape) -> tuple[str, str] | None:
     return None
 
 
-def _check_knots(schedule: Schedule, row: int, shape: Shape, where: str) -> None:
+def _check_knots(schedule: Schedule, row: int, shape: Shape, where: str, checks: Checks) -> None:
     (o_lo, o_hi), (d_lo, d_hi) = F_RANGES["kings" if shape.family == "kings" else "nearest"]
     om = schedule.channels["amplitude"].values[row].detach().cpu().numpy()
     de = schedule.channels["detuning"].values[row].detach().cpu().numpy()
     if om[0] != 0.0 or om[-1] != 0.0:
-        raise CapabilityError(f"{where}the gradient layout (class f) starts and ends at Ω = 0")
+        why = "the gradient layout (class f) starts and ends at Ω = 0"
+        checks.hit("BLK_GRAD_KNOTS", where=where, why=why)
     inner = om[1:-1]
     if inner.min() < o_lo or inner.max() > o_hi:
-        raise CapabilityError(
-            f"{where}the gradient layout's Ω knots must be in [{o_lo:g}, {o_hi:g}] rad/µs "
-            f"(the tested pulses'); got {inner.min():.4g} .. {inner.max():.4g}"
+        why = (
+            f"the gradient layout's Ω knots must be in [{o_lo:g}, {o_hi:g}] rad/µs (the tested "
+            f"pulses'); got {inner.min():.4g} .. {inner.max():.4g}"
         )
+        checks.hit("BLK_GRAD_KNOTS", where=where, why=why)
     if de.min() < d_lo or de.max() > d_hi:
-        raise CapabilityError(
-            f"{where}the gradient layout's Δ knots must be in [{d_lo:g}, {d_hi:g}] rad/µs "
-            f"(the tested pulses'); got {de.min():.4g} .. {de.max():.4g}"
+        why = (
+            f"the gradient layout's Δ knots must be in [{d_lo:g}, {d_hi:g}] rad/µs (the tested "
+            f"pulses'); got {de.min():.4g} .. {de.max():.4g}"
         )
+        checks.hit("BLK_GRAD_KNOTS", where=where, why=why)
 
 
 def _unknown(shape: Shape) -> str:
@@ -538,75 +621,114 @@ def _unknown(shape: Shape) -> str:
 # --- the cells ---------------------------------------------------------------------------
 
 
-def allowed(shape: Shape, program: Program, single: bool, cuda: bool) -> str:
-    """The cell's observables (ALL or DENSITY), or CapabilityError naming the limit. A phase
-    step (class e) runs only inside a program that is allowed on its own at the same cell, and
-    on CUDA only inside the base program it was tested in."""
-    if program.step is not None:
-        _base_allowed(shape, program, single, cuda)
+def allowed(
+    shape: Shape, program: Program, single: bool, cuda: bool, checks: Checks | None = None
+) -> str:
+    """The cell's observables (ALL or DENSITY), or NONE after a bypassable hit: a size outside
+    the table (BLK_SIZE), a class not tested on the family (BLK_CELL), a cell refused by name
+    (BLK_UNRUN, BLK_FAILED), complex64 (BLK_C64) or CUDA (BLK_CUDA) where it wasn't run. A
+    phase step (class e) runs only inside a program that is allowed on its own at the same
+    cell, and on CUDA only inside the base program it was tested in."""
+    with _collecting(checks) as own:
+        level = _allowed(shape, program, single, cuda, own)
+    return level
+
+
+def _allowed(
+    shape: Shape,
+    program: Program,
+    single: bool,
+    cuda: bool,
+    checks: Checks,
+    prefix: str = "",
+    **inside: object,
+) -> str:
+    """`allowed`. `prefix` and `inside` are a class e base call's (`_base_allowed`): its hits
+    stand with their own codes, their text prefixed and their detail marked (contracts m2)."""
+    level = ALL
+    hit = program.step is not None and _base_allowed(shape, program, single, cuda, checks) == NONE
     cell = program.cell
     key = (shape.family, cell)
-    label = f"{CLASS_NAMES[cell]} on {shape.name}"
+    label = f"{prefix}{CLASS_NAMES[cell]} on {shape.name}"
     if shape.family == "kings" and cell in KINGS_ONLY_FIRST_PAIR and shape.spacing != 4.8:
-        raise CapabilityError(f"{label}: kings run {CLASS_NAMES[cell]} only at (4.8 µm, Ω 3.4)")
+        why = f"kings run {CLASS_NAMES[cell]} only at (4.8 µm, Ω 3.4)"
+        checks.hit("BLK_CELL", label=label, why=why, **inside)
+        hit = True
     reason = REFUSED.get((shape.family, cell, shape.n))
-    if reason is not None:
-        raise CapabilityError(f"{label} is refused: {reason}")
     sizes = CELLS.get(key, {})
-    if not sizes:
-        raise CapabilityError(f"{label}: this class wasn't tested on {shape.family} registers")
-    if shape.n not in sizes:
-        raise CapabilityError(f"{label}: tested only at N {_listed(sizes)}; got N = {shape.n}")
-    level = sizes[shape.n]
+    if reason is not None:
+        if REFUSED_CODES[(shape.family, cell, shape.n)] == "BLK_FAILED":
+            checks.hit("BLK_FAILED", label=label, reason=reason, **inside)
+        else:
+            checks.hit("BLK_UNRUN", label=label, reason=reason, **inside)
+        hit = True
+    elif not sizes:
+        why = f"this class wasn't tested on {shape.family} registers"
+        checks.hit("BLK_CELL", label=label, why=why, **inside)
+        hit = True
+    elif shape.n not in sizes:
+        why = f"tested only at N {_listed(sizes)}; got N = {shape.n}"
+        checks.hit("BLK_SIZE", subject=label, why=why, **inside)
+        hit = True
+    else:
+        level = sizes[shape.n]
     if single:
         c64 = C64_CELLS.get(key, {})
         if shape.n not in c64:
             where = f"at N {_listed(c64)}" if c64 else "nowhere"
-            raise CapabilityError(f"{label}: complex64 (precision='single') runs {where} for it")
-        if not cuda:
-            raise CapabilityError(
-                f"{label}: complex64 (precision='single') runs only on CUDA, where it was tested"
-            )
-        level = c64[shape.n]
-    elif cuda:
-        _cuda_allowed(shape, program, label)
-    return level
+            checks.hit("BLK_C64", label=label, where=f"{where} for it", **inside)
+            hit = True
+        elif not cuda:
+            where = "only on CUDA, where it was tested"
+            checks.hit("BLK_C64", label=label, where=where, **inside)
+            hit = True
+        else:
+            level = c64[shape.n]
+    elif cuda and not _cuda_allowed(shape, program, label, checks, **inside):
+        hit = True
+    return NONE if hit else level
 
 
-def _cuda_allowed(shape: Shape, program: Program, label: str) -> None:
+def _cuda_allowed(
+    shape: Shape, program: Program, label: str, checks: Checks, **inside: object
+) -> bool:
     """complex128 on CUDA: a cell the GPU session passed, not refused by name, and a step only
-    inside the base program it was tested in."""
+    inside the base program it was tested in. False after a BLK_CUDA hit (the first one: the
+    others would say the same)."""
     cell = program.cell
     reason = CUDA_REFUSED.get((shape.family, cell, shape.n))
     if reason is not None:
-        raise CapabilityError(f"{label} is refused on CUDA: {reason}; fix: device='cpu'")
+        checks.hit("BLK_CUDA", label=label, why=f" is refused on CUDA: {reason}", **inside)
+        return False
     tested = sorted(CUDA_CELLS.get((shape.family, cell), frozenset()))
     if shape.n not in tested:
         where = f"at N {_listed(dict.fromkeys(tested, ALL))} only" if tested else "nowhere"
-        raise CapabilityError(
-            f"{label}: on CUDA it was tested {where} (the GPU session ran N >= 24); fix: "
-            "device='cpu'"
-        )
+        why = f": on CUDA it was tested {where} (the GPU session ran N >= 24)"
+        checks.hit("BLK_CUDA", label=label, why=why, **inside)
+        return False
     if program.step is None:
-        return
+        return True
     base = CUDA_STEP_BASES[shape.family]
-    inside = (program.kind, program.drive or "")
-    if inside != base:
-        raise CapabilityError(
-            f"{label}: on CUDA it was tested only inside {BASE_NAMES[base]} (round 5's P5 at "
-            f"N = 24), not inside {BASE_NAMES.get(inside, CLASS_NAMES[program.kind])}; fix: "
-            "device='cpu'"
+    held = (program.kind, program.drive or "")
+    if held != base:
+        why = (
+            f": on CUDA it was tested only inside {BASE_NAMES[base]} (round 5's P5 at N = 24), "
+            f"not inside {BASE_NAMES.get(held, CLASS_NAMES[program.kind])}"
         )
+        checks.hit("BLK_CUDA", label=label, why=why, **inside)
+        return False
+    return True
 
 
-def _base_allowed(shape: Shape, program: Program, single: bool, cuda: bool) -> None:
-    try:
-        allowed(shape, Program(program.kind, drive=program.drive), single, cuda)
-    except CapabilityError as error:
-        raise CapabilityError(
-            f"one phase step (class e) on {shape.name} runs only inside a program allowed there "
-            f"on its own, and {error}"
-        ) from None
+def _base_allowed(shape: Shape, program: Program, single: bool, cuda: bool, checks: Checks) -> str:
+    """The base program of a step (class e) at the same cell: its hits stand with their own
+    codes, marked inside="class e"."""
+    prefix = (
+        f"one phase step (class e) on {shape.name} runs only inside a program allowed there on "
+        "its own, and "
+    )
+    base = Program(program.kind, drive=program.drive)
+    return _allowed(shape, base, single, cuda, checks, prefix, inside="class e")
 
 
 def _listed(sizes: Mapping[int, str]) -> str:
@@ -665,22 +787,25 @@ def check_features(
 # --- the requests --------------------------------------------------------------------------
 
 
-def check_gradient(schedule: Schedule, program: Program) -> None:
-    """A gradient run differentiates only class f's six knot values (contracts §B2 f)."""
+def check_gradient(schedule: Schedule, program: Program, checks: Checks | None = None) -> None:
+    """A gradient run differentiates only class f's six knot values (contracts §B2 f):
+    another class is BLK_GRAD_CLASS, other knots BLK_GRAD_KNOTS (both bypassable, and then
+    autograd runs on whatever requires grad), the phase or local detuning BLK_GRAD_PHASE
+    (hard: their gradient would be 0)."""
+    with _collecting(checks) as own:
+        _check_gradient(schedule, program, own)
+
+
+def _check_gradient(schedule: Schedule, program: Program, checks: Checks) -> None:
     if program.kind != "f":
-        raise CapabilityError(
-            "gradients in space='blockade' are tested only on round 4's gradient layout "
-            f"(class f), not on {CLASS_NAMES[program.cell]}; fix: detach the program's "
-            "parameters, or use the class f layout"
-        )
+        checks.hit("BLK_GRAD_CLASS", cls=CLASS_NAMES[program.cell])
     channels = schedule.channels
     fixed: tuple[ChannelName, ...] = ("phase", "local_detuning")
     for name in fixed:
         if name in channels and channels[name].values.requires_grad:
-            raise CapabilityError(
-                f"gradients in space='blockade' are taken only with respect to the Ω and Δ "
-                f"knots of class f, not the {name}"
-            )
+            checks.fail("BLK_GRAD_PHASE", name=name)
+    if program.kind != "f":
+        return
     knots: tuple[tuple[ChannelName, frozenset[int]], ...] = (
         ("amplitude", F_FREE_OMEGA),
         ("detuning", F_FREE_DELTA),
@@ -688,10 +813,11 @@ def check_gradient(schedule: Schedule, program: Program) -> None:
     for name, free in knots:
         loose = {k for k, f in enumerate(channels[name].free) if f} - free
         if channels[name].values.requires_grad and loose:
-            raise CapabilityError(
+            why = (
                 f"gradients in space='blockade' are taken with respect to class f's six knot "
                 f"values only; the {name}'s knot(s) {sorted(loose)} depend on parameters too"
             )
+            checks.hit("BLK_GRAD_KNOTS", where="", why=why)
 
 
 def requires_grad(schedule: Schedule) -> bool:

@@ -61,6 +61,14 @@ class EmulationReport:
     """Every automatic choice and every model assumption, in plain words."""
     infos: Sequence[EngineInfo | None] = field(default=(), repr=False)
     """The engine's account, per chunk (kept live: a backward pass can replace an entry)."""
+    verified: bool = True
+    """False when this call bypassed a refusal through `Emulator(..., unverified=...)`: then no
+    accuracy claim of any kind applies to its result (Stage 6c-1). A tested call through an
+    unverified emulator is verified."""
+    bypassed: tuple[str, ...] = ()
+    """The refusal codes the call bypassed, in the order it met them."""
+    reason: str | None = None
+    """The emulator's `unverified=` reason, when the call bypassed a refusal."""
 
     @property
     def engines(self) -> tuple[EngineInfo, ...]:
@@ -147,6 +155,11 @@ class EmulationReport:
             f"  {self.chunks} chunk(s){', checkpointed' if self.checkpointed else ''}, "
             f"{self.wall_seconds:.3f} s"
         )
+        if not self.verified:
+            lines.append(
+                f"  UNVERIFIED ({self.reason}): bypassed {', '.join(self.bypassed)}; no accuracy "
+                "claim applies"
+            )
         lines += [f"  note: {note}" for note in self.all_notes]
         return "\n".join(lines)
 

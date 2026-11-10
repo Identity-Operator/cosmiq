@@ -61,7 +61,7 @@ Only `density_matrix` takes `channels`; it refuses damping and a callback, which
 the state vector's forms of the same noise.
 
 **The extension for `gradient="trajectory"`** (Stage 6a, contracts §A2, experimental): an open
-problem whose inputs require grad, on `split` (torch-kron or torch-ref), N ≤ 10, with a
+problem whose inputs require grad, on `split` (torch-kron or torch-ref), N ≤ 6, with a
 `Problem.record` that the callback fills. The engine runs the unchanged forward (no grad) as
 the record pass, then replays the same rows with autograd (`_trajectory`), applying the
 recorded events at their recorded boundaries; `Evolution.score` is each row's differentiable

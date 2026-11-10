@@ -33,7 +33,7 @@ from typing import Any, cast
 import torch
 from torch.autograd.function import once_differentiable
 
-from cosmiq._errors import FormatError
+from cosmiq._errors import refuse
 from cosmiq.emulator import _kron
 from cosmiq.emulator._hamiltonian import phase_factor, single_atom_u
 from cosmiq.emulator._precision import (
@@ -947,11 +947,7 @@ def control(
             settle = settle and target <= GROWTH * n  # a capped step looks again
             pair = pair_for(min(target, GROWTH * n), least)
         if pair[1] > N_SUB_LIMIT:
-            raise FormatError(
-                f"tol={tol:g} needs about {pair[1]} substeps per cell (the estimate is"
-                f" {estimates[n]:.2e} at {n}); loosen tol, or use method='krylov' when no"
-                " gradient is needed"
-            )
+            refuse("ENG_NSUB", tol=tol, n_sub=pair[1], estimate=estimates[n], at=n)
         if cap is not None and pair[1] > cap:
             seconds = time.perf_counter() - began
             return Choice(pair[1], estimates[n], seconds, None, pair, False, capped=True)

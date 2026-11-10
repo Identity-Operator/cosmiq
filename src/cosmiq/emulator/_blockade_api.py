@@ -1,18 +1,25 @@
 """`Emulator(space="blockade")`: a run in the blockade subspace, only on the cells round 5
 tested (Stage 6b, contracts §B, D64; docs/emulator.md, "The blockade fast mode").
 
-A run:
-1. checks the request against what was tested: the options, the noise (T3 readout only), the
-   register (`_blockade_envelope.recognise`), each batch row's program (`classify`), its cell
-   (`allowed`), the observables the cell supports, and for a gradient run class f's knots;
-2. for every batch row, before any row runs, refuses a program that fails the regime check
-   (κ = 10) or whose phase step fails the 1e-4 jump rule;
-3. evolves each row in the subspace (`_blockade`), reads it in the lab frame, and reduces
-   the distribution to the observables (the readout map applied as in the full space) and
-   shots.
+A run, in the order of Stage 6c-1's contracts C7:
+1. checks the options and the noise (T3 readout only);
+2. checks the request against what was tested: the register (`_blockade_envelope.recognise`),
+   each batch row's program (`classify`), its cell (`allowed`), the observables the cell
+   supports, and for a gradient run class f's knots;
+3. closes the call's `Checks`: a strict emulator raises every bypassable refusal met so far in
+   one error; an unverified one (`Emulator(..., unverified="reason")`) goes on past them;
+4. refuses more than 63 atoms (BLK_ATOMS_63);
+5. builds the geometry (N² couplings, no keys) and the memory guard (`_blockade_memory`): the
+   subspace counted, the call's bytes estimated, BLK_MEMORY above the budget;
+6. for every batch row, before any row runs, refuses a program that fails the regime check
+   (κ = 10) or whose phase step fails the 1e-4 jump rule. This is the point of record: a call
+   that bypassed a refusal is counted and warned about here (`_provenance.bypassed`);
+7. builds the subspace, evolves each row in it (`_blockade`), reads it in the lab frame, and
+   reduces the distribution to the observables (the readout map applied as in the full
+   space) and shots.
 
-No error estimate is computed or shown: round 5's P4 found that the self-check estimate isn't
-a bound (D64).
+Nothing of size D_P is allocated before step 7. No error estimate is computed or shown: round
+5's P4 found that the self-check estimate isn't a bound (D64).
 """
 
 import contextlib
@@ -26,12 +33,13 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import torch
 
-from cosmiq._errors import CapabilityError, FormatError
+from cosmiq._errors import Checks, FormatError, Hit, Refused, refuse
 from cosmiq._schedule import Schedule
 from cosmiq._wire import ScheduleData
 from cosmiq.devices._spec import DeviceSpec
 from cosmiq.emulator import _blockade as engine
 from cosmiq.emulator import _blockade_envelope as envelope
+from cosmiq.emulator import _blockade_memory, _memory, _provenance
 from cosmiq.emulator._contracts import EngineInfo, EngineOptions
 from cosmiq.emulator._noise import NoiseModel, Value, child_seed, uniforms
 from cosmiq.emulator._observables import (
@@ -40,6 +48,7 @@ from cosmiq.emulator._observables import (
     _Correlation,
     _Density,
     _index,
+    _nonzero,
     _Probabilities,
     _Projector,
 )
@@ -59,32 +68,44 @@ NO_ESTIMATE = (
     "no error estimate: space='blockade' shows none (round 5's P4 found the self-check isn't a "
     "bound, D64); its accuracy is the tested cell's, in docs/emulator.md"
 )
+UNVERIFIED_NOTE = (
+    "no accuracy claim (unverified): this call bypassed refusals through unverified=, so no "
+    "tested cell covers it"
+)
+_KINDS: tuple[tuple[type[Observable], str], ...] = (
+    (_Density, "density"),
+    (_Correlation, "correlation"),
+    (_Projector, "projector"),
+    (_Probabilities, "probabilities"),
+)
+"""The memory guard's name for each observable space='blockade' reads."""
 
 
 def check_options(options: EngineOptions, samples_only: bool, blockade: object) -> None:
-    """The constructor's options that space='blockade' runs with: the tested ones."""
+    """The constructor's options that space='blockade' runs with: the tested ones. max_memory=
+    is the memory guard's budget (contracts C7)."""
     if blockade not in (None, "kings"):
         raise FormatError(f"blockade must be None or 'kings', not {blockade!r}")
     fixed = {"method": options.method, "backend": options.backend}
     for name, value in fixed.items():
         if value != "auto":
-            raise CapabilityError(
-                f"space='blockade' has its own integrator (Chebyshev per 20 ns cell), so "
-                f"{name} must be 'auto', not {value!r}"
+            why = (
+                f"has its own integrator (Chebyshev per 20 ns cell), so {name} must be 'auto', "
+                f"not {value!r}"
             )
+            refuse("BLK_OPTIONS", why=why)
     if options.gradient not in ("auto", "checkpoint", "none"):
-        raise CapabilityError(
-            "space='blockade' takes gradients by autograd, checkpointed cell by cell: gradient "
-            f"must be 'auto', 'checkpoint' or 'none', not {options.gradient!r}"
+        why = (
+            "takes gradients by autograd, checkpointed cell by cell: gradient must be 'auto', "
+            f"'checkpoint' or 'none', not {options.gradient!r}"
         )
+        refuse("BLK_OPTIONS", why=why)
     if options.tol is not None:
-        raise CapabilityError(
-            "space='blockade' runs its tested tolerance (Chebyshev to 1e-13 per cell), so no tol="
+        refuse(
+            "BLK_OPTIONS", why="runs its tested tolerance (Chebyshev to 1e-13 per cell), so no tol="
         )
-    if options.max_memory is not None:
-        raise CapabilityError("space='blockade' doesn't split a run by memory, so no max_memory=")
     if samples_only:
-        raise CapabilityError("samples-only mode wasn't tested with space='blockade'")
+        refuse("BLK_SAMPLES_ONLY")
 
 
 def run(
@@ -100,15 +121,16 @@ def run(
     dt: float | None,
     keep_state: bool,
     initial: torch.Tensor | None,
+    checks: Checks,
 ) -> "EmulationResult":
-    """`Emulator.run` for space='blockade' (the arguments as there)."""
+    """`Emulator.run` for space='blockade' (the arguments as there; `checks` is the call's)."""
     from cosmiq.emulator._api import (
         EmulationResult,
         _accounting,
         _model,
         _observables,
         _optional_count,
-        _refuse_mps,
+        _positive,
         _target,
         _trajectories,
     )
@@ -121,28 +143,29 @@ def run(
         isinstance(seed, bool) or not isinstance(seed, numbers.Integral) or seed < 0
     ):
         raise FormatError(f"seed must be a whole number >= 0, not {seed!r}")
+    # 1. The options and the noise.
     if keep_state or initial is not None:
-        raise CapabilityError(
-            "keep_state and initial= are refused in space='blockade': its state is the dressed "
-            "subspace amplitudes, not a 2^N vector; fix: ask for observables or shots"
-        )
+        checks.fail("BLK_STATE")
     schedule, spec = _target(schedule, spec)
-    if dt is not None and not math.isclose(dt, envelope.DT, rel_tol=1e-12):
-        raise CapabilityError(
-            f"space='blockade' runs on 20 ns cells, as tested; dt must be None or 0.02, not {dt!r}"
-        )
+    step = envelope.DT
+    if dt is not None and not math.isclose(_positive(dt, "dt"), envelope.DT, rel_tol=1e-12):
+        checks.hit("BLK_DT", dt=dt)
+        ratio = envelope.STEP_TIME / float(dt)
+        if abs(ratio - round(ratio)) > 1e-9:
+            checks.fail("BLK_DT_GRID", dt=dt, ratio=ratio)
+        step = float(dt)
     if not math.isclose(spec.species.c6, envelope.C6, rel_tol=1e-12):
-        raise CapabilityError(
-            f"space='blockade' was tested with C6 = {envelope.C6} rad·µm⁶/µs; this device's is "
-            f"{spec.species.c6}"
-        )
+        checks.hit("BLK_C6", tested=envelope.C6, c6=spec.species.c6)
     model = _model(noise, spec)
     readout = (model.value("spam.false_positive"), model.value("spam.false_negative"))
-    samples = schedule.sample(envelope.DT)
-    device = emulator.device or samples.amplitude.device
-    _refuse_mps(device)
-    _check_noise(model, device.type == "cuda")
-    shape = envelope.recognise(schedule.register.positions, emulator.blockade)
+    # At the tested 20 ns as before 6c; another dt only once its refusal is bypassed.
+    samples = schedule.sample(step) if step == envelope.DT else None
+    device = emulator.device or schedule.channels["amplitude"].values.device
+    if device.type == "mps":
+        checks.fail("BLK_MPS")
+    _check_noise(model, device.type == "cuda", checks)
+    # 2. The register, the programs, the cells and the request.
+    shape = envelope.recognise(schedule.register.positions, emulator.blockade, checks)
     single = emulator.options.precision == "single"
     grad = (
         torch.is_grad_enabled()
@@ -150,19 +173,19 @@ def run(
         and (envelope.requires_grad(schedule) or envelope.any_requires_grad(readout))
     )
     batch = schedule.batch_size
-    programs = [envelope.classify(schedule, b, shape, grad) for b in range(batch)]
-    levels = [envelope.allowed(shape, p, single, device.type == "cuda") for p in programs]
-    level = envelope.DENSITY if envelope.DENSITY in levels else envelope.ALL
-    _check_request(chosen, shots, level, grad, readout)
+    programs = [envelope.classify(schedule, b, shape, grad, checks) for b in range(batch)]
+    cuda = device.type == "cuda"
+    levels = [envelope.allowed(shape, p, single, cuda, checks) for p in programs]
+    _check_request(chosen, shots, envelope.DENSITY in levels, grad, readout, checks)
     if grad:
         for p in programs:
-            envelope.check_gradient(schedule, p)
-
-    notes: list[str] = []
-    k = _trajectories(False, shots, trajectories, notes)
-    root = seed
-    if root is None and shots is not None:
-        root = int(torch.randint(0, 2**62, (1,)).item())
+            envelope.check_gradient(schedule, p, checks)
+    # 3. Strict: every bypassable refusal met so far, in one error. Unverified: go on.
+    hits = checks.close()
+    # 4.-5. 63 atoms; the geometry (N² couplings, no keys) and the memory guard.
+    _blockade_memory.atoms(shape)
+    if samples is None:
+        samples = schedule.sample(step)
     geometry = engine.Geometry(
         schedule.register.positions,
         shape.nominal,
@@ -170,33 +193,68 @@ def run(
         shape.radius,
         spec.species.c6,
     )
-    # Every row's regime check and jump rule before any row runs (a refused row k must not
-    # wait for rows 0 ... k-1).
     drives = [
         (samples.amplitude[b].to(device), samples.detuning[b].to(device)) for b in range(batch)
     ]
+    budget = emulator.options.max_memory
+    if budget is None:
+        budget = _memory.default_max_memory(device)
+    peak_omega = max(float(om.detach().abs().max()) for om, _ in drives)
+    peak_delta = max(float(de.detach().abs().max()) for _, de in drives)
+    n_cells = int(samples.t.shape[0])
+    _, estimate = _blockade_memory.check(
+        shape,
+        geometry,
+        budget=budget,
+        batch=batch,
+        n_cells=n_cells,
+        grad=grad,
+        itemsize=8 if single else 16,
+        dt=step,
+        omega=peak_omega,
+        detuning=peak_delta,
+        kinds=_kinds(chosen),
+        shots=shots,
+        maps=any(_nonzero(v) for v in readout),
+    )
+    # 6. Every row's regime check and jump rule before any row runs (a refused row k must not
+    # wait for rows 0 ... k-1). Past them, the point of record (contracts C5.2).
+    cell = envelope.STEP_CELL if step == envelope.DT else round(envelope.STEP_TIME / step)
     gaps = [_regime(geometry, om, de, b, batch) for b, (om, de) in enumerate(drives)]
     kicks = [
-        _kicks(geometry, p, om, de, b, batch)
+        _kicks(geometry, p, om, de, b, batch, cell)
         for b, (p, (om, de)) in enumerate(zip(programs, drives, strict=True))
     ]
-    sub = engine.Subspace(geometry, device)
-    dtype = engine.C64 if single else engine.C128
-    rows: list[list[Any]] = [[] for _ in chosen]
-    shot_rows = []
-    context = contextlib.nullcontext() if grad else torch.no_grad()
-    with context:
-        for b, (omega, deff) in enumerate(drives):
-            chi = engine.evolve(
-                sub, omega, deff, envelope.DT, kicks=kicks[b], dtype=dtype, checkpointed=grad
-            )
-            keys, dist = sub.distribution(chi, omega[-1], deff[-1])
-            reading = SparseReadout(keys, dist, geometry.n, *readout)
-            for slot, o in zip(rows, chosen, strict=True):
-                slot.append(_value(o, reading, geometry.n, device))
-            if shots is not None:
-                seed_b = child_seed(root or 0, b, 0, "shots")
-                shot_rows.append(_sample(keys, dist, geometry.n, shots, seed_b, readout))
+    reason = _provenance.bypassed(emulator, hits) if hits else None
+    # 7. The subspace, and every row's run. A refusal from here on (BLK_C64_OMEGA_GRAD,
+    # BLK_FRAME) leaves the count as it is, and says what the call had bypassed (C5.2).
+    try:
+        notes: list[str] = []
+        k = _trajectories(False, shots, trajectories, notes)
+        root = seed
+        if root is None and shots is not None:
+            root = int(torch.randint(0, 2**62, (1,)).item())
+        sub = engine.Subspace(geometry, device)
+        dtype = engine.C64 if single else engine.C128
+        rows: list[list[Any]] = [[] for _ in chosen]
+        shot_rows = []
+        context = contextlib.nullcontext() if grad else torch.no_grad()
+        with context:
+            for b, (omega, deff) in enumerate(drives):
+                chi = engine.evolve(
+                    sub, omega, deff, step, kicks=kicks[b], dtype=dtype, checkpointed=grad
+                )
+                keys, dist = sub.distribution(chi, omega[-1], deff[-1])
+                reading = SparseReadout(keys, dist, geometry.n, *readout)
+                for slot, o in zip(rows, chosen, strict=True):
+                    slot.append(_value(o, reading, geometry.n, device))
+                if shots is not None:
+                    seed_b = child_seed(root or 0, b, 0, "shots")
+                    shot_rows.append(_sample(keys, dist, geometry.n, shots, seed_b, readout))
+    except Refused as error:
+        if hits:
+            error._add(f"this call had bypassed: {', '.join(_codes(hits))}")
+        raise
     expectations = {o.name: torch.cat(slot) for o, slot in zip(chosen, rows, strict=True)}
     shot_tuple = None
     if shots is not None:
@@ -205,7 +263,11 @@ def run(
             for labels, pre, post in shot_rows
         )
     used, unused = _accounting(model, False, shots is not None, notes)
-    notes += _notes(shape, programs, sub, min(gaps), level, chosen)
+    notes += _notes(shape, programs, sub, min(gaps), levels, chosen, step, not hits)
+    notes.append(
+        f"memory guard (N1): about {estimate} bytes estimated for this call, within the "
+        f"{budget}-byte budget"
+    )
     seconds = time.perf_counter() - start
     info = EngineInfo(
         method="blockade",
@@ -222,8 +284,8 @@ def run(
     report = EmulationReport(
         device=spec.ref,
         torch_device=str(device),
-        dt=envelope.DT,
-        n_cells=int(samples.t.shape[0]),
+        dt=step,
+        n_cells=n_cells,
         batch_size=batch,
         trajectories=k,
         shots=shots,
@@ -239,62 +301,74 @@ def run(
         wall_seconds=seconds,
         notes=tuple(notes),
         infos=[info],
+        verified=not hits,
+        bypassed=_codes(hits),
+        reason=reason,
     )
     probability = next((expectations[o.name] for o in chosen if o.name == "probabilities"), None)
     return EmulationResult(None, expectations, shot_tuple, report, probabilities=probability)
 
 
-def _check_noise(model: NoiseModel, cuda: bool) -> None:
-    if model.hardware:
-        raise CapabilityError(
-            "noise='hardware' is refused in space='blockade': only T3 readout errors were "
-            "tested there; fix: noise=None, or a NoiseModel with spam.false_positive and "
-            "spam.false_negative only"
+def _kinds(chosen: list[Observable]) -> list[str]:
+    """The memory guard's kinds of these observables: a projector's once per bitstring."""
+    out = []
+    for o in chosen:
+        for cls, kind in _KINDS:
+            if isinstance(o, cls):
+                out += [kind] * (len(set(o.bitstrings)) if isinstance(o, _Projector) else 1)
+    return out
+
+
+def _codes(hits: tuple[Hit, ...]) -> tuple[str, ...]:
+    """The codes in hit order, without duplicates."""
+    return tuple(dict.fromkeys(hit.code for hit in hits))
+
+
+def _check_noise(model: NoiseModel, cuda: bool, checks: Checks | None = None) -> None:
+    with envelope._collecting(checks) as own:
+        if model.hardware:
+            why = (
+                "noise='hardware' is refused in space='blockade': only T3 readout errors were "
+                "tested there, and the path would drop the rest"
+            )
+            own.fail("BLK_NOISE", why=why)
+        acting = sorted(
+            key for key in model.values if model.active(key) and key not in READOUT_KEYS
         )
-    acting = sorted(key for key in model.values if model.active(key) and key not in READOUT_KEYS)
-    if acting:
-        raise CapabilityError(
-            f"space='blockade' takes T3 readout errors only (spam.false_positive, "
-            f"spam.false_negative); this noise also has {', '.join(acting)} (T0, T1 and T2 "
-            "weren't tested in the subspace); fix: NoiseModel.from_spec(spec, include=['spam'])"
-            " without spam.preparation_error, or noise=None"
-        )
-    if cuda and any(model.active(key) for key in READOUT_KEYS):
-        raise CapabilityError(
-            "T3 readout errors in space='blockade' were tested on the CPU, not on CUDA; fix: "
-            "device='cpu', or noise=None"
-        )
+        if acting:
+            why = (
+                f"space='blockade' takes T3 readout errors only (spam.false_positive, "
+                f"spam.false_negative); this noise also has {', '.join(acting)} (T0, T1 and T2 "
+                "weren't tested in the subspace, and the path would drop them)"
+            )
+            own.fail("BLK_NOISE", why=why)
+        if cuda and any(model.active(key) for key in READOUT_KEYS):
+            own.hit("BLK_READOUT_CUDA")
 
 
 def _check_request(
     chosen: list[Observable],
     shots: int | None,
-    level: str,
+    density: bool,
     grad: bool,
     readout: tuple[Value, Value],
+    checks: Checks,
 ) -> None:
+    """The observables space='blockade' reads (BLK_OBSERVABLE), a density-only cell's
+    (BLK_LEVEL; `density`: a row's cell is density-only), a gradient's (BLK_GRAD_OBS, and
+    BLK_GRAD_READOUT for the readout errors)."""
     tested = (_Density, _Correlation, _Probabilities, _Projector)
     for o in chosen:
         if not isinstance(o, tested):
-            raise CapabilityError(
-                f"{o.name!r}: space='blockade' measures density(), correlation(), "
-                "probabilities() and projector(...) only (diagonal() weights weren't tested; "
-                "fix: weight probabilities() yourself)"
-            )
-        if level == envelope.DENSITY and not isinstance(o, _Density):
-            raise CapabilityError(f"{o.name!r}: {DENSITY_ONLY}; fix: ask for density()")
+            checks.fail("BLK_OBSERVABLE", name=repr(o.name))
+        if density and not isinstance(o, _Density):
+            checks.hit("BLK_LEVEL", what=repr(o.name))
         if grad and not isinstance(o, _Density):
-            raise CapabilityError(
-                f"{o.name!r}: gradients in space='blockade' are tested for final densities only "
-                "(class f); fix: ask for density(), or detach the program"
-            )
-    if shots is not None and level == envelope.DENSITY:
-        raise CapabilityError(f"shots: {DENSITY_ONLY}; fix: ask for density()")
+            checks.hit("BLK_GRAD_OBS", name=repr(o.name))
+    if shots is not None and density:
+        checks.hit("BLK_LEVEL", what="shots")
     if grad and envelope.any_requires_grad(readout):
-        raise CapabilityError(
-            "gradients in space='blockade' are taken with respect to class f's knots only, not "
-            "the readout errors"
-        )
+        checks.fail("BLK_GRAD_READOUT")
 
 
 def _regime(
@@ -304,11 +378,7 @@ def _regime(
     gap = engine.regime(geometry, om, de)
     if gap < engine.KAPPA:
         where = f"batch row {row}: " if batch > 1 else ""
-        raise CapabilityError(
-            f"{where}the regime check fails: min G/(Ω·w) = {gap:.4g} < κ = {engine.KAPPA:g} "
-            "(G = V - max(Δ + local detuning) on a blockade edge); fix: a lower Ω or Δ, or "
-            "space='full'"
-        )
+        refuse("BLK_REGIME", where=where, gap=gap, kappa=engine.KAPPA)
     return gap
 
 
@@ -319,19 +389,19 @@ def _kicks(
     deff: torch.Tensor,
     row: int,
     batch: int,
+    cell: int = envelope.STEP_CELL,
 ) -> dict[int, float]:
+    """The row's phase step as a kick before `cell` (the 2 µs boundary on the run's cells),
+    or BLK_JUMP when it fails the 1e-4 jump rule."""
     if program.step is None:
         return {}
-    k = envelope.STEP_CELL
-    leak = engine.jump(geometry, float(omega[k].detach()), float(deff[k].detach()), program.step)
+    leak = engine.jump(
+        geometry, float(omega[cell].detach()), float(deff[cell].detach()), program.step
+    )
     if leak > engine.JUMP_LIMIT:
         where = f"batch row {row}: " if batch > 1 else ""
-        raise CapabilityError(
-            f"{where}the phase step of {program.step:+.4g} rad fails the jump rule: leakage "
-            f"{leak:.3g} > {engine.JUMP_LIMIT:g} on a blockade edge; fix: a smaller step, or "
-            "space='full'"
-        )
-    return {k: program.step}
+        refuse("BLK_JUMP", where=where, step=program.step, leak=leak, limit=engine.JUMP_LIMIT)
+    return {cell: program.step}
 
 
 class SparseReadout(Readout):
@@ -421,19 +491,26 @@ def _notes(
     programs: list[envelope.Program],
     sub: engine.Subspace,
     gap: float,
-    level: str,
+    levels: list[str],
     chosen: list[Observable],
+    step: float,
+    verified: bool,
 ) -> list[str]:
     cells = sorted({p.cell for p in programs})
     classes = [envelope.CLASS_NAMES[cell] for cell in cells]
+    on = "20 ns cells (not the device's 4 ns clock)"
+    if step != envelope.DT:
+        on = f"{step * 1000:g} ns cells (dt={step!r}, not the tested 20 ns)"
     notes = [
         f"space='blockade' on {shape.name}, {', '.join(classes)}: local SW3 at r_c = 2 in the "
-        f"blockade subspace (D_P = {sub.dp}, Q1 = {sub.dq}), on 20 ns cells (not the device's "
-        "4 ns clock), read in the lab frame (first-order e^-S1)",
+        f"blockade subspace (D_P = {sub.dp}, Q1 = {sub.dq}), on {on}, read in the lab frame "
+        "(first-order e^-S1)",
         f"regime check: min G/(Ω·w) = {gap:.4g} (κ = {engine.KAPPA:g})",
         NO_ESTIMATE,
     ]
-    if level == envelope.DENSITY:
+    if not verified:
+        notes.append(UNVERIFIED_NOTE)
+    if envelope.DENSITY in levels:
         notes.append(DENSITY_ONLY)
     if any(isinstance(o, _Correlation) for o in chosen):
         notes.append(
