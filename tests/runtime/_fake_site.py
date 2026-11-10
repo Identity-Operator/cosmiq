@@ -51,8 +51,9 @@ def error(code: str, message: str = "refused") -> dict[str, Any]:
     return {"error": {"code": code, "message": message}}
 
 
-MAX_BODY_JS = 6144
-"""L13: the site's per-event cap, on `JSON.stringify(body)` in UTF-8."""
+MAX_BODY_JS = 16384
+"""L13 (corrected): the site's per-event cap, on `JSON.stringify(body)` in UTF-8: 4 times
+cosmiq's 4,096, since JavaScript writes a float up to 22/6 times as long (`1e+20` as 21 digits)."""
 
 
 def js_number(x: float) -> str:
@@ -629,9 +630,9 @@ class _Handler(BaseHTTPRequestHandler):
             batch = json.loads(raw)["events"]
             if len(raw) > 256 * 1024 or len(batch) > 1000:
                 return 413, error("TOO_LARGE"), {}
-            for event in batch:  # L13: JSON.stringify(body), at most 6,144 bytes in UTF-8
+            for event in batch:  # L13: JSON.stringify(body), at most 16,384 bytes in UTF-8
                 if len(js_stringify(event["body"]).encode("utf-8")) > MAX_BODY_JS:
-                    return 413, error("TOO_LARGE", "an event's body is over 6 KiB"), {}
+                    return 413, error("TOO_LARGE", "an event's body is over 16 KiB"), {}
             stored = site.events.setdefault(rid, {})
             fresh = [e for e in batch if e["seq"] not in stored]
             for event in fresh:

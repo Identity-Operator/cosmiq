@@ -273,31 +273,36 @@ def test_a_resume_fetches_verifies_and_falls_back(box: BoxRun, site: FakeRuntime
     assert (record["from"], record["step"], record["object_id"]) == (first, 1, kept[1]["id"])
 
 
-def test_a_4096_byte_body_of_small_floats_is_accepted(
-    tmp_path: Path, site: FakeRuntimeSite
+@pytest.mark.parametrize(("value", "js_bytes"), [(1e-05, 5452), (1e20, 14944)])
+def test_a_4096_byte_body_of_floats_javascript_writes_longer_is_accepted(
+    tmp_path: Path, site: FakeRuntimeSite, value: float, js_bytes: int
 ) -> None:
-    """L13: cosmiq's body is at most 4,096 bytes of Python's compact JSON; JavaScript writes
-    floats in [1e-6, 1e-4) up to 2 characters longer (`1e-05` as `0.00001`), so the site caps
-    `JSON.stringify(body)` at 6,144 bytes. A 4,096-byte body made of such floats is accepted."""
+    """L13 (corrected): cosmiq's body is at most 4,096 bytes of Python's compact JSON.
+    JavaScript writes some floats longer: `1e-05` as `0.00001`, and `1e+20` as 21 digits, up
+    to 22/6 times as long. So the site caps `JSON.stringify(body)` at 16,384 bytes (4 times).
+    A 4,096-byte body made of either float is accepted; the 1e+20 one is past the first
+    proposal's 6,144."""
     assert (js_number(1e-05), js_number(1.5e-05), js_number(1e-07), js_number(-0.5)) == (
         "0.00001",
         "0.000015",
         "1e-7",
         "-0.5",
     )
-    assert (js_number(1e16), js_number(123.0), js_number(2.5e21)) == (
+    assert (js_number(1e16), js_number(1e20), js_number(123.0), js_number(2.5e21)) == (
         "10000000000000000",
+        "100000000000000000000",
         "123",
         "2.5e+21",
     )
     values: list[float] = []
     body: dict[str, Any] = {"fields": {"x": values, "pad": ""}}
     while len(json.dumps(body, separators=(",", ":"))) <= 4096 - 6:
-        values.append(1e-05)
+        values.append(value)
     body["fields"]["pad"] = "p" * (4096 - len(json.dumps(body, separators=(",", ":"))))
     text = json.dumps(body, separators=(",", ":"), ensure_ascii=True)
     assert len(text) == 4096
-    assert 4096 < len(js_stringify(body)) <= MAX_BODY_JS
+    assert len(js_stringify(body)) == js_bytes
+    assert js_bytes <= MAX_BODY_JS
     rid, token = site.runtime()
     client = _http.Client(site.url, _http.RuntimeToken(token, "test"))
     spool = _box.Spool(tmp_path / "events.jsonl")
