@@ -156,7 +156,10 @@ def test_a_submitted_run_end_to_end_with_r4s_gate_item(
     assert [e["seq"] for e in stdout] == [e["seq"] for e in events]
     assert run.result()["steps"] == 6
     creates = site.objects_of(run.id)
-    assert sorted(o["step"] for o in creates) == [1, 3, 5]
+    uploaded = sorted(o["step"] for o in creates)
+    skipped = [e["step"] for e in events if e["type"] == "upload_skipped"]
+    assert sorted(uploaded + skipped) == [1, 3, 5]  # a save still waiting may be replaced
+    assert uploaded[-1] == 5
     assert all(o["count"] >= 1 for o in creates)
     assert len([e for e in events if e["type"] == "unverified"]) == 1
     assert events[-1]["unverified"] is True

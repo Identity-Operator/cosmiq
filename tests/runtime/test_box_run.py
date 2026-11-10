@@ -287,11 +287,12 @@ def test_the_largest_event_7a_writes_is_accepted(tmp_path: Path, site: FakeRunti
     client = _http.Client(site.url, _http.RuntimeToken(token, "test"))
     spool = _box.Spool(tmp_path / "events.jsonl")
     poster = _box.EventPoster(client, rid, spool, rng=random.Random())  # noqa: S311
-    spool.append(probe)  # the line itself, as the spool gets it (past the 20,000 cap's seq)
     events = Events(None, sink=spool.append)
-    seq = events.emit("log", {"fields": {"y": "b" * 4000}})  # a 7a line near 4 KiB too
+    seq = events.emit("log", {"fields": {"y": "b" * 4000}})  # a 7a line near 4 KiB
     assert seq is not None
     assert poster.drain(seq, 10.0)
+    spool.append(probe)  # the probe's line itself (its seq is past Events' 20,000 cap)
+    assert poster.drain(10**15, 10.0)
     poster.close()
     spool.close()
     assert poster.refused == 0
