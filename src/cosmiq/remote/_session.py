@@ -869,6 +869,11 @@ def session(
 
     A "vqpu:*" session is the virtual QPU's shared queue: it takes no `max_minutes`,
     `idle_minutes` or `tier` (TypeError), starts nothing and sends nothing until a run."""
+    from cosmiq.runtime import _env  # lazily: the runtime and remote import each other (R4.8)
+
+    hooked = _env.session_hook(target)
+    if hooked is not None:
+        return hooked
     if isinstance(target, str) and target in VQPU_TARGETS:
         for name, value in (
             ("max_minutes", max_minutes),

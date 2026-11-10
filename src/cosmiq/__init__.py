@@ -29,6 +29,7 @@ _LAZY = (
     "gradients",
     "remote",
     "results",
+    "runtime",
     "units",
     "conventions",
 )
@@ -46,6 +47,7 @@ if TYPE_CHECKING:  # so type checkers see the real modules behind `cq.formats` a
     from cosmiq import gradients as gradients
     from cosmiq import remote as remote
     from cosmiq import results as results
+    from cosmiq import runtime as runtime
     from cosmiq import units as units
     from cosmiq.emulator import Emulator as Emulator
 

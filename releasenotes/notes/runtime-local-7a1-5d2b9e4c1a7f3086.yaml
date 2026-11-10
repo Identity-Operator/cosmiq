@@ -1,0 +1,27 @@
+---
+features:
+  - |
+    ``cosmiq.runtime`` (Stage 7a-1; docs/runtime.md): a whole training function, shipped as
+    source, with checkpoints. ``@cq.runtime(target="emu:gpu", max_minutes=..., include=[...])``
+    (or ``from cosmiq.runtime import runtime``) makes a module-level function a runtime;
+    ``train(cfg)`` stays the plain function and ``train.local(cfg, run_dir=None,
+    resume_from=None)`` packs its source as a remote run will ship it and runs it in a fresh
+    local process, returning a ``LocalRun`` (``status``, ``exit_code``, ``result``, ``run_dir``,
+    ``events``, ``unverified``, ``checkpoint()``). Remote runs and rehearsal come later.
+  - |
+    ``cq.runtime.steps(total, state=..., save_every=...)`` yields the loop's steps; inside a run
+    it saves ``state`` (modules, optimizers, LR schedulers, generators, dicts, lists, tensors,
+    arrays) and every global generator at step boundaries, commits each save with a marker,
+    keeps the latest 3, and resumes from the newest committed one that verifies, falling back
+    with a ``checkpoint_fallback`` event. The first Ctrl+C stops at the next boundary with a
+    committed checkpoint (``cq.runtime.Stopped``); a second stops at once. A step over 60 s gets
+    one ``slow_step`` event. ``cq.runtime.log(**fields)`` records JSON values as events.
+  - |
+    ``cosmiq.checkpoint/1``: a JSON header and one raw blob under one sha256, with no pickle;
+    ``cq.runtime.load_checkpoint(path | bytes)`` decodes one on the CPU and refuses a damaged one
+    by the first rule it breaks. Every refusal is a ``cq.runtime.RefusedError`` with a ``code``.
+other:
+  - |
+    ``cq.remote.session("emu:...")`` called inside a runtime is refused (``RUNTIME_LOCAL_ONLY``):
+    the emulator runs in the run's own process there. ``session()`` asks the runtime first, then
+    goes on unchanged.

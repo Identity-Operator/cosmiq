@@ -351,6 +351,14 @@ cosmiq.results.Shots.post: field=...
 cosmiq.results.Shots.pre: field=...
 cosmiq.results.Shots.rydberg_density: property
 cosmiq.results.Shots.seed: field=...
+cosmiq.runtime.RefusedError: class
+cosmiq.runtime.RefusedError.__init__: method(code, detail)
+cosmiq.runtime.Stopped: class
+cosmiq.runtime.Stopped.__init__: method(step, committed, sha256)
+cosmiq.runtime.load_checkpoint: function(source)
+cosmiq.runtime.log: function(**fields)
+cosmiq.runtime.runtime: function(target=..., *, max_minutes, include=..., deps=...)
+cosmiq.runtime.steps: function(total, *, state, save_every)
 cosmiq.sample: function(schedule, dt=..., rule=...)
 cosmiq.sampled: function(dt, samples)
 cosmiq.units.MHz: value
