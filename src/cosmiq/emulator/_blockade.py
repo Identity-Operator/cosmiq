@@ -581,13 +581,7 @@ def chebyshev(
     """psi <- exp(-i·sign·(H + shift)·dt) psi for H with spectrum in [lo, hi] (`cheb4`): terms
     to |J_k| < CHEB_TOL. sign = -1 is the exact reverse step."""
     c, r = 0.5 * (hi + lo), 0.5 * (hi - lo) + 1e-9
-    z = r * dt
-    count = int(z + 12 * max(z, 1) ** (1 / 3) + 30)
-    coefficients = bessel_j(count, z)
-    small = np.abs(coefficients) < CHEB_TOL
-    done = small & np.append(small[1:], True)  # J_k and J_{k+1} below the tolerance
-    done[: int(z) + 1] = False
-    last = int(np.argmax(done)) if done.any() else count - 1
+    coefficients, last = series(r * dt)
     j = [float(x) for x in coefficients]
     mi = _FORWARD if sign > 0 else tuple(complex(m).conjugate() for m in _FORWARD)
 
@@ -599,6 +593,18 @@ def chebyshev(
         t0, t1 = t1, matvec(t1).sub_(t1, alpha=c).mul_(2.0 / r).sub_(t0)
         out.add_(t1, alpha=2 * mi[k % 4] * j[k])  # type: ignore[arg-type,unused-ignore]
     return out.mul_(cmath.exp(-1j * sign * (c + shift) * dt))  # type: ignore[arg-type,unused-ignore]
+
+
+def series(z: float) -> tuple[Floats, int]:
+    """`chebyshev`'s coefficients J_0 … J_{count-1}(z) and its last term: the first k past z
+    with J_k and J_{k+1} below CHEB_TOL (the memory guard bounds its terms with it)."""
+    count = int(z + 12 * max(z, 1) ** (1 / 3) + 30)
+    coefficients = bessel_j(count, z)
+    small = np.abs(coefficients) < CHEB_TOL
+    done = small & np.append(small[1:], True)  # J_k and J_{k+1} below the tolerance
+    done[: int(z) + 1] = False
+    last = int(np.argmax(done)) if done.any() else count - 1
+    return coefficients, last
 
 
 def bessel_j(count: int, z: float) -> Floats:

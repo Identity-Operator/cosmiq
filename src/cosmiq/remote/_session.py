@@ -405,8 +405,8 @@ class _Session(ABC):
     def emulator(self, emulator: Emulator) -> None:
         if not isinstance(emulator, Emulator):
             raise TypeError(f"emulator must be a cq.Emulator, not {type(emulator).__name__}")
+        refuse_unverified(emulator)  # first (audit m7), as in `emulator_options`
         refuse_blockade(emulator)
-        refuse_unverified(emulator)
         self._emulator = emulator
 
     @abstractmethod

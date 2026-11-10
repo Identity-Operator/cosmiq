@@ -248,6 +248,8 @@ def test_a_line_per_kind() -> None:
     assert DEFERRED_NOTE not in line(deferred)
     assert line(deferred, flagged=True).endswith(f"; {DEFERRED_NOTE}")
     assert line(deferred).count("fix:") == 1  # an UNTESTED code's alternative isn't added
+    own = line(Hit("ENG_MEMORY", {"why": "one trajectory", "fix": "fewer atoms"}))
+    assert own == "[ENG_MEMORY] one trajectory; fix: fewer atoms"  # a site's own (audit m5)
 
 
 @pytest.mark.parametrize(

@@ -749,8 +749,11 @@ def test_the_budget_counts_what_the_sums_hold(monkeypatch: pytest.MonkeyPatch) -
 
 def test_a_trajectory_that_cant_fit_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     big_rows(monkeypatch, per_row=10**12)
-    with pytest.raises(MemoryError, match=r"one trajectory of 2 atoms needs about.*fix: raise"):
+    with pytest.raises(
+        MemoryError, match=r"one trajectory of 2 atoms needs about.*fix: raise"
+    ) as info:
         Emulator(method="dense", max_memory=10**6).run(program()())
+    assert str(info.value).endswith("; fix: raise max_memory=, or emulate fewer atoms")  # m5
     monkeypatch.setattr(_memory, "default_max_memory", lambda device: 2**20)
     with pytest.raises(MemoryError, match=r"needs about 931\.32 GiB, above the 1\.0 MiB"):
         DENSE.run(program()())

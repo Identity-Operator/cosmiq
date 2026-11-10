@@ -27,19 +27,29 @@ features:
     message names its fix. The errors keep their types (CapabilityError, FormatError,
     MemoryError, RuntimeError), as private subclasses that carry ``codes``.
   - |
-    ``space="blockade"`` has a memory guard: before anything of the subspace's size is
-    allocated, it counts the subspace exactly and estimates the call's bytes, and refuses a
-    call above the budget (``BLK_MEMORY``, a MemoryError), with or without ``unverified=``.
-    ``max_memory=`` is now accepted in ``space="blockade"`` as that budget; the default is
-    half the RAM on the CPU. More than 63 atoms is refused (``BLK_ATOMS_63``).
+    ``space="blockade"`` has a memory guard for the calls that bypassed a refusal through
+    ``unverified=``: before anything of the subspace's size is allocated, it counts the
+    subspace exactly and estimates the call's bytes, and refuses a call above the budget
+    (``BLK_MEMORY``, a MemoryError). A tested call, strict or through an unverified emulator,
+    doesn't meet it and runs as before (D75). ``max_memory=`` is now accepted in
+    ``space="blockade"`` as that budget; the default is half the machine's total RAM or the
+    memory available, whichever is less, on the CPU. The gradient part of the estimate holds
+    one fitted term (the checkpointed graph's bytes per operation). More than 63 atoms is
+    refused (``BLK_ATOMS_63``).
 upgrade:
   - |
     The emulator's refusal messages now start with their code, ``[CODE] ``, and list every
     bypassable blockade refusal of a call in one error, one line each. Code that matched a
     message from its start (``^...``) needs the code first.
   - |
-    ``space="blockade"`` can now refuse a tested cell with ``BLK_MEMORY`` on a machine with
-    little memory; ``max_memory=`` overrides the default budget.
+    The emulator's memory refusals (``[ENG_MEMORY]``, ``[BLK_MEMORY]``, ``[PROBS_LARGE]``) and
+    its two runtime ones (``[BLK_FRAME]``, ``[ENG_CONVERGE]``) now also derive from
+    ``cq.CosmiqError``, so ``except cq.CosmiqError`` catches them where before it didn't. They
+    still derive from ``MemoryError`` and ``RuntimeError``.
+  - |
+    A remote job's ``run_error`` message for a memory refusal loses its ``MemoryError: ``
+    prefix and starts with the code instead (``[ENG_MEMORY] one trajectory ...``), as every
+    refusal that is a ``cq.CosmiqError`` already did.
   - |
     Remote sessions, ``cq.remote.local()``, a run's ``emulator=``, the ``cosmiq.remote``
     PennyLane device (``RemoteError``, code ``unverified_local_only``), the local PennyLane

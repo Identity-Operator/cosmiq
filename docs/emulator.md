@@ -596,8 +596,8 @@ A refusal for lack of evidence means "not shown to be accurate", not "wrong". If
 run such a cell anyway, for a study of your own, say so on the emulator:
 
 ```
-emu = cq.Emulator(space="blockade", unverified="chain 32 scaling study, compared elsewhere")
-result = emu.run(cq.Schedule.from_drive(cq.Register.chain(32, 4.8), cq.Drive(drive)),
+emu = cq.Emulator(space="blockade", unverified="chain 10 study, compared elsewhere")
+result = emu.run(cq.Schedule.from_drive(cq.Register.chain(10, 4.8), cq.Drive(drive)),
                  spec=device, observables=[density()])
 result.report.verified      # False
 result.report.bypassed      # ('BLK_SIZE',)
@@ -730,25 +730,36 @@ Every refusal the emulator raises on purpose has a code (generated from the regi
 
 #### The memory guard
 
-The blockade path has a memory limit of its own (N1, `_blockade_memory`). Before anything of
-the subspace's size is allocated, it counts the subspace exactly (the independent sets of the
-blockade graph, and from them every size the build makes) without building a key, and
-estimates the call's bytes as a sum of bounds: the persistent structure, the build's
-temporaries, one cell's Chebyshev vectors and coefficients, the frame series and the
-distribution (always complex128), the readout per observable, and with a gradient the frame
-series' graph, one saved state per cell, the backward pass's recompute of a cell and the
-checkpointed cells' autograd graph, plus 256 MiB for the runtime. That graph term is the one
-measured allowance: torch's non-reentrant checkpoint keeps every operation's node of every
-cell until the backward pass, and the 6c-1 gate box measured 1.4 to 1.9 KB per operation
-(torch 2.14.1, CPU); the guard counts 4096 bytes for each. Above the budget (`max_memory=`, else half the RAM on the CPU and 80%
-of the free memory on CUDA) the call is refused with `BLK_MEMORY`, naming D_P, the estimate and
-the budget, with or without `unverified=`. It can refuse a tested cell on a small machine;
-`max_memory=` overrides the default. More than 63 atoms is refused first (`BLK_ATOMS_63`: the
-keys are int64).
+A call that bypassed a refusal meets a memory limit of its own (N1, `_blockade_memory`); a
+tested call, strict or through an unverified emulator, doesn't meet it and runs as in 6b (D75).
+Before anything of the subspace's size is allocated, the guard counts the subspace exactly (the
+independent sets of the blockade graph, and from them every size the build makes) without
+building a key, and estimates the call's bytes as a sum of bounds: the persistent structure,
+the build's temporaries, one cell's Chebyshev vectors and coefficients, the frame series and
+the distribution (always complex128), the readout per observable (`probabilities()`' dense
+rows composed by phase: the building row with the earlier rows' results, or the rows'
+concatenation at the end), and with a gradient the frame series' graph, one saved state per
+cell, the backward pass's recompute of the costliest cell and the checkpointed cells' autograd
+graph, plus 256 MiB for the runtime. A cell's Chebyshev terms are bounded from that cell's own
+|Ω| and |Δ_eff|, at the last term `chebyshev` takes at the bounding z, plus a margin of one.
 
-The backward pass's bound assumes every Schrieffer-Wolff denominator is at least κ·Ω·w, which
-the regime check enforces for the first order only; near a third-order (two-photon) resonance a
-gradient run can need more memory than estimated.
+**The graph term is fitted, not derived.** torch's non-reentrant checkpoint keeps every
+operation's node of every cell until the backward pass, which the first derivation missed: at
+the gate's first head the estimate was below the measured peak in 4 of exit 7c's 6 gradient
+cells (chain 16, tri 4x6 and kings 4x6 at batches 1 and 8; for example 0.64 GiB against
+3.27 GiB at chain 16, batch 8). The bytes per operation (`NODE_BYTES`, 4096) were then fitted
+on those 6 gradient cells, from the 1.4 to 1.9 KB the gate box measured per operation (torch
+2.14.1, CPU), and checked against the same peaks. The checks on cells it wasn't fitted on are
+exit 7c's chain 24 gradient and the held-out cells below.
+
+Above the budget (`max_memory=`, else on the CPU half the machine's total RAM or the memory
+available now, whichever is less, and on CUDA 80% of the free memory) the call is refused with
+`BLK_MEMORY`, naming D_P, the estimate and the budget. More than 63 atoms is refused first
+(`BLK_ATOMS_63`: the keys are int64).
+
+The Chebyshev bound assumes every Schrieffer-Wolff denominator is at least κ·Ω·w, which the
+regime check enforces for the first order only; near a third-order (two-photon) resonance a
+gradient run can need more memory than estimated, in its backward pass and in its graph.
 
 #### Checked against the measured peak (exit 7c)
 

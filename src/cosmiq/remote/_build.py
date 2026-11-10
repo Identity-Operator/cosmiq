@@ -248,11 +248,12 @@ def refuse_unverified(emulator: Emulator) -> None:
 
 def emulator_options(emulator: Emulator, target: Target) -> dict[str, Any]:
     """A job's `emulator` section: the options as the box will run them, `precision="auto"`
-    resolved as the box would (double on the CPU, single on CUDA). `space="blockade"` and
-    `unverified=` are refused (`refuse_blockade`, `refuse_unverified`): the section has no
-    field for them."""
-    refuse_blockade(emulator)
+    resolved as the box would (double on the CPU, single on CUDA). `unverified=` and
+    `space="blockade"` are refused (`refuse_unverified` first, audit m7: the hatch opens
+    blockade only, so an unverified emulator is nearly always a blockade one, and it is named
+    for what it is): the section has no field for them."""
     refuse_unverified(emulator)
+    refuse_blockade(emulator)
     options = emulator.options
     precision = options.precision
     if precision == "auto":

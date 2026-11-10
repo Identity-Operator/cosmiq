@@ -558,13 +558,16 @@ class Hit:
 
 def line(hit: Hit, *, flagged: bool = False) -> str:
     """The hit's line: `[CODE] <message>`, the measured value against the rule (FAILED), the fix
-    (a hard kind), and with `flagged` (through an unverified emulator) the deferred note."""
+    (a hard kind: the registry's alternative, or the site's own `fix=` detail where the
+    registry's doesn't apply there), and with `flagged` (through an unverified emulator) the
+    deferred note."""
     refusal = REFUSALS[hit.code]
     text = f"[{refusal.code}] {refusal.message.format(**hit.detail)}"
     if refusal.kind == "FAILED":
         text += f": measured {refusal.measured!r} against the rule {refusal.rule!r}"
-    if refusal.kind in HARD_KINDS and refusal.alternative:
-        text += f"; fix: {refusal.alternative}"
+    fix = hit.detail.get("fix", refusal.alternative)
+    if refusal.kind in HARD_KINDS and fix:
+        text += f"; fix: {fix}"
     if refusal.deferred and flagged:
         text += f"; {DEFERRED_NOTE}"
     return text

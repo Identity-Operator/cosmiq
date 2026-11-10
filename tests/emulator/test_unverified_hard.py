@@ -228,7 +228,7 @@ HARD: list[tuple[str, Callable[[pytest.MonkeyPatch], Callable[[], Any]]]] = [
     ),
     ("BLK_DT_GRID", plain(lambda: blockade().run(chain(8), spec=REF, dt=0.03))),
     ("BLK_FRAME", frame_unconverged),
-    ("BLK_MEMORY", plain(lambda: blockade(max_memory=10**6).run(chain(8), spec=REF))),
+    ("BLK_MEMORY", plain(lambda: blockade(max_memory=10**6).run(chain(10), spec=REF))),
     ("DM_SIZE", plain(lambda: full(method="density_matrix").run(short(13), spec=REF))),
     (
         "DM_GRAD_SIZE",
@@ -353,7 +353,8 @@ def test_a_hard_code_stays_hard(
     text = str(error)
     lines = text.splitlines()
     if refusal.alternative and refusal.kind != "UNTESTED":
-        assert f"; fix: {refusal.alternative}" in text
+        own = [h.detail["fix"] for h in error.hits if h.code == code and "fix" in h.detail]
+        assert f"; fix: {own[0] if own else refusal.alternative}" in text  # a site's own (m5)
     if refusal.deferred:
         assert any(line.startswith(f"[{code}]") and line.endswith(DEFERRED_NOTE) for line in lines)
     hard = [c for c in error.codes if not REFUSALS[c].bypassable]

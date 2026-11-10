@@ -769,7 +769,8 @@ class Emulator(torch.nn.Module):
                 f"one trajectory of {n_atoms} atoms needs about {_size(need(1))}, above the "
                 f"{_size(max(budget, 0))} budget{single}"
             )
-            refuse("ENG_MEMORY", why=why)
+            # A smaller batch can't help a single trajectory (audit m5).
+            refuse("ENG_MEMORY", why=why, fix="raise max_memory=, or emulate fewer atoms")
         low, high = 1, total  # need(low) fits, need(high) doesn't
         while high - low > 1:
             middle = (low + high) // 2

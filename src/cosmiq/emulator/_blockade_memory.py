@@ -2,6 +2,8 @@
 allocated, count the subspace, estimate the bytes of the whole call, and refuse it as LIMIT
 (BLK_MEMORY) above the budget, so that a large run is refused instead of killed by the OS.
 A register of more than 63 atoms is refused first (BLK_ATOMS_63): the keys are int64 bit masks.
+The guard runs only for a call that bypassed a refusal through `unverified=` (D75): a tested
+call, strict or through an unverified emulator, runs as in 6b, with no guard.
 
 **The counts.** Every size `_blockade.Subspace` builds is counted here exactly, from the
 blockade graph G (the geometry's edges), by a dynamic program over the atoms whose state is the
@@ -63,9 +65,11 @@ allowance (N). A sum, not a max: every transient is counted as if it lived the w
 - **R, the readout:** per observable asked (a projector per bitstring), chunks of
   min(D_P + D_Q, 2^21) x N float64 arrays (3 at once for densities and correlations, 5 for a
   projector); `probabilities()`'s dense 2^N arrays (2 while it's built, 5 through the readout
-  map of T3 errors; the results, 2 per row); the shots' draws and labels. A row reads them one
-  after another, so their temporaries peak one at a time; with a gradient, every chunk the
-  graph saves (1, 2 and 3 per chunk) stays until the backward pass, for every row.
+  map of T3 errors, the row's result among them, with the earlier rows' results; one per row
+  while anything else peaks; 2 per row at the rows' concatenation); the shots' draws and
+  labels. A row reads them one after another, so their temporaries peak one at a time; with a
+  gradient, every chunk the graph saves (1, 2 and 3 per chunk) stays until the backward pass,
+  for every row.
 - **F, the frame series with a gradient:** FRAME_TERMS (80) terms of 2·(D_P + D_Q)·16 bytes per
   row (each term saves its input vectors and its gathered couplings, N_S1 <= 2·D_Q), the
   couplings' graph and the distribution kept per row, and one term's backward temporaries.
@@ -75,36 +79,46 @@ allowance (N). A sum, not a max: every transient is counted as if it lived the w
   term's input and its drive), twice `coefficients`' temporaries for its graph and their
   gradients, and the sparse product's backward (a gather of the gradient and of the vector per
   nonzero, their product and its real part, the cached row indices, the accumulated value
-  gradient). K = z + 12·z^(1/3) + 30, z = r·dt, `chebyshev`'s count, with r bounded from the
-  drives: half the spread of the diagonal (the non-blockaded pairs' V, the local detuning, the
-  detuning times N, both signs) plus the drive's Gershgorin radius plus 3·N·Ω·w/(4κ) for the
-  Schrieffer-Wolff terms. That last allowance takes every Schrieffer-Wolff denominator to be at
-  least κ·Ω·w, which the regime check enforces for the first order (it runs before anything is
-  allocated) but nothing enforces for the third: near a two-photon resonance a cell may need
-  more terms, and its backward pass more memory, than this bound.
+  gradient), for the cell with the most terms. A cell's K is `chebyshev`'s last term at z, plus
+  TERM_MARGIN, z = r·dt, with r bounded from that cell's own |Ω| and |Δ_eff|: half the spread
+  of the diagonal (the non-blockaded pairs' V, the local detuning, the detuning times the
+  largest independent set, both signs) plus the drive's Gershgorin radius plus 3·N·Ω·w/(4κ) for
+  the Schrieffer-Wolff terms. That last allowance takes every Schrieffer-Wolff denominator to be
+  at least κ·Ω·w, which the regime check enforces for the first order (it runs before anything
+  is allocated) but nothing enforces for the third: near a two-photon resonance a cell may need
+  more terms, and its backward pass and graph more memory, than this bound.
 - **N, the checkpointed cells' autograd graph with a gradient:** the non-reentrant checkpoint
   keeps every node of every cell until the backward pass (it drops only the saved tensors'
-  data): per row, n_cells x (K x (3·N + 8) + 64) operations (a `matvec` is a gather, a product
-  and a sum per atom and 5 more, and each term 3 in-place updates and a sum), and the frame
-  series' 80 x 16, at `NODE_BYTES` (4096) each. This term is measured, not derived: the 6c-1
-  gate box measured 1.4 to 1.9 KB per operation (torch 2.14.1, CPU), and 4096 is about twice
-  the largest. K is bounded with the largest independent set in place of N.
+  data): per row, the sum over its cells of K x (3·N + 8) + 64 operations (a `matvec` is a
+  gather, a product and a sum per atom and 5 more, and each term 3 in-place updates and a
+  sum), and the frame series' 80 x 16, at `NODE_BYTES` (4096) each. This term is fitted, not
+  derived: without it the derived estimate was below the measured peak in 4 of exit 7c's 6
+  gradient cells (chain 16, tri 4x6 and kings 4x6 at batches 1 and 8), so NODE_BYTES was
+  fitted on those 6 cells (from the 1.4 to 1.9 KB per operation the gate box measured on chain
+  8, chain 16 and kings 4x6, torch 2.14.1, CPU) and then checked against the same peaks. The
+  cells it wasn't fitted on are exit 7c's chain 24 gradient and D75's held-out check
+  (bench/stage6c/results.md).
 - **The runtime:** 256 MiB for the call's first use of torch's kernels, its threads and the
   allocator's arenas (the measured peak is RSS, contracts C8 exit 7c).
 
-**The budget** is `max_memory=`, else `_memory.default_max_memory(device)`: half the machine's
-RAM on the CPU, 80% of the free memory on CUDA. Exit 7c measures estimate against peak RSS on
-the gate box; the ratio is reported, not a rule.
+**The budget** is `max_memory=`, else `default_budget(device)`: on the CPU half the machine's
+total RAM or the memory available now, whichever is less; on CUDA 80% of the free memory.
+Exit 7c measures estimate against peak RSS on the gate box; the ratio is reported, not a rule.
 """
 
 import math
+import os
+import sys
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
+import torch
 
 from cosmiq._errors import refuse
 from cosmiq.emulator import _blockade as engine
+from cosmiq.emulator import _memory
 from cosmiq.emulator._blockade_envelope import Shape
 
 MAX_ATOMS = 63
@@ -122,18 +136,51 @@ SW_ALLOWANCE = 3
 NODE_BYTES = 4096
 """Bytes per autograd operation a checkpointed cell keeps until the backward pass: the
 non-reentrant checkpoint drops its tensors' data but keeps every node and saved-tensor
-record. Measured on the 6c-1 gate box (torch 2.14.1, CPU): 1.4 to 1.9 KB per operation on
-chain 8 and 16 and kings 4x6 gradient rows (bench/stage6c/node_probe.py); this is about twice
-the largest."""
+record. Fitted, not derived (the module docstring): the 6c-1 gate box measured 1.4 to 1.9 KB
+per operation on chain 8 and 16 and kings 4x6 gradient rows (bench/stage6c/node_probe.py,
+torch 2.14.1, CPU), and this, about twice the largest, was checked against the same exit 7c
+gradient cells it was fitted on."""
 MATVEC_OPS = 3
 """Autograd operations per atom in one `matvec` (a gather, a product, a sum), plus 8 per term
 (the diagonal and off-diagonal products, the recurrence's in-place updates, the sum)."""
+TERM_MARGIN = 2
+"""K = `_blockade.series`' last term at the bounding z, plus this: the terms k = 0 … last, and
+one more for rounding at the CHEB_TOL threshold (J_k(z) grows with z for k > z, so a cell with
+a smaller z stops no later; J_{last+2} is further below the tolerance than J_{last+1})."""
+MEMINFO = Path("/proc/meminfo")
+"""Where Linux says how much memory a new allocation can take (MemAvailable)."""
 
 
 def atoms(shape: Shape) -> None:
     """BLK_ATOMS_63: a register of more than 63 atoms (step 4 of contracts C7)."""
     if shape.n > MAX_ATOMS:
         refuse("BLK_ATOMS_63", shape=shape.name, n=shape.n)
+
+
+def available() -> int:
+    """The memory a new allocation can take now: Linux's MemAvailable, else the free pages
+    (SC_AVPHYS_PAGES), else sys.maxsize when the OS says neither."""
+    try:
+        for line in MEMINFO.read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) * 1024
+    except OSError:
+        pass
+    try:
+        return int(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_AVPHYS_PAGES"))
+    except (AttributeError, ValueError, OSError):
+        return sys.maxsize
+
+
+def default_budget(device: torch.device) -> int:
+    """The guard's budget without `max_memory=` (audit m3): on CUDA 80% of the free memory
+    (`_memory.default_max_memory`); on the CPU half the machine's total RAM or the memory
+    available now, whichever is less, so a loaded machine refuses instead of swapping. The
+    full space keeps `_memory.default_max_memory` (its engine choices assume a fixed one)."""
+    budget = _memory.default_max_memory(device)
+    if device.type == "cuda":
+        return budget
+    return min(budget, available())
 
 
 # --- the counts -------------------------------------------------------------------------------
@@ -296,25 +343,68 @@ def _second(g: _Graph, p: int, r: int) -> tuple[int, int, int]:
 # --- the estimate -----------------------------------------------------------------------------
 
 
-def chebyshev_terms(
-    geometry: engine.Geometry, omega: float, detuning: float, dt: float, largest: int | None = None
-) -> int:
-    """K, an upper bound of `chebyshev`'s terms in a cell with |Ω| <= omega and |Δ_eff| <=
-    detuning (the module docstring's bound of r, under its Schrieffer-Wolff assumption).
-    `largest` is the largest independent set (a configuration's population), N by default."""
+@dataclass(frozen=True)
+class _Spectrum:
+    """The drive-free parts of the bound of r (the module docstring): the non-blockaded pairs'
+    V plus the local detuning, the largest weight, N, and the most atoms a configuration
+    excites."""
+
+    fixed: float
+    w: float
+    n: int
+    most: int
+
+
+def _spectrum(geometry: engine.Geometry, largest: int | None) -> _Spectrum:
     n = geometry.n
-    most = n if largest is None else largest
     edges = set(geometry.edges)
     free_v = sum(
         float(geometry.V[i, j]) for i in range(n) for j in range(i + 1, n) if (i, j) not in edges
     )
     local = float(abs(geometry.dloc).sum())
-    w = float(np.max(geometry.weights))
-    spread = free_v + local + 2.0 * detuning * most
-    drive = 0.5 * omega * w * n  # a configuration flips to at most N others
-    sw = SW_ALLOWANCE * n * omega * w / (4.0 * engine.KAPPA)
+    most = n if largest is None else largest
+    return _Spectrum(free_v + local, float(np.max(geometry.weights)), n, most)
+
+
+def _terms(s: _Spectrum, omega: float, detuning: float, dt: float) -> int:
+    spread = s.fixed + 2.0 * detuning * s.most
+    drive = 0.5 * omega * s.w * s.n  # a configuration flips to at most N others
+    sw = SW_ALLOWANCE * s.n * omega * s.w / (4.0 * engine.KAPPA)
     z = (0.5 * spread + drive + sw + 1e-9) * dt
-    return int(z + 12 * max(z, 1) ** (1 / 3) + 30)
+    _, last = engine.series(z)
+    return last + TERM_MARGIN
+
+
+def chebyshev_terms(
+    geometry: engine.Geometry, omega: float, detuning: float, dt: float, largest: int | None = None
+) -> int:
+    """K, an upper bound of the terms `chebyshev` takes in a cell with |Ω| <= omega and
+    |Δ_eff| <= detuning: the module docstring's bound z of r·dt (under its Schrieffer-Wolff
+    assumption), then `_blockade.series`' last term at z, and TERM_MARGIN. `largest` is the
+    largest independent set (a configuration's population), N by default."""
+    return _terms(_spectrum(geometry, largest), abs(omega), abs(detuning), dt)
+
+
+def cell_terms(
+    geometry: engine.Geometry,
+    omega: float | engine.Floats,
+    detuning: float | engine.Floats,
+    dt: float,
+    batch: int,
+    n_cells: int,
+    largest: int | None = None,
+) -> tuple[int, int]:
+    """(K summed over every row's cells, the largest K), each cell's K from its own |Ω| and
+    |Δ_eff| (audit M3). `omega` and `detuning` are [batch, n_cells] arrays, or a float for
+    every cell."""
+    s = _spectrum(geometry, largest)
+    om = np.broadcast_to(np.abs(np.asarray(omega, dtype=np.float64)), (batch, n_cells))
+    de = np.broadcast_to(np.abs(np.asarray(detuning, dtype=np.float64)), (batch, n_cells))
+    pairs, inverse = np.unique(
+        np.stack([om.reshape(-1), de.reshape(-1)], 1), axis=0, return_inverse=True
+    )
+    ks = np.array([_terms(s, float(a), float(b), dt) for a, b in pairs], dtype=np.int64)
+    return int(ks[inverse.reshape(-1)].sum()), int(ks.max(initial=0))
 
 
 def estimate_bytes(
@@ -327,17 +417,18 @@ def estimate_bytes(
     grad: bool,
     itemsize: int,
     dt: float,
-    omega: float,
-    detuning: float,
+    omega: float | engine.Floats,
+    detuning: float | engine.Floats,
     kinds: Iterable[str] = ("density",),
     shots: int | None = None,
     maps: bool = True,
     counted: Counts | None = None,
 ) -> int:
     """The bytes a call would need: S + T + W + L + R + F + G + B + N and the runtime (the module
-    docstring). `omega` and `detuning` are the call's largest |Ω| and |Δ_eff| (B's K), `kinds`
-    the observables' kinds (a projector once per bitstring), `itemsize` the state's (16
-    complex128, 8 complex64), `maps` whether readout errors map the distribution."""
+    docstring). `omega` and `detuning` are every row's cells' |Ω| and |Δ_eff|, [batch, n_cells]
+    (K per cell, for B and N), or a float bounding every cell; `kinds` the observables' kinds
+    (a projector once per bitstring), `itemsize` the state's (16 complex128, 8 complex64),
+    `maps` whether readout errors map the distribution."""
     parts = categories(
         shape,
         geometry,
@@ -367,8 +458,8 @@ def categories(
     grad: bool,
     itemsize: int,
     dt: float,
-    omega: float,
-    detuning: float,
+    omega: float | engine.Floats,
+    detuning: float | engine.Floats,
     kinds: Iterable[str] = ("density",),
     shots: int | None = None,
     maps: bool = True,
@@ -421,10 +512,10 @@ def categories(
             + (3 * 16 + 24) * s1
         )
         saved = batch * (n_cells + 2) * d1 * itemsize
-        k = chebyshev_terms(geometry, omega, detuning, dt, c.largest or None)
-        graph = batch * n_cells * (k * (MATVEC_OPS * n + 8) + 64) * NODE_BYTES
+        total, k = cell_terms(geometry, omega, detuning, dt, batch, n_cells, c.largest or None)
+        graph = (total * (MATVEC_OPS * n + 8) + batch * n_cells * 64) * NODE_BYTES
         graph += batch * engine.FRAME_TERMS * 16 * NODE_BYTES  # the frame series' nodes
-        backward = k * 2 * d1 * itemsize + 2 * coefficients
+        backward = k * 2 * d1 * itemsize + 2 * coefficients  # the costliest cell's recompute
         backward += (3 * itemsize + 24) * nnz + 4 * d1 * itemsize
     return {
         "S": persistent,
@@ -503,7 +594,11 @@ def _readout(
 ) -> int:
     """R: the readout's bytes (the module docstring). Without a gradient a row's observables
     are read one after another, so their chunks' temporaries peak one at a time; what each row
-    keeps (and, with a gradient, every chunk its graph saves) adds up."""
+    keeps (and, with a gradient, every chunk its graph saves) adds up. `probabilities()`'s
+    dense rows are composed by phase (audit M4): while a row's distribution is built (2 dense
+    arrays, 5 through the readout map of T3 errors, its own result among them) the earlier
+    rows' results are kept, at most batch - 1; while any other temporary peaks, at most
+    batch; and the rows' concatenation at the end holds 2 per row."""
     arrays = {"density": 3, "correlation": 3, "projector": 5}
     """float64 [chunk, N] arrays at once: the bits and their products (`SparseReadout`)."""
     graph = {"density": 1, "correlation": 2, "projector": 3}
@@ -511,10 +606,6 @@ def _readout(
     dense = 8 << n
     peaks = [arrays.get(kind, 0) * chunk * n * 8 for kind in kinds]
     kept = 2 * batch * (n + n * n) * 8  # the expectations, and their concatenation
-    if "probabilities" in kinds:
-        # The dense distribution and its index_add, the index; the readout map's loop.
-        peaks.append((5 if maps else 2) * dense + 32 * size)
-        kept += 2 * batch * dense
     if shots is not None:
         peaks.append(8 * shots * (1 + 2 * n) + 16 * size + 40 * shots + 30 * shots * n)
         kept += 3 * batch * shots * n
@@ -523,7 +614,12 @@ def _readout(
         kept += batch * sum(graph.get(kind, 0) for kind in kinds) * chunks * chunk * n * 8
         if "probabilities" in kinds:
             kept += batch * (n + 2) * dense
-    return max([0, *peaks]) + kept
+    held = max([0, *peaks])
+    if "probabilities" in kinds:
+        # The dense distribution and its index_add, the index; the readout map's loop.
+        built = (5 if maps else 2) * dense + 32 * size
+        held = max(held + batch * dense, built + (batch - 1) * dense, 2 * batch * dense)
+    return held + kept
 
 
 def check(
@@ -536,8 +632,8 @@ def check(
     grad: bool,
     itemsize: int,
     dt: float,
-    omega: float,
-    detuning: float,
+    omega: float | engine.Floats,
+    detuning: float | engine.Floats,
     kinds: Iterable[str],
     shots: int | None,
     maps: bool = True,

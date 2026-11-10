@@ -52,9 +52,12 @@ def test_every_session_path_refuses_an_unverified_emulator() -> None:
             attempt()
         assert info.value.code == UNVERIFIED
         assert "fix: run that Emulator here" in str(info.value)
-    with pytest.raises(RemoteError) as both:  # blockade's own refusal comes first
+    with pytest.raises(RemoteError) as both:  # unverified= is named first (audit m7)
         local(emulator=blockade)
-    assert both.value.code == "blockade_local_only"
+    assert both.value.code == UNVERIFIED
+    with pytest.raises(RemoteError) as strict:  # a strict blockade emulator: its own refusal
+        local(emulator=Emulator(space="blockade"))
+    assert strict.value.code == "blockade_local_only"
     assert box.emulator.unverified is None  # the refused emulator wasn't kept
     assert box.run(small(), observables=[density()]).expectations["density"].shape == (1, 2)
 

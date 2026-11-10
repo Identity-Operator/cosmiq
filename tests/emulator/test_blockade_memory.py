@@ -1,10 +1,14 @@
 """N1, the blockade memory guard (Stage 6c-1, contracts C7; exits 7a, 7b and 7d): the subspace
 counted without building it, every size the build makes counted exactly or bounded, a request
 above the budget refused before anything of the subspace's size is allocated, and every
-allowed 6b CPU cell within a 24 GiB budget. Exit 7c (the estimate against the measured peak
-RSS) runs on the gate box: bench/stage6c/memory_peaks.py."""
+allowed 6b CPU cell within a 24 GiB budget. Since D75 the guard meets only a call that
+bypassed a refusal: a tested call, strict or unverified, runs as in 6b. Exit 7c and D75's
+held-out check (the estimate against the measured peak RSS) run on the gate box:
+bench/stage6c/memory_peaks.py."""
 
 import math
+import sys
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -12,9 +16,18 @@ import pytest
 import torch
 
 import cosmiq as cq
+from cosmiq import UnverifiedWarning
 from cosmiq._errors import CapabilityRefusal, MemoryRefusal
 from cosmiq.devices import get
-from cosmiq.emulator import Emulator, _provenance, correlation, density, probabilities, projector
+from cosmiq.emulator import (
+    Emulator,
+    _memory,
+    _provenance,
+    correlation,
+    density,
+    probabilities,
+    projector,
+)
 from cosmiq.emulator import _blockade as engine
 from cosmiq.emulator import _blockade_envelope as env
 from cosmiq.emulator import _blockade_memory as memory
@@ -178,21 +191,102 @@ def test_the_estimate_grows_with_what_is_asked() -> None:
     assert memory._readout(4, 0, 0, ["density"], 1, None, True) == 2 * (4 + 16) * 8
 
 
-def test_the_chebyshev_count_bounds_the_engines() -> None:
-    """K from the drives' bound: at least the terms `chebyshev` takes on a tested cell."""
+def test_the_chebyshev_terms_bound_each_cells() -> None:
+    """K per cell from that cell's |Ω| and |Δ_eff| (audit M3): at least the terms `chebyshev`
+    takes in it (J_0 ... J_last), with N or the largest independent set."""
     s = shape("chain", 1, 8)
     g = geometry(s)
     sub = engine.Subspace(g)
-    taken = 0
-    for om, de in ((OM, -40.0), (OM, DM), (OM / 2, 50.0)):
+    largest = memory.counts(s, g).largest
+    assert 0 < largest < s.n
+    for om, de in ((OM, -40.0), (OM, DM), (OM / 2, 50.0), (0.0, 10.0), (1.0, 0.0)):
         d, w = sub.coefficients(om, de)
         lo, hi = sub.bounds(om, d, w)
-        z = (0.5 * (hi - lo) + 1e-9) * env.DT
-        taken = max(taken, int(z + 12 * max(z, 1) ** (1 / 3) + 30))
-    assert memory.chebyshev_terms(g, OM, DM, env.DT) >= taken
+        taken = engine.series((0.5 * (hi - lo) + 1e-9) * env.DT)[1] + 1
+        assert memory.chebyshev_terms(g, om, abs(de), env.DT, largest) >= taken
+        assert memory.chebyshev_terms(g, om, de, env.DT) >= taken
     lone = engine.Geometry([[0.0, 0.0]], [[0.0, 0.0]], 4.8, 4.8, env.C6)
-    assert memory.chebyshev_terms(lone, 0.0, 0.0, env.DT) == 30 + 12
+    assert memory.chebyshev_terms(lone, 0.0, 0.0, env.DT) == (
+        engine.series(1e-9 * env.DT)[1] + memory.TERM_MARGIN
+    )
     assert memory.counts(shape("chain", 1, 1), lone).dp == 2
+
+
+def test_the_summed_terms_bound_a_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`cell_terms` over a run's own cells: at least the terms its `chebyshev` calls took, in
+    sum and in the costliest cell; a float bounds every cell the same."""
+    taken: list[int] = []
+    real = engine.series
+
+    def counting(z: float) -> Any:
+        out = real(z)
+        taken.append(out[1] + 1)
+        return out
+
+    monkeypatch.setattr(engine, "series", counting)
+    schedule = chain(8)
+    Emulator(space="blockade").run(schedule, spec=REF, observables=[density()])
+    monkeypatch.undo()
+    samples = schedule.sample(env.DT)
+    n_cells = int(samples.t.shape[0])
+    assert len(taken) == n_cells
+    s = shape("chain", 1, 8)
+    g = geometry(s)
+    largest = memory.counts(s, g).largest
+    om, de = samples.amplitude.abs().numpy(), samples.detuning.abs().numpy()
+    total, most = memory.cell_terms(g, om, de, env.DT, 1, n_cells, largest)
+    assert total >= sum(taken)
+    assert most >= max(taken)
+    flat, peak = memory.cell_terms(g, OM, DM, env.DT, 2, n_cells, largest)
+    assert (
+        flat
+        == 2 * n_cells * peak
+        == 2 * n_cells * memory.chebyshev_terms(g, OM, DM, env.DT, largest)
+    )
+    assert flat >= 2 * total
+
+
+def test_the_readout_composes_its_dense_rows_by_phase() -> None:
+    """probabilities()' rows (audit M4): the building row with the earlier rows' results, or
+    every row's beside another temporary, or the concatenation's two per row."""
+    n, size = 10, 100
+    dense = 8 << n
+    for batch in (1, 3):
+        kept = 2 * batch * (n + n * n) * 8
+        for maps, built in ((True, 5), (False, 2)):
+            got = memory._readout(n, size, 0, ["probabilities"], batch, None, False, maps)
+            phases = (batch * dense, built * dense + 32 * size + (batch - 1) * dense)
+            assert got == max(*phases, 2 * batch * dense) + kept
+    big = memory._readout(n, size, 4096, ["projector", "probabilities"], 3, None, False, False)
+    assert big == 5 * 4096 * n * 8 + 3 * dense + 2 * 3 * (n + n * n) * 8
+
+
+def test_the_default_budget_is_the_smaller_of_half_the_ram_and_whats_free(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Audit m3: on the CPU, half the machine's RAM or the memory available now."""
+    cpu, cuda = torch.device("cpu"), torch.device("cuda")
+    assert 0 < memory.default_budget(cpu) <= _memory.default_max_memory(cpu)
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text("MemTotal:       1000 kB\nMemAvailable:    600 kB\n")
+    monkeypatch.setattr(memory, "MEMINFO", meminfo)
+    monkeypatch.setattr(_memory, "default_max_memory", lambda device: 10**12)
+    assert memory.available() == memory.default_budget(cpu) == 600 * 1024
+    monkeypatch.setattr(_memory, "default_max_memory", lambda device: 1000)
+    assert memory.default_budget(cpu) == 1000
+    assert memory.default_budget(cuda) == 1000  # 80% of the free CUDA memory, as before
+    pages = {"SC_PAGE_SIZE": 4096, "SC_AVPHYS_PAGES": 3}
+    monkeypatch.setattr(memory.os, "sysconf", lambda name: pages[name])
+    meminfo.write_text("MemTotal:       1000 kB\n")  # no MemAvailable: the free pages
+    assert memory.available() == 3 * 4096
+    monkeypatch.setattr(memory, "MEMINFO", tmp_path / "missing")
+    assert memory.available() == 3 * 4096
+
+    def unsaid(name: str) -> int:
+        raise ValueError(name)
+
+    monkeypatch.setattr(memory.os, "sysconf", unsaid)
+    assert memory.available() == sys.maxsize
 
 
 # --- exit 7b: refused before anything is allocated -------------------------------------------
@@ -227,22 +321,43 @@ def untouched(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 def test_over_the_budget_is_refused_before_any_allocation(untouched: list[str]) -> None:
+    """Exit 7b under D75: strict, a size outside the table is refused as BLK_SIZE before the
+    guard; through the hatch, BLK_MEMORY, before anything is allocated or counted."""
     before = _provenance.unverified_bypass_count()
     strict = Emulator(space="blockade", max_memory=10**6)
-    with pytest.raises(
-        MemoryRefusal, match=r"^\[BLK_MEMORY\] chain 8: the blockade run needs about"
-    ):
-        strict.run(chain(8), spec=REF, observables=[density()])
+    with pytest.raises(CapabilityRefusal) as refused:
+        strict.run(chain(32), spec=REF, observables=[density()])
+    assert refused.value.codes == ("BLK_SIZE",)
     unverified = Emulator(space="blockade", max_memory=10**6, unverified="a scaling study")
     with pytest.raises(MemoryError) as info:
         unverified.run(chain(32), spec=REF, observables=[density()])
     text = str(info.value)
+    assert text.startswith("[BLK_MEMORY] chain 32: the blockade run needs about")
     assert "(D_P = 5702887)" in text
     assert "above the 1000000-byte memory budget; fix: max_memory=" in text
     assert text.splitlines()[-1] == "not bypassable by unverified=: BLK_MEMORY"
     assert untouched == []
     assert _provenance.unverified_bypass_count() == before  # refused before the point of record
     assert unverified.last_report is None
+
+
+def test_a_tested_call_never_meets_the_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    """D75: strict or through an unverified emulator, a tested call runs as in 6b, whatever
+    max_memory= says, and its report has no guard note."""
+    plain = Emulator(space="blockade").run(chain(8), spec=REF, observables=[density()])
+
+    def never(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the guard ran")
+
+    monkeypatch.setattr(memory, "check", never)
+    monkeypatch.setattr(memory, "counts", never)
+    for unverified in (None, "a study"):
+        emulator = Emulator(space="blockade", max_memory=1, unverified=unverified)
+        result = emulator.run(chain(8), spec=REF, observables=[density()])
+        assert result.report.verified
+        assert torch.equal(result.expectations["density"], plain.expectations["density"])
+        assert result.report.notes == plain.report.notes
+        assert not any("memory guard" in note for note in result.report.notes)
 
 
 def test_more_than_63_atoms_is_refused(untouched: list[str]) -> None:
@@ -287,8 +402,10 @@ CELLS = allowed_cells()
 
 
 def test_every_allowed_cpu_cell_passes_the_guard_at_24_gib() -> None:
-    """Noiseless, batch 1, every observable the cell allows (probabilities() where its 2 GiB
-    refusal lets it run, N <= 28) and 1,000 shots, or class f's density gradient."""
+    """Batch 1, every observable the cell allows (probabilities() where its 2 GiB refusal lets
+    it run, N <= 28) and 1,000 shots, or class f's density gradient, with and without T3
+    readout errors (audit M4). Since D75 the guard doesn't meet these calls; this bounds what
+    it would estimate for one that also bypassed something."""
     assert len(CELLS) == 77
     for s, cell, level in CELLS:
         g = geometry(s)
@@ -298,30 +415,33 @@ def test_every_allowed_cpu_cell_passes_the_guard_at_24_gib() -> None:
         if level == env.ALL and not grad:
             kinds = ["density", "correlation", "projector"] + (["probabilities"] * (s.n <= 28))
             shots = 1000
-        memory.check(
-            s,
-            g,
-            budget=BUDGET,
-            batch=1,
-            n_cells=200,
-            grad=grad,
-            itemsize=16,
-            dt=env.DT,
-            omega=OM,
-            detuning=DM,
-            kinds=kinds,
-            shots=shots,
-            maps=False,
+        for maps in (False, True):
+            memory.check(
+                s,
+                g,
+                budget=BUDGET,
+                batch=1,
+                n_cells=200,
+                grad=grad,
+                itemsize=16,
+                dt=env.DT,
+                omega=OM,
+                detuning=DM,
+                kinds=kinds,
+                shots=shots,
+                maps=maps,
+            )
+
+
+def test_the_guard_notes_a_call_that_bypassed() -> None:
+    with pytest.warns(UnverifiedWarning):
+        result = Emulator(space="blockade", unverified="chain 10").run(
+            chain(10),
+            spec=REF,
+            observables=[density(), correlation(), probabilities(), projector("1010101010")],
+            shots=10,
         )
-
-
-def test_the_guard_passes_a_tested_run_and_notes_it() -> None:
-    result = Emulator(space="blockade").run(
-        chain(8),
-        spec=REF,
-        observables=[density(), correlation(), probabilities(), projector("10101010")],
-        shots=10,
-    )
+    assert result.report.bypassed == ("BLK_SIZE",)
     notes = " ".join(result.report.notes)
     assert "memory guard (N1): about " in notes
     assert "bytes estimated for this call, within the " in notes

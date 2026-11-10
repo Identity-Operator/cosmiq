@@ -7,10 +7,12 @@ A run, in the order of Stage 6c-1's contracts C7:
    each batch row's program (`classify`), its cell (`allowed`), the observables the cell
    supports, and for a gradient run class f's knots;
 3. closes the call's `Checks`: a strict emulator raises every bypassable refusal met so far in
-   one error; an unverified one (`Emulator(..., unverified="reason")`) goes on past them;
+   one error; an unverified one (`Emulator(..., unverified="reason")`) goes on past them. Then
+   the readout's own refusals: a projector's length, PROBS_LARGE;
 4. refuses more than 63 atoms (BLK_ATOMS_63);
-5. builds the geometry (N² couplings, no keys) and the memory guard (`_blockade_memory`): the
-   subspace counted, the call's bytes estimated, BLK_MEMORY above the budget;
+5. builds the geometry (N² couplings, no keys) and, for a call that bypassed a refusal only
+   (D75), the memory guard (`_blockade_memory`): the subspace counted, the call's bytes
+   estimated, BLK_MEMORY above the budget;
 6. for every batch row, before any row runs, refuses a program that fails the regime check
    (κ = 10) or whose phase step fails the 1e-4 jump rule. This is the point of record: a call
    that bypassed a refusal is counted and warned about here (`_provenance.bypassed`);
@@ -39,7 +41,7 @@ from cosmiq._wire import ScheduleData
 from cosmiq.devices._spec import DeviceSpec
 from cosmiq.emulator import _blockade as engine
 from cosmiq.emulator import _blockade_envelope as envelope
-from cosmiq.emulator import _blockade_memory, _memory, _provenance
+from cosmiq.emulator import _blockade_memory, _provenance
 from cosmiq.emulator._contracts import EngineInfo, EngineOptions
 from cosmiq.emulator._noise import NoiseModel, Value, child_seed, uniforms
 from cosmiq.emulator._observables import (
@@ -51,6 +53,7 @@ from cosmiq.emulator._observables import (
     _nonzero,
     _Probabilities,
     _Projector,
+    refuse_large,
 )
 from cosmiq.emulator._report import EmulationReport
 from cosmiq.results import GROUND, RYDBERG, Shots
@@ -83,7 +86,7 @@ _KINDS: tuple[tuple[type[Observable], str], ...] = (
 
 def check_options(options: EngineOptions, samples_only: bool, blockade: object) -> None:
     """The constructor's options that space='blockade' runs with: the tested ones. max_memory=
-    is the memory guard's budget (contracts C7)."""
+    is the memory guard's budget (contracts C7), for the calls that meet it (D75)."""
     if blockade not in (None, "kings"):
         raise FormatError(f"blockade must be None or 'kings', not {blockade!r}")
     fixed = {"method": options.method, "backend": options.backend}
@@ -180,9 +183,12 @@ def run(
     if grad:
         for p in programs:
             envelope.check_gradient(schedule, p, checks)
-    # 3. Strict: every bypassable refusal met so far, in one error. Unverified: go on.
+    # 3. Strict: every bypassable refusal met so far, in one error. Unverified: go on. Then
+    # the readout's own refusals, still before the guard and the point of record (audit m1).
     hits = checks.close()
-    # 4.-5. 63 atoms; the geometry (N² couplings, no keys) and the memory guard.
+    _check_readout(chosen, shape.n)
+    # 4.-5. 63 atoms; the geometry (N² couplings, no keys) and, for a call that bypassed a
+    # refusal only (D75), the memory guard.
     _blockade_memory.atoms(shape)
     if samples is None:
         samples = schedule.sample(step)
@@ -196,27 +202,31 @@ def run(
     drives = [
         (samples.amplitude[b].to(device), samples.detuning[b].to(device)) for b in range(batch)
     ]
-    budget = emulator.options.max_memory
-    if budget is None:
-        budget = _memory.default_max_memory(device)
-    peak_omega = max(float(om.detach().abs().max()) for om, _ in drives)
-    peak_delta = max(float(de.detach().abs().max()) for _, de in drives)
     n_cells = int(samples.t.shape[0])
-    _, estimate = _blockade_memory.check(
-        shape,
-        geometry,
-        budget=budget,
-        batch=batch,
-        n_cells=n_cells,
-        grad=grad,
-        itemsize=8 if single else 16,
-        dt=step,
-        omega=peak_omega,
-        detuning=peak_delta,
-        kinds=_kinds(chosen),
-        shots=shots,
-        maps=any(_nonzero(v) for v in readout),
-    )
+    guard: str | None = None
+    if _guarded(hits):
+        budget = emulator.options.max_memory
+        if budget is None:
+            budget = _blockade_memory.default_budget(device)
+        _, estimate = _blockade_memory.check(
+            shape,
+            geometry,
+            budget=budget,
+            batch=batch,
+            n_cells=n_cells,
+            grad=grad,
+            itemsize=8 if single else 16,
+            dt=step,
+            omega=np.stack([om.detach().abs().cpu().numpy() for om, _ in drives]),
+            detuning=np.stack([de.detach().abs().cpu().numpy() for _, de in drives]),
+            kinds=_kinds(chosen),
+            shots=shots,
+            maps=any(_nonzero(v) for v in readout),
+        )
+        guard = (
+            f"memory guard (N1): about {estimate} bytes estimated for this call, within the "
+            f"{budget}-byte budget"
+        )
     # 6. Every row's regime check and jump rule before any row runs (a refused row k must not
     # wait for rows 0 ... k-1). Past them, the point of record (contracts C5.2).
     cell = envelope.STEP_CELL if step == envelope.DT else round(envelope.STEP_TIME / step)
@@ -264,10 +274,8 @@ def run(
         )
     used, unused = _accounting(model, False, shots is not None, notes)
     notes += _notes(shape, programs, sub, min(gaps), levels, chosen, step, not hits)
-    notes.append(
-        f"memory guard (N1): about {estimate} bytes estimated for this call, within the "
-        f"{budget}-byte budget"
-    )
+    if guard is not None:
+        notes.append(guard)
     seconds = time.perf_counter() - start
     info = EngineInfo(
         method="blockade",
@@ -307,6 +315,24 @@ def run(
     )
     probability = next((expectations[o.name] for o in chosen if o.name == "probabilities"), None)
     return EmulationResult(None, expectations, shot_tuple, report, probabilities=probability)
+
+
+def _guarded(hits: tuple[Hit, ...]) -> bool:
+    """Whether the call meets the memory guard: only when it bypassed a refusal (D75). A tested
+    call runs as in 6b; exit 7c's runner patches this to read the guard's estimate of one."""
+    return bool(hits)
+
+
+def _check_readout(chosen: list[Observable], n: int) -> None:
+    """The readout's own refusals before the point of record (audit m1): a projector's
+    bitstring of the wrong length, and PROBS_LARGE (one row's 2^N distribution), so neither is
+    counted, warned about, guarded or evolved before it's refused."""
+    for o in chosen:
+        if isinstance(o, _Projector):
+            for bits in o.bitstrings:
+                _index(bits, n)
+        elif isinstance(o, _Probabilities):
+            refuse_large(1, n, o.allow_large)
 
 
 def _kinds(chosen: list[Observable]) -> list[str]:

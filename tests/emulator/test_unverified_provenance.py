@@ -26,9 +26,18 @@ import torch
 import cosmiq as cq
 from cosmiq import FormatError, UnverifiedWarning
 from cosmiq.devices import get
-from cosmiq.emulator import Emulator, _provenance, density, unverified_bypass_count
+from cosmiq.emulator import (
+    Emulator,
+    _blockade_memory,
+    _provenance,
+    density,
+    probabilities,
+    projector,
+    unverified_bypass_count,
+)
 from cosmiq.emulator import _blockade as engine
 from cosmiq.emulator import _blockade_envelope as env
+from reference._schedules import spec_with
 
 REF = get("cosmiq-ref-1")
 OM, DM = env.OMEGA_MAX, env.DELTA_MAX
@@ -229,7 +238,33 @@ def test_the_count_rises_by_one_per_call_that_bypassed(monkeypatch: pytest.Monke
         emulator.run(chain(10), spec=REF, observables=[density()], keep_state=True)
     with pytest.raises(MemoryError):
         Emulator(space="blockade", unverified="x", max_memory=10).run(chain(10), spec=REF)
-    assert unverified_bypass_count() == before + 1000
+    weak = spec_with({"species.c6": 862690.0})  # BLK_C6 bypassed, then the regime check fails
+    with pytest.raises(cq.CapabilityError) as regime:
+        emulator.run(chain(8), spec=weak, observables=[density()])
+    assert regime.value.codes == ("BLK_REGIME",)  # type: ignore[attr-defined]
+    assert unverified_bypass_count() == before + 1000  # the point of record is after it (m8)
+
+
+def test_the_readouts_refusals_come_before_the_point_of_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Audit m1: a projector of the wrong length, and probabilities() above 2 GiB, are refused
+    before the memory guard, the count and the warning."""
+
+    def never(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("the guard ran")
+
+    monkeypatch.setattr(_blockade_memory, "check", never)
+    emulator = Emulator(space="blockade", unverified="a study")
+    before = unverified_bypass_count()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UnverifiedWarning)
+        with pytest.raises(FormatError, match=r"has 9 bits for 10 atoms"):
+            emulator.run(chain(10), spec=REF, observables=[projector("101010101")])
+        with pytest.raises(MemoryError, match=r"^\[PROBS_LARGE\] probabilities for 1 row"):
+            emulator.run(chain(29), spec=REF, observables=[probabilities()])
+    assert unverified_bypass_count() == before
+    assert emulator.last_report is None
 
 
 def test_a_forked_child_inherits_the_count_and_a_fresh_lock() -> None:

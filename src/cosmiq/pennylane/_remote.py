@@ -144,8 +144,8 @@ class RemoteDevice(EmulatorDevice):
         if isinstance(chosen, Emulator):  # before the local device's own PL_UNVERIFIED
             refuse_unverified(chosen)
         super().__init__(wires=wires, target=target, emulator=chosen)
-        refuse_blockade(self._emulator)  # a job carries no space (fix audit m8)
-        refuse_unverified(self._emulator)  # nor unverified= (Stage 6c-1, contracts C6)
+        refuse_unverified(self._emulator)  # a job carries no unverified= (6c-1, contracts C6)
+        refuse_blockade(self._emulator)  # nor space (fix audit m8)
         self._session = session
         self._sent_spec = None if isinstance(target, str) else self.target
         self._spec_digest = _canonical.sha256(self.target.model_dump(mode="json"))
