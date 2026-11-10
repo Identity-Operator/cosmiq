@@ -162,8 +162,8 @@ def test_failed_iff_measured_and_rule() -> None:
         failed = refusal.kind == "FAILED"
         assert failed == (refusal.measured is not None and refusal.rule is not None), code
         assert failed or (refusal.measured is None and refusal.rule is None), code
-    failed = REFUSALS["BLK_FAILED"]
-    assert (failed.measured, failed.rule) == (1.0022708198137997e-3, 1e-3)
+    tri = REFUSALS["BLK_FAILED"]
+    assert (tri.measured, tri.rule) == (1.0022708198137997e-3, 1e-3)
 
 
 def test_deferred_only_on_the_five_codes() -> None:

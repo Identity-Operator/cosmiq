@@ -843,7 +843,7 @@ def test_a_spec_travels_with_the_job() -> None:
 def test_errors_from_the_box_come_back(site: FakeSite) -> None:
     with box(site) as opened:
         dev = RemoteDevice(2, session=opened, emulator=cq.Emulator(max_memory=1))
-        with pytest.raises(RemoteError, match="MemoryError") as caught:
+        with pytest.raises(RemoteError, match=r"\[ENG_MEMORY\]") as caught:
             run(dev, [block(torch.tensor(THETA, dtype=F64), R2)], [qml.expval(n(0))])
         assert caught.value.code == "run_error"
 

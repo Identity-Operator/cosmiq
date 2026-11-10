@@ -394,7 +394,7 @@ TESTED = [
     ("label", "blockade", "register", "drive"), TESTED, ids=[t[0] for t in TESTED]
 )
 def test_a_tested_cell_is_bitwise_the_same_and_verified(
-    label: str, blockade: str | None, register: cq.Register, drive: cq.GlobalDrive
+    label: str, blockade: Any, register: cq.Register, drive: cq.GlobalDrive
 ) -> None:
     sched = schedule(register, drive)
     n = len(register)

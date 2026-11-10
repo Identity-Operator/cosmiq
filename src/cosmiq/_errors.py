@@ -493,7 +493,7 @@ _TABLE: tuple[Refusal, ...] = (
         "LIMIT",
         "{why}",
         MemoryError,
-        alternative="a larger max_memory=, a smaller batch, or fewer atoms",
+        alternative="raise max_memory=, take a smaller batch, or emulate fewer atoms",
     ),
     Refusal(
         "ENG_NSUB",

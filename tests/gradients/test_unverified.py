@@ -15,9 +15,12 @@ from cosmiq.gradients import estimate
 
 def program() -> cq.AnalogProgram:
     def pulse(params: Any) -> cq.GlobalDrive:
-        return cq.GlobalDrive(cq.constant(0.2, params["omega"]), cq.constant(0.2, 1.0))
+        omega = params["omega"]
+        return cq.GlobalDrive(
+            cq.pwl([0.0, 0.08, 0.14, 0.22], [0.0, omega, omega, 0.0]), cq.constant(0.22, 1.0)
+        )
 
-    return cq.program(cq.Register.chain(2, 9.0), pulse, {"omega": 3.0}).to_target("cosmiq-ref-1")
+    return cq.program(cq.Register.chain(2, 9.0), pulse, {"omega": 12.0}).to_target("cosmiq-ref-1")
 
 
 def loss(result: EmulationResult) -> torch.Tensor:

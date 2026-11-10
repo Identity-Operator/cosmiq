@@ -40,9 +40,11 @@ cosmiq.Drive.__init__: method(global_drive, local_detuning=...)
 cosmiq.Drive.global_drive: field
 cosmiq.Drive.local_detuning: field=...
 cosmiq.Emulator: class
-cosmiq.Emulator.__init__: method(device=..., precision=..., method=..., backend=..., gradient=..., tol=..., samples_only=..., observable=..., max_memory=..., space=..., blockade=...)
+cosmiq.Emulator.__init__: method(device=..., precision=..., method=..., backend=..., gradient=..., tol=..., samples_only=..., observable=..., max_memory=..., space=..., blockade=..., unverified=...)
 cosmiq.Emulator.forward: method(schedule)
+cosmiq.Emulator.last_report: property
 cosmiq.Emulator.run: method(schedule, *, observables=..., shots=..., noise=..., trajectories=..., seed=..., spec=..., dt=..., keep_state=..., initial=...)
+cosmiq.Emulator.unverified: property
 cosmiq.Emulator.vjp: method(data, observables, cotangents, *, noise=..., trajectories=..., seed=..., spec=..., dt=...)
 cosmiq.FormatError: class
 cosmiq.GlobalDrive: class
@@ -100,6 +102,8 @@ cosmiq.ScheduleData.duration: property
 cosmiq.ScheduleData.labels: field
 cosmiq.ScheduleData.local_weights: field
 cosmiq.ScheduleData.positions: field
+cosmiq.UnverifiedWarning: class
+cosmiq.UnverifiedWarning.__init__: method(message=..., *, hits=..., reason=..., site=...)
 cosmiq.Violation: class
 cosmiq.Violation.__init__: method(rule, message, device=..., field=..., channel=..., t_start=..., t_end=..., atoms=..., index=..., batch_index=..., value=..., limit=..., unit=..., caused_by_rounding=..., envelope=..., parameters=..., fix=...)
 cosmiq.Violation.atoms: field=...
@@ -168,10 +172,11 @@ cosmiq.devices.discretize: function(schedule, spec, *, exact=...)
 cosmiq.devices.get: function(device_id)
 cosmiq.devices.strictest: function()
 cosmiq.emulator.EmulationReport: class
-cosmiq.emulator.EmulationReport.__init__: method(device, torch_device, dt, n_cells, batch_size, trajectories, shots, shots_per_trajectory, effective_sample_size, noise_used, noise_unused, standard_error, calibration_id, seed, chunks, checkpointed, wall_seconds, notes, infos=...)
+cosmiq.emulator.EmulationReport.__init__: method(device, torch_device, dt, n_cells, batch_size, trajectories, shots, shots_per_trajectory, effective_sample_size, noise_used, noise_unused, standard_error, calibration_id, seed, chunks, checkpointed, wall_seconds, notes, infos=..., verified=..., bypassed=..., reason=...)
 cosmiq.emulator.EmulationReport.all_notes: property
 cosmiq.emulator.EmulationReport.backend: property
 cosmiq.emulator.EmulationReport.batch_size: field
+cosmiq.emulator.EmulationReport.bypassed: field=...
 cosmiq.emulator.EmulationReport.calibration_id: field
 cosmiq.emulator.EmulationReport.certificate: property
 cosmiq.emulator.EmulationReport.checkpointed: field
@@ -192,20 +197,24 @@ cosmiq.emulator.EmulationReport.noise_unused: field
 cosmiq.emulator.EmulationReport.noise_used: field
 cosmiq.emulator.EmulationReport.notes: field
 cosmiq.emulator.EmulationReport.peak_memory: property
+cosmiq.emulator.EmulationReport.reason: field=...
 cosmiq.emulator.EmulationReport.seed: field
 cosmiq.emulator.EmulationReport.shots: field
 cosmiq.emulator.EmulationReport.shots_per_trajectory: field
 cosmiq.emulator.EmulationReport.standard_error: field
 cosmiq.emulator.EmulationReport.torch_device: field
 cosmiq.emulator.EmulationReport.trajectories: field
+cosmiq.emulator.EmulationReport.verified: field=...
 cosmiq.emulator.EmulationReport.wall_seconds: field
 cosmiq.emulator.EmulationResult: class
 cosmiq.emulator.EmulationResult.__init__: method(state, expectations, shots, report, *, probabilities=..., samples_only=...)
 cosmiq.emulator.EmulationResult.probabilities: method(*, allow_large=...)
 cosmiq.emulator.Emulator: class
-cosmiq.emulator.Emulator.__init__: method(device=..., precision=..., method=..., backend=..., gradient=..., tol=..., samples_only=..., observable=..., max_memory=..., space=..., blockade=...)
+cosmiq.emulator.Emulator.__init__: method(device=..., precision=..., method=..., backend=..., gradient=..., tol=..., samples_only=..., observable=..., max_memory=..., space=..., blockade=..., unverified=...)
 cosmiq.emulator.Emulator.forward: method(schedule)
+cosmiq.emulator.Emulator.last_report: property
 cosmiq.emulator.Emulator.run: method(schedule, *, observables=..., shots=..., noise=..., trajectories=..., seed=..., spec=..., dt=..., keep_state=..., initial=...)
+cosmiq.emulator.Emulator.unverified: property
 cosmiq.emulator.Emulator.vjp: method(data, observables, cotangents, *, noise=..., trajectories=..., seed=..., spec=..., dt=...)
 cosmiq.emulator.NoiseModel: class
 cosmiq.emulator.NoiseModel.KEYS: value
@@ -226,11 +235,14 @@ cosmiq.emulator.Observable: class
 cosmiq.emulator.Observable.__init__: method(name)
 cosmiq.emulator.Observable.bind: method(n_atoms, batch, device)
 cosmiq.emulator.Observable.shape: method(n_atoms)
+cosmiq.emulator.UnverifiedWarning: class
+cosmiq.emulator.UnverifiedWarning.__init__: method(message=..., *, hits=..., reason=..., site=...)
 cosmiq.emulator.correlation: function()
 cosmiq.emulator.density: function()
 cosmiq.emulator.diagonal: function(weights_or_fn, *, name=...)
 cosmiq.emulator.probabilities: function(*, allow_large=...)
 cosmiq.emulator.projector: function(bitstrings, *, name=...)
+cosmiq.emulator.unverified_bypass_count: function()
 cosmiq.export.shots_to_braket_bits: function(shots, *, loss=...)
 cosmiq.export.to_braket_ahs: function(schedule, *, batch_index=..., local_detuning=..., spec=...)
 cosmiq.export.to_pulser: function(schedule, *, batch_index=..., spec=...)

@@ -41,8 +41,9 @@ neighbours in G, N[q] = N(q) and q.
   differ by two atoms, so they never meet these: nnz <= h2 + `unique(both)`.
 
 **The estimate** is the sum of the categories below, each a sum of per-tensor bounds over the
-code that allocates them (`_blockade.py`, `_blockade_api.py`), in bytes. A sum, not a max: every
-transient is counted as if it lived the whole call (contracts C7).
+code that allocates them (`_blockade.py`, `_blockade_api.py`), in bytes, and one measured
+allowance (N). A sum, not a max: every transient is counted as if it lived the whole call
+(contracts C7).
 
 - **S, the persistent structure** `Subspace.__init__` keeps: the keys, energies and populations
   of P and Q1, `tab` (N·(D_P + 1) int64), the S1, S2 and triple index arrays and values, the
@@ -81,6 +82,13 @@ transient is counted as if it lived the whole call (contracts C7).
   least κ·Ω·w, which the regime check enforces for the first order (it runs before anything is
   allocated) but nothing enforces for the third: near a two-photon resonance a cell may need
   more terms, and its backward pass more memory, than this bound.
+- **N, the checkpointed cells' autograd graph with a gradient:** the non-reentrant checkpoint
+  keeps every node of every cell until the backward pass (it drops only the saved tensors'
+  data): per row, n_cells x (K x (3·N + 8) + 64) operations (a `matvec` is a gather, a product
+  and a sum per atom and 5 more, and each term 3 in-place updates and a sum), and the frame
+  series' 80 x 16, at `NODE_BYTES` (4096) each. This term is measured, not derived: the 6c-1
+  gate box measured 1.4 to 1.9 KB per operation (torch 2.14.1, CPU), and 4096 is about twice
+  the largest. K is bounded with the largest independent set in place of N.
 - **The runtime:** 256 MiB for the call's first use of torch's kernels, its threads and the
   allocator's arenas (the measured peak is RSS, contracts C8 exit 7c).
 
@@ -92,6 +100,8 @@ the gate box; the ratio is reported, not a rule.
 import math
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+
+import numpy as np
 
 from cosmiq._errors import refuse
 from cosmiq.emulator import _blockade as engine
@@ -109,6 +119,15 @@ FRAME_VECTORS = 6
 """Live D_P + D_Q vectors in the frame series (`Subspace.lab`)."""
 SW_ALLOWANCE = 3
 """Schrieffer-Wolff terms per atom in the spectral bound, each at most Ω·w/(4κ)."""
+NODE_BYTES = 4096
+"""Bytes per autograd operation a checkpointed cell keeps until the backward pass: the
+non-reentrant checkpoint drops its tensors' data but keeps every node and saved-tensor
+record. Measured on the 6c-1 gate box (torch 2.14.1, CPU): 1.4 to 1.9 KB per operation on
+chain 8 and 16 and kings 4x6 gradient rows (bench/stage6c/node_probe.py); this is about twice
+the largest."""
+MATVEC_OPS = 3
+"""Autograd operations per atom in one `matvec` (a gather, a product, a sum), plus 8 per term
+(the diagonal and off-diagonal products, the recurrence's in-place updates, the sum)."""
 
 
 def atoms(shape: Shape) -> None:
@@ -137,6 +156,8 @@ class Counts:
     """Σ_q occ(q): the occupied atoms over P."""
     three: int = 0
     """The triples whose flip back leaves b three atoms from a."""
+    largest: int = 0
+    """The largest independent set (0: not counted, N is used)."""
 
     @property
     def nnz_m(self) -> int:
@@ -183,6 +204,20 @@ class _Graph:
         place = {q: k for k, q in enumerate(order)}
         return max([1, *(abs(place[i] - place[j]) for i, j in self.geometry.edges)])
 
+    def largest(self) -> int:
+        """The largest independent set's size (the most atoms a P configuration excites)."""
+        full = (1 << self.width) - 1
+        states = {0: 0}
+        for k in range(len(self.order)):
+            following: dict[int, int] = {}
+            for s, most in states.items():
+                t = (s << 1) & full
+                following[t] = max(following.get(t, 0), most)
+                if not s & self.back[k]:
+                    following[t | 1] = max(following.get(t | 1, 0), most + 1)
+            states = following
+        return max(states.values())
+
     def count(self, inside: Iterable[int] = (), outside: Iterable[int] = ()) -> int:
         """The independent sets with the atoms `inside` occupied and `outside` empty."""
         key = (frozenset(inside), frozenset(outside))
@@ -225,7 +260,8 @@ def counts(shape: Shape, geometry: engine.Geometry) -> Counts:
         ns2 += two
         triples += two + one
         three += far
-    return Counts(n, len(pairs), dp, ns1 - e1, ns1, 2 * e1, ns2, triples, pop, three)
+    largest = g.largest()
+    return Counts(n, len(pairs), dp, ns1 - e1, ns1, 2 * e1, ns2, triples, pop, three, largest)
 
 
 def _second(g: _Graph, p: int, r: int) -> tuple[int, int, int]:
@@ -260,17 +296,21 @@ def _second(g: _Graph, p: int, r: int) -> tuple[int, int, int]:
 # --- the estimate -----------------------------------------------------------------------------
 
 
-def chebyshev_terms(geometry: engine.Geometry, omega: float, detuning: float, dt: float) -> int:
+def chebyshev_terms(
+    geometry: engine.Geometry, omega: float, detuning: float, dt: float, largest: int | None = None
+) -> int:
     """K, an upper bound of `chebyshev`'s terms in a cell with |Ω| <= omega and |Δ_eff| <=
-    detuning (the module docstring's bound of r, under its Schrieffer-Wolff assumption)."""
+    detuning (the module docstring's bound of r, under its Schrieffer-Wolff assumption).
+    `largest` is the largest independent set (a configuration's population), N by default."""
     n = geometry.n
+    most = n if largest is None else largest
     edges = set(geometry.edges)
     free_v = sum(
         float(geometry.V[i, j]) for i in range(n) for j in range(i + 1, n) if (i, j) not in edges
     )
     local = float(abs(geometry.dloc).sum())
-    w = float(geometry.weights.max())
-    spread = free_v + local + 2.0 * detuning * n
+    w = float(np.max(geometry.weights))
+    spread = free_v + local + 2.0 * detuning * most
     drive = 0.5 * omega * w * n  # a configuration flips to at most N others
     sw = SW_ALLOWANCE * n * omega * w / (4.0 * engine.KAPPA)
     z = (0.5 * spread + drive + sw + 1e-9) * dt
@@ -294,7 +334,7 @@ def estimate_bytes(
     maps: bool = True,
     counted: Counts | None = None,
 ) -> int:
-    """The bytes a call would need: S + T + W + L + R + F + G + B and the runtime (the module
+    """The bytes a call would need: S + T + W + L + R + F + G + B + N and the runtime (the module
     docstring). `omega` and `detuning` are the call's largest |Ω| and |Δ_eff| (B's K), `kinds`
     the observables' kinds (a projector once per bitstring), `itemsize` the state's (16
     complex128, 8 complex64), `maps` whether readout errors map the distribution."""
@@ -334,7 +374,7 @@ def categories(
     maps: bool = True,
     counted: Counts | None = None,
 ) -> dict[str, int]:
-    """`estimate_bytes` by category: S, T, W, L, R, F, G, B and the runtime."""
+    """`estimate_bytes` by category: S, T, W, L, R, F, G, B, N and the runtime."""
     c = counts(shape, geometry) if counted is None else counted
     n, d, q = c.n, d_p, c.dq
     d1, dq_all = d + 1, d + q
@@ -374,14 +414,16 @@ def categories(
     wanted = [k for k in kinds if k in KINDS]
     readout = _readout(n, dq_all, c_r, wanted, batch, shots, grad, maps)
 
-    framed = saved = backward = 0
+    framed = saved = backward = graph = 0
     if grad:
         framed = (
             batch * (engine.FRAME_TERMS * 2 * dq_all * 16 + 24 * s1 + 24 * dq_all)
             + (3 * 16 + 24) * s1
         )
         saved = batch * (n_cells + 2) * d1 * itemsize
-        k = chebyshev_terms(geometry, omega, detuning, dt)
+        k = chebyshev_terms(geometry, omega, detuning, dt, c.largest or None)
+        graph = batch * n_cells * (k * (MATVEC_OPS * n + 8) + 64) * NODE_BYTES
+        graph += batch * engine.FRAME_TERMS * 16 * NODE_BYTES  # the frame series' nodes
         backward = k * 2 * d1 * itemsize + 2 * coefficients
         backward += (3 * itemsize + 24) * nnz + 4 * d1 * itemsize
     return {
@@ -393,6 +435,7 @@ def categories(
         "F": framed,
         "G": saved,
         "B": backward,
+        "N": graph,
         "runtime": RUNTIME,
     }
 

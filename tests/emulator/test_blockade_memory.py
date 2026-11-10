@@ -33,7 +33,7 @@ def geometry(s: env.Shape, weights: Any = None) -> engine.Geometry:
     return engine.Geometry(s.nominal, s.nominal, s.spacing, s.radius, env.C6, weights=weights)
 
 
-def tested() -> list[env.Shape]:
+def tested_shapes() -> list[env.Shape]:
     out = [shape("chain", 1, n) for n in env.CHAIN_SIZES]
     out += [shape("tri", r, c) for r, c in env.TRI_SHAPES.values()]
     out += [shape("square", r, c) for r, c in env.SQUARE_SHAPES.values()]
@@ -62,7 +62,7 @@ def fibonacci(k: int) -> int:
 # --- exit 7a: the count -----------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("s", tested() + families(30), ids=lambda s: s.name)
+@pytest.mark.parametrize("s", tested_shapes() + families(30), ids=lambda s: s.name)
 def test_the_count_is_the_subspaces(s: env.Shape) -> None:
     g = geometry(s)
     assert memory.count_subspace(s, g) == len(engine.independent_sets(g, torch.device("cpu")))
@@ -163,7 +163,8 @@ def test_the_estimate_grows_with_what_is_asked() -> None:
     every = ["density", "correlation", "projector", "projector", "probabilities", "diagonal"]
     asked = memory.estimate_bytes(s, g, d, **base, kinds=every, shots=100)
     assert asked > plain
-    assert memory.estimate_bytes(s, g, d, **base, kinds=every, shots=100, maps=False) < asked
+    dense = memory.estimate_bytes(s, g, d, **base, kinds=["probabilities"])
+    assert memory.estimate_bytes(s, g, d, **base, kinds=["probabilities"], maps=False) < dense
     gradient = {**base, "grad": True}
     with_grad = memory.categories(s, g, d, **gradient, kinds=every)
     assert min(with_grad["F"], with_grad["G"], with_grad["B"]) > 0

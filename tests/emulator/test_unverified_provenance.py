@@ -6,6 +6,7 @@ inherited by a forked child and 0 in a spawned one. Lint rules 4 and 5 (no globa
 test_refusal_lint.py's."""
 
 import copy
+import dataclasses
 import io
 import logging
 import os
@@ -109,12 +110,10 @@ def test_an_old_pickle_without_the_flag_is_strict() -> None:
 
 
 def small() -> cq.AnalogProgram:
-    """Two atoms in the full space, targeted at cosmiq-ref-1, Ω a parameter."""
+    """Two atoms in the full space, targeted at cosmiq-ref-1 (test_api's program)."""
+    from emulator.test_api import program
 
-    def pulse(params: Any) -> cq.GlobalDrive:
-        return cq.GlobalDrive(cq.constant(0.2, params["omega"]), cq.constant(0.2, 1.0))
-
-    return cq.program(cq.Register.chain(2, 8.0), pulse, {"omega": 3.0}).to_target("cosmiq-ref-1")
+    return program()
 
 
 def test_last_report_follows_the_last_successful_call() -> None:
@@ -166,8 +165,9 @@ def test_the_warning_points_at_the_callers_line() -> None:
     emulator = Emulator(space="blockade", observable=density(), unverified="a study")
     with pytest.warns(UnverifiedWarning) as caught:
         emulator.run(chain(10), spec=REF, observables=[density()])
+    targeted = dataclasses.replace(chain(10), device="cosmiq-ref-1")  # forward takes no spec=
     with pytest.warns(UnverifiedWarning) as forward:
-        emulator(chain(10))
+        emulator(targeted)
     for record in (caught[0], forward[0]):
         assert record.filename == __file__
         warning = record.message

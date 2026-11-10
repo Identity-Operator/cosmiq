@@ -74,7 +74,7 @@ def site(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeSite]:
 def test_a_remote_and_a_vqpu_session_refuse_it(site: FakeSite) -> None:
     """A remote session's emulator (the vQPU's handle is a `RemoteSession` like an emu:*
     one), and a vQPU run's `emulator=` (refused as before, whatever the emulator)."""
-    handle = session("vqpu:cosmiq-ref-1", api_key=KEY, url=site.url)  # type: ignore[arg-type]
+    handle = session("vqpu:cosmiq-ref-1", api_key=KEY, url=site.url)
     with pytest.raises(RemoteError) as info:
         handle.emulator = Emulator(unverified="a study")
     assert info.value.code == UNVERIFIED

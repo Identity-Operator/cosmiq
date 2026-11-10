@@ -718,7 +718,7 @@ Every refusal the emulator raises on purpose has a code (generated from the regi
 | `API_MPS` | NOT_IMPLEMENTED | no | the MPS device | fix: device='cpu' or 'cuda' |
 | `ENG_TOL_FLOOR` | INVALID | no | tol below the precision's floor | fix: a larger tol |
 | `ENG_CONVERGE` | INVALID | no | krylov not converging | fix: method='split' |
-| `ENG_MEMORY` | LIMIT | no | a run above the memory budget | fix: a larger max_memory=, a smaller batch, or fewer atoms |
+| `ENG_MEMORY` | LIMIT | no | a run above the memory budget | fix: raise max_memory=, take a smaller batch, or emulate fewer atoms |
 | `ENG_NSUB` | LIMIT | no | more substeps per cell than the limit | fix: a larger dt or tol |
 | `API_NO_CUDA` | LIMIT | no | CUDA asked for, none present | fix: device='cpu', or install a CUDA build of torch on a machine with a GPU |
 | `DENSE_SIZE` | LIMIT | no | dense above 12 atoms | fix: method='split' |
@@ -736,8 +736,11 @@ blockade graph, and from them every size the build makes) without building a key
 estimates the call's bytes as a sum of bounds: the persistent structure, the build's
 temporaries, one cell's Chebyshev vectors and coefficients, the frame series and the
 distribution (always complex128), the readout per observable, and with a gradient the frame
-series' graph, one saved state per cell and the backward pass's recompute of a cell, plus
-256 MiB for the runtime. Above the budget (`max_memory=`, else half the RAM on the CPU and 80%
+series' graph, one saved state per cell, the backward pass's recompute of a cell and the
+checkpointed cells' autograd graph, plus 256 MiB for the runtime. That graph term is the one
+measured allowance: torch's non-reentrant checkpoint keeps every operation's node of every
+cell until the backward pass, and the 6c-1 gate box measured 1.4 to 1.9 KB per operation
+(torch 2.14.1, CPU); the guard counts 4096 bytes for each. Above the budget (`max_memory=`, else half the RAM on the CPU and 80%
 of the free memory on CUDA) the call is refused with `BLK_MEMORY`, naming D_P, the estimate and
 the budget, with or without `unverified=`. It can refuse a tested cell on a small machine;
 `max_memory=` overrides the default. More than 63 atoms is refused first (`BLK_ATOMS_63`: the
