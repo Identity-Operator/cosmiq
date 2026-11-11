@@ -317,6 +317,7 @@ def test_the_boxs_caps_are_refused_at_submit(
         ([("big.bin", (16 << 20) + 1)], 100, "PACK_TOO_LARGE"),
         ([("pkg/ odd.py", 1)], 100, "BAD_PATH"),
         ([("pkg/odd.py ", 1)], 100, "BAD_PATH"),
+        ([(LONG_PATH + "y" * 22 + ".py", 1)], 100, "BAD_PATH"),  # 1,025 bytes (L22)
     ]
     for files, manifest_bytes, code in cases:
         package = fake_package(files, manifest_bytes)
@@ -328,6 +329,13 @@ def test_the_boxs_caps_are_refused_at_submit(
     _remote._box_caps(fake_package([(f"f{i}", 1) for i in range(1997)]))
     _remote._box_caps(fake_package(full, 100))  # exactly 64 MiB with package.json
     _remote._box_caps(fake_package([("x", 1)], 0))  # no package.json member at all
+    exactly = LONG_PATH + "y" * 21 + ".py"
+    assert len(exactly.encode("utf-8")) == 1024
+    _remote._box_caps(fake_package([(exactly, 1)]))  # 1,024 bytes: taken (L22)
+
+
+LONG_PATH = ("x" * 99 + "/") * 10
+"""1,000 bytes of path in components of 100 (each well under a name's 255)."""
 
 
 def test_the_sites_codes_cosmiq_raises_as_refusals(site: FakeRuntimeSite) -> None:

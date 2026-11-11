@@ -69,6 +69,9 @@ BOX_FILE_BYTES = 16 * 1024 * 1024
 """The largest file a box run takes (the executor's text-file cap, L7)."""
 BOX_UNPACKED = 64 * 1024 * 1024
 """The box's unpacked cap, package.json included (L7)."""
+BOX_PATH_BYTES = 1024
+"""The longest package path a box run takes, in UTF-8 bytes (L22): under the box's run
+directory, a much longer one unpacks, then fails at the start (ENAMETOOLONG)."""
 KEY = re.compile(r"[A-Za-z0-9_-]{8,128}")
 MAX_LOG = 32 * 1024 * 1024
 
@@ -218,7 +221,7 @@ def _image(client: _http.Client) -> tuple[str, ImageManifest]:
 def _box_caps(package: _pack.Package) -> None:
     """L7: what the box's executor and unpacker would refuse after the box is billed, refused
     here instead: past 1,997 files, a file over 16 MiB, past 64 MiB unpacked with package.json,
-    and a path component with leading or trailing whitespace."""
+    a path component with leading or trailing whitespace, and a path over 1,024 bytes (L22)."""
     files = package.manifest["files"]
     if len(files) > BOX_FILES:
         raise RefusedError(
@@ -244,6 +247,13 @@ def _box_caps(package: _pack.Package) -> None:
         if any(part != part.strip() for part in PurePosixPath(f["path"]).parts):
             raise RefusedError(
                 "BAD_PATH", f"{f['path']!r}: a name with leading or trailing whitespace"
+            )
+        size = len(f["path"].encode("utf-8"))
+        if size > BOX_PATH_BYTES:
+            raise RefusedError(
+                "BAD_PATH",
+                f"{f['path'][:60]!r}...: a path of {size} bytes; a remote run takes paths of at "
+                f"most {BOX_PATH_BYTES} bytes",
             )
 
 

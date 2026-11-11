@@ -304,7 +304,8 @@ function for more, and note that the CPU claim names the thread count.
 4. it refuses what the box would refuse only after it's billed: more than 1,997 files
    (`PACK_TOO_MANY_FILES`; the box's 2,000 less the package's manifest, the entry file and
    `cfg.json`), a file over 16 MiB or more than 64 MiB unpacked with the package's manifest
-   (`PACK_TOO_LARGE`), and a path whose name starts or ends with whitespace (`BAD_PATH`);
+   (`PACK_TOO_LARGE`), a path whose name starts or ends with whitespace, and a path over 1,024
+   bytes in UTF-8 (`BAD_PATH`: the box would unpack it, then fail at the start);
 5. it uploads the package (a signed URL; the site never reads the bytes) and creates the run. A
    Ctrl+C while the create is in flight is held until the run's id is printed. If the create's
    answer is lost, the run may exist: `cq.runtime.list(active=True)` lists your runs that haven't
@@ -328,7 +329,8 @@ than 2 hours after a crash between the upload and the create, but within the day
 
 `id`, `lineage_id`, `status` (`queued`, `starting`, `running`, then `completed`, `failed`,
 `stopped` or `lost`), `code` and `message` (why it ended: `STOPPED`, `DEADLINE`,
-`RESULT_MISSING`, `USER_ERROR`, `LEASE_EXPIRED`, ...), `final_commit`, `events_refused` (events
+`RESULT_MISSING`, `USER_ERROR`, `LEASE_EXPIRED`, `SLOT_TIMEOUT` (`failed`: the box's single run
+slot stayed taken until the deadline less 120 s), ...), `final_commit`, `events_refused` (events
 the site refused, which the box dropped and `log.txt` names), `session_id`, `session_opened`,
 `image_id`, `box_seconds` (a float) and `box_minutes` (`box_seconds / 60`, unrounded; billing
 itself counts started minutes), `unverified`, `unverified_bypass_count`, `resume_from`,
