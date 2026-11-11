@@ -217,6 +217,14 @@ def stuck(cfg):
 def exits(cfg):
     os._exit(124)  # a user's own 124: no marker
 
+def square(x):
+    return x * x
+
+def pooled(cfg):  # a spawn pool, as DataLoader's or torch.multiprocessing's on CUDA
+    import multiprocessing
+    with multiprocessing.get_context("spawn").Pool(1) as pool:
+        return pool.map(square, [2, 3])
+
 def loop(cfg):
     state = {"n": [0]}
     for step in steps(100000, state=state, save_every=100000):
@@ -276,6 +284,26 @@ def test_a_deadline_stop_and_the_workers_sigint_together_still_save(
     end = stdout[-1]
     assert (end["status"], end["final_commit"]) == ("stopped", True)
     assert site.committed(rid) == [end["last_save"]]
+
+
+def test_a_spawn_child_never_runs_the_run_again(tmp_path: Path, site: FakeRuntimeSite) -> None:
+    """cM4: a spawn (or forkserver) child runs the main script again as `__mp_main__`; under the
+    real two-line entry file, `boot()` does nothing there. The run completes with the pool's
+    answer, one `start` event and one log object."""
+    rid, token = site.runtime()
+    worker = Worker(tmp_path, site, rid, token)
+    entry = own_package(worker, "pooled")
+    worker.start(entry)
+    code, stdout, err = worker.wait()
+    assert code == 0, err
+    assert stdout[-1]["status"] == "completed"
+    stored = site.stored_events(rid)
+    assert [e["type"] for e in stored].count("start") == 1
+    assert [e["seq"] for e in stored] == list(range(1, len(stored) + 1))
+    assert site.runtimes[rid]["result"] == [4, 9]
+    assert len(site.objects_of(rid, "log")) == 1
+    log = site.storage[site.objects_of(rid, "log")[0]["path"]].decode()
+    assert "bootstrapping phase" not in log
 
 
 def test_an_access_file_others_can_read_ends_the_run_before_any_request(

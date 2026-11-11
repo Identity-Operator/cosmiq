@@ -39,7 +39,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any
 
 import torch
 
@@ -628,7 +628,10 @@ class RemoteUploader:
                 if skipped:
                     continue
                 return
-            self._upload(item)
+            try:
+                self._upload(item)
+            except Exception as error:  # a last resort (cm1): the thread goes on with the next save
+                _last_resort(f"the uploader, at step {item.step}", error)
             with self._cond:
                 self._current = None
                 self._cond.notify_all()
@@ -686,6 +689,13 @@ class RemoteUploader:
 
 
 # --- events: the spool and the poster (Part A R3.5, P10, P11, L4) ---------------------------
+
+
+def _last_resort(where: str, error: Exception) -> None:
+    """An error a box thread didn't expect: said in `log.txt` (fd 2), and the thread goes on."""
+    note = f"cosmiq.runtime: {where} failed: {type(error).__name__}: {error}"[:2000]
+    with contextlib.suppress(OSError):
+        os.write(2, (note + "\n").encode("ascii", "replace"))
 
 
 class Spool:
@@ -811,7 +821,13 @@ class EventPoster:
                     self._cond.wait(wait)
                 if self._closed or self.gone:
                     return
-            self._send()
+            try:
+                self._send()
+            except Exception as error:  # a last resort (cm1): back off, then go on
+                _last_resort("the event poster", error)
+                with self._cond:
+                    self._failures += 1
+                    self._not_before = time.monotonic() + _backoff(self._failures, self._random)
 
     def _batch(self) -> tuple[list[str], int, int, int]:
         """The next batch from the spool: its events, its end offset, its first and last seq."""
@@ -1246,9 +1262,17 @@ def run(entry: str, cfg: Path, run_dir: Path, events_fd: int | None) -> int:
         _context.reset()
 
 
-def boot(argv0: str | None = None) -> NoReturn:
+def boot(argv0: str | None = None) -> None:
     """The generated entry file's second line (R1): take the script's directory off `sys.path`
-    (7a's `-P`), read R2's environment, and run 7a's entry with cwd `<workdir>/code`."""
+    (7a's `-P`), read R2's environment, and run 7a's entry with cwd `<workdir>/code`; it exits
+    with the entry's code.
+
+    Only the real main module's call boots. A child that multiprocessing's spawn or forkserver
+    starts (`DataLoader(..., multiprocessing_context="spawn")`, `torch.multiprocessing.spawn`)
+    runs the main script again as `__mp_main__`: there `boot()` does nothing, so the child never
+    runs the run again (the code audit's M4)."""
+    if sys._getframe(1).f_globals.get("__name__") != "__main__":
+        return
     script = os.path.dirname(os.path.realpath(sys.argv[0] if argv0 is None else argv0))
     sys.path[:] = [p for p in sys.path if os.path.realpath(p or os.curdir) != script]
     entry, workdir = os.environ.get(ENTRY, ""), os.environ.get(_env.RUNTIME_DIR, "")

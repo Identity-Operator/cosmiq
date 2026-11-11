@@ -97,6 +97,7 @@ class Puts:
     def __init__(self, *outcomes: _http.Transfer | Exception) -> None:
         self.outcomes = list(outcomes)
         self.sent: list[bytes] = []
+        self.urls: list[str] = []
         self.gate: threading.Event | None = None
 
     def __call__(
@@ -106,6 +107,7 @@ class Puts:
             self.gate.wait()
         data = source.read_bytes() if isinstance(source, Path) else source
         self.sent.append(data)
+        self.urls.append(url)
         outcome = self.outcomes.pop(0) if len(self.outcomes) > 1 else self.outcomes[0]
         if isinstance(outcome, Exception):
             raise outcome
@@ -515,12 +517,24 @@ def test_an_object_already_committed_or_uploaded(tmp_path: Path, puts: Puts) -> 
 
 def test_an_unknown_put_commits_first_then_cycles_once(tmp_path: Path, puts: Puts) -> None:
     """Section 4's M7: the PUT's answer was lost; the commit says NOT_UPLOADED, so a second
-    cycle (the same object, a fresh URL) PUTs again. A single-use URL is never reused."""
+    cycle (the same object, a fresh URL) PUTs again. A single-use URL is never reused: each
+    PUT goes to the URL of the create just before it (cm3)."""
     puts.outcomes = [UNKNOWN, STORED]
-    script = Script(create=[CREATED], commit=[status(409, "NOT_UPLOADED"), ok()])
+    issued: list[str] = []
+    commits = [status(409, "NOT_UPLOADED"), ok()]
+
+    def answer(kind: str, body: str | None) -> _http.Attempt:
+        if kind == "create":
+            issued.append(f"https://storage.example/put?token=grant-{len(issued)}")
+            return ok(object_id=OID, url=issued[-1])
+        return commits.pop(0)
+
+    script = Script(answer)
     assert send(tmp_path, script).state == "committed"
     assert script.kinds() == ["create", "commit", "create", "commit"]
     assert len(puts.sent) == 2
+    assert puts.urls == issued  # the first cycle's URL, then the second's: never one twice
+    assert len(set(puts.urls)) == 2
     cycles = [(line["request"], line["cycle"]) for line in logged(tmp_path)]
     assert cycles == [
         ("create", 1),
@@ -846,6 +860,31 @@ def test_the_commit_hold_hook(store: Store, puts: Puts) -> None:
     uploader.close(10.0)
 
 
+def test_an_error_the_uploader_didnt_expect_is_said_and_it_goes_on(
+    store: Store, puts: Puts, capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """cm1: a last resort, so one bad answer can't end the thread and every later commit."""
+    uploader = store.uploader(Script(create=[CREATED], commit=[ok()]))
+    real = uploader._sender.send
+    calls: list[int] = []
+
+    def once_broken(*args: Any, **kwargs: Any) -> _box.Outcome:
+        calls.append(1)
+        if len(calls) == 1:
+            raise ValueError("internal: a 9000-byte upload_failed event")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(uploader._sender, "send", once_broken)
+    uploader.submit(*store.save(1))
+    while not calls:
+        time.sleep(0.005)
+    uploader.submit(*store.save(2))
+    assert uploader.wait_committed(2, 10.0)
+    uploader.close(10.0)
+    err = capfd.readouterr().err
+    assert "cosmiq.runtime: the uploader, at step 1, failed: ValueError: internal:" in err
+
+
 def test_a_local_marker_that_cant_be_written_doesnt_undo_the_sites_commit(
     store: Store, puts: Puts, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1008,6 +1047,30 @@ def test_a_refused_batch_is_dropped_and_said_so(subdir: Path, quick: list[float]
     assert quiet.poster.drain(quiet_seq, 10.0)
     assert quiet.poster.refused == 1
     quiet.close()
+
+
+def test_an_error_the_poster_didnt_expect_is_said_and_it_goes_on(
+    tmp_path: Path, quick: list[float], capfd: pytest.CaptureFixture[str]
+) -> None:
+    """cm1: the poster backs off and goes on after an error it didn't expect."""
+    made = Poster(tmp_path, Script(events=[ok()]))
+    real = made.poster._batch
+    calls: list[int] = []
+
+    def once_broken() -> tuple[list[str], int, int, int]:
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("the spool went away")
+        return real()
+
+    made.poster._batch = once_broken  # type: ignore[method-assign]
+    seq = made.events.emit("start", {})
+    assert seq is not None
+    assert made.poster.drain(seq, 10.0)
+    made.close()
+    assert len(calls) >= 2
+    err = capfd.readouterr().err
+    assert "cosmiq.runtime: the event poster failed: OSError: the spool went away" in err
 
 
 def test_a_drain_that_doesnt_get_through(tmp_path: Path, quick: list[float]) -> None:
@@ -1330,6 +1393,12 @@ def test_a_status_for_a_run_that_never_started(monkeypatch: pytest.MonkeyPatch) 
     )
 
 
+def as_main(code: str, script: str) -> None:
+    """Run `code` as the entry file's main module would: its globals' `__name__` is
+    "__main__"."""
+    exec(code, {"__name__": "__main__", "_b": _box, "script": script})  # noqa: S102
+
+
 def test_boot_runs_the_entry_in_code_with_the_script_dir_off_the_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
 ) -> None:
@@ -1349,8 +1418,11 @@ def test_boot_runs_the_entry_in_code_with_the_script_dir_off_the_path(
     monkeypatch.setattr(os, "getcwd", lambda: str(tmp_path))
     for name, value in _box.environment(str(workdir), "pkg.m:train", "/a").items():
         monkeypatch.setenv(name, value)
+    paths = list(sys.path)
+    _box.boot(script)  # not called by a main module: it does nothing (cM4)
+    assert (sys.path, calls, moved) == (paths, [], [])
     with pytest.raises(SystemExit) as exited:
-        _box.boot(script)
+        as_main("_b.boot(script)", script)
     assert exited.value.code == 130
     assert sys.path == ["", "/elsewhere"]
     assert moved == [str(workdir / "code")]
@@ -1358,7 +1430,7 @@ def test_boot_runs_the_entry_in_code_with_the_script_dir_off_the_path(
     monkeypatch.undo()
     monkeypatch.delenv(_box.ENTRY, raising=False)
     with pytest.raises(SystemExit) as refused:
-        _box.boot(script)
+        as_main("_b.boot(script)", script)
     assert refused.value.code == 2
     status_line = json.loads(capfd.readouterr().out.splitlines()[-1])
     assert (status_line["type"], status_line["code"]) == ("status", "RUNTIME_ACCESS")
@@ -1367,7 +1439,7 @@ def test_boot_runs_the_entry_in_code_with_the_script_dir_off_the_path(
     saved = list(sys.path)
     try:
         with pytest.raises(SystemExit) as unpacked:
-            _box.boot(script)
+            as_main("_b.boot(script)", script)
     finally:
         sys.path[:] = saved
     assert unpacked.value.code == 2
