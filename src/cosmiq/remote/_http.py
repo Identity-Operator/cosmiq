@@ -780,7 +780,7 @@ class _Abort:
             self.event.set()
             response = self._response
         if response is not None:  # shut, not closed: a read blocked in another thread wakes
-            with contextlib.suppress(OSError, ValueError):
+            with contextlib.suppress(OSError, ValueError, AttributeError):  # (it may be done)
                 sock = socket.socket(fileno=response.fileno())
                 try:
                     sock.shutdown(socket.SHUT_RDWR)
