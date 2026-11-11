@@ -195,6 +195,7 @@ def test_an_early_sigint_is_a_stop(tmp_path: Path, site: FakeRuntimeSite, delay_
     if code == 130:
         assert stdout[-1]["status"] == "stopped"
         assert stdout[-1]["final_commit"] is True
+        assert stdout[-1]["code"] is None  # a stop, not the deadline's: STOPPED (L21)
     if delay_ms == 500:
         assert code == 130, err  # the guard holds by then
 
@@ -283,6 +284,7 @@ def test_a_deadline_stop_and_the_workers_sigint_together_still_save(
     assert code == 130, err
     end = stdout[-1]
     assert (end["status"], end["final_commit"]) == ("stopped", True)
+    assert end["code"] == "DEADLINE"  # L21: the site's stopped / DEADLINE
     assert site.committed(rid) == [end["last_save"]]
 
 

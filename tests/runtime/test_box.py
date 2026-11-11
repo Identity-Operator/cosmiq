@@ -23,7 +23,18 @@ import torch
 
 import cosmiq._entry
 from cosmiq.remote import RemoteError, _http
-from cosmiq.runtime import RefusedError, _box, _checkpoint, _context, _entry, _env, _steps, _store
+from cosmiq.runtime import (
+    RefusedError,
+    _box,
+    _checkpoint,
+    _context,
+    _entry,
+    _env,
+    _pack,
+    _remote,
+    _steps,
+    _store,
+)
 from cosmiq.runtime._events import MAX_EVENTS, Events
 from cosmiq.runtime._uploader import CommitRecord
 
@@ -264,6 +275,24 @@ def test_the_end_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     assert budget.phase() == 0.0
     budget.note_stop(1400.0)
     assert budget.stop_at == 1400.0
+
+
+def test_a_stop_for_the_deadline_is_known_as_one() -> None:
+    """L21: the first stop was the deadline guard's own, or a SIGINT at or after D - 120 s (the
+    worker's for the deadline); any other first stop isn't."""
+    early = _box.EndBudget(1000.0)
+    assert not early.deadline_stop()  # no stop
+    early.note_stop(500.0)  # a SIGINT long before D - 120 s: a stop, STOPPED
+    early.note_stop(890.0, guard=True)  # the guard later: the first stop counts
+    assert (early.stop_at, early.by_guard, early.deadline_stop()) == (500.0, False, False)
+    guarded = _box.EndBudget(1000.0)
+    guarded.note_stop(879.9, guard=True)  # the guard's own, even a hair early
+    assert guarded.deadline_stop()
+    late = _box.EndBudget(1000.0)
+    late.note_stop(880.0)  # a SIGINT at D - 120 s
+    assert late.deadline_stop()
+    late.note_stop(700.0)  # an earlier one, noted late (a held SIGINT): no longer the deadline's
+    assert not late.deadline_stop()
 
 
 def test_the_deadline_guard_stops_then_exits(tmp_path: Path) -> None:
@@ -626,6 +655,47 @@ def test_the_hold_comes_between_the_put_and_the_commit(tmp_path: Path, puts: Put
     assert len(puts.sent) == 1
 
 
+# --- which transfers carry a total limit (nM1) ------------------------------------------------
+
+
+def test_only_the_boxs_budgeted_transfers_have_a_total_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """nM1: the laptop's package PUT and its downloads (a checkpoint's load, the log) carry only
+    the per-read timeout; the box's uploader PUT, resume GET and end-of-run log PUT carry a total
+    too, within their budgets."""
+    seen: list[tuple[str, float | None]] = []
+
+    def put(
+        url: str, source: Path | bytes, sha256: str, nbytes: int, **limits: float | None
+    ) -> _http.Transfer:
+        seen.append(("put", limits.get("total")))
+        return STORED
+
+    def get(url: str, max_bytes: int, **limits: float | None) -> _http.Transfer:
+        seen.append(("get", limits.get("total")))
+        return _http.Transfer(200, b"x")
+
+    monkeypatch.setattr(_http, "put_signed", put)
+    monkeypatch.setattr(_http, "get_signed", get)
+    package = _pack.Package("m:f", tmp_path, b"pkg", hashlib.sha256(b"pkg").hexdigest(), {})
+    assert _remote._put("https://s/p?token=g", package)
+    assert _remote._fetch("https://s/g?token=g", 10) == b"x"
+    assert seen == [("put", None), ("get", None)]  # the laptop's
+    seen.clear()
+    assert send(tmp_path, Script(create=[CREATED], commit=[ok()])).state == "committed"
+    assert _box._fetch(candidate(1, b"x"), time.monotonic() + 120, jitter(1)) == b"x"
+    (tmp_path / "log.txt").write_bytes(b"log\n")
+    requests = requests_log(tmp_path)
+    logged_run = Script(create=[CREATED], commit=[ok()]).client
+    outcome = _box.upload_log(logged_run, RID, tmp_path, 0, 5.0, requests, jitter(1))
+    assert outcome.state == "committed"
+    assert [kind for kind, _ in seen] == ["put", "get", "put"]  # the box's three
+    for _, total in seen:
+        assert total is not None
+        assert 0 < total <= _http.SIGNED_TIMEOUT
+
+
 # --- the uploader ----------------------------------------------------------------------------
 
 
@@ -883,6 +953,8 @@ def test_an_error_the_uploader_didnt_expect_is_said_and_it_goes_on(
     uploader.close(10.0)
     err = capfd.readouterr().err
     assert "cosmiq.runtime: the uploader, at step 1, failed: ValueError: internal:" in err
+    failed = [(e["step"], e["code"]) for e in store.of("upload_failed")]
+    assert failed == [(1, "INTERNAL")]  # said as any save not committed is (nm1)
 
 
 def test_a_local_marker_that_cant_be_written_doesnt_undo_the_sites_commit(

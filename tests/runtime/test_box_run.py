@@ -88,6 +88,7 @@ class BoxRun:
         resume_from: str | None = None,
         resume: list[dict[str, Any]] | None = None,
         mode: int = 0o600,
+        deadline_in: float = 3600.0,
     ) -> tuple[int, list[dict[str, Any]], Path]:
         work = work or self.workdir(function, steps, pause)
         doc = {
@@ -96,7 +97,7 @@ class BoxRun:
             "site_url": self.site.url,
             "token": token,
             "image_id": IMAGE_ID,
-            "deadline_monotonic": time.monotonic() + 3600,
+            "deadline_monotonic": time.monotonic() + deadline_in,
             "resume_from": resume_from,
             "resume": resume or [],
         }
@@ -208,8 +209,21 @@ def test_a_stop_asked_for_before_the_run_took_over(box: BoxRun, site: FakeRuntim
     assert code == 130
     end = site.stored_events(rid)[-1]["body"]
     assert (end["status"], end["final_commit"], end["last_save"]) == ("stopped", True, 0)
+    assert end["code"] is None  # a stop, not the deadline's: the site's STOPPED (L21)
     assert site.committed(rid) == [0]
     assert site.count("POST", r"/v1/runtimes/[^/]+/result") == 0
+
+
+def test_a_stop_for_the_deadline_is_written_as_deadline(box: BoxRun, site: FakeRuntimeSite) -> None:
+    """L21: the deadline guard asks for the stop at D - 120 s (here 0.5 s into the run); the run
+    saves at its next boundary, exits 130, and its `status` event says `code: "DEADLINE"`."""
+    rid, token = site.runtime()
+    code, _, _ = box("ok", rid, token, steps=400, pause=0.02, deadline_in=120.5)
+    assert code == 130
+    end = site.stored_events(rid)[-1]["body"]
+    assert (end["status"], end["code"], end["final_commit"]) == ("stopped", "DEADLINE", True)
+    assert end["last_save"] < 399
+    assert site.committed(rid)[-1] == end["last_save"]
 
 
 def test_a_changed_file_is_code_mismatch_before_any_import(

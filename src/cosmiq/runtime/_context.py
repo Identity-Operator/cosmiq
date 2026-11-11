@@ -26,8 +26,9 @@ CKPT_DIR = ".ckpt"
 class Budget(Protocol):
     """A remote run's end budget (7b R7; `_box.EndBudget`)."""
 
-    def note_stop(self, at: float) -> None:
-        """A stop was asked for at `at` (`time.monotonic()`): the budget counts from the first."""
+    def note_stop(self, at: float, guard: bool = False) -> None:
+        """A stop was asked for at `at` (`time.monotonic()`), by the deadline guard when `guard`:
+        the budget counts from the first."""
 
     def commit_wait(self) -> float:
         """Seconds a stop's boundary may wait for its commit, from now."""
@@ -64,12 +65,13 @@ class Process:
             raise KeyboardInterrupt
         self.stop_requested = True
 
-    def request_stop(self, at: float | None = None) -> None:
+    def request_stop(self, at: float | None = None, *, guard: bool = False) -> None:
         """Ask for a stop at the next boundary, as a SIGINT does. On a box, the end budget counts
-        from the first ask (`at`, `time.monotonic()`'s; default now)."""
+        from the first ask (`at`, `time.monotonic()`'s; default now); `guard`: the deadline
+        guard's (7b L21)."""
         self.stop_requested = True
         if self.budget is not None:
-            self.budget.note_stop(time.monotonic() if at is None else at)
+            self.budget.note_stop(time.monotonic() if at is None else at, guard)
 
     def save(self, step: int, state: Mapping[str, object]) -> str:
         """Save the state after `step` (R2.3) and hand it to the uploader; its sha256."""

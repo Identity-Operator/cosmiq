@@ -132,12 +132,21 @@ class EndBudget:
     def __init__(self, deadline: float, *, clock: Callable[[], float] = time.monotonic) -> None:
         self.deadline = deadline
         self.stop_at: float | None = None
+        self.by_guard = False
+        """Whether the first stop was the deadline guard's own (L21)."""
         self._clock = clock
         self._lock = threading.Lock()
 
-    def note_stop(self, at: float) -> None:
+    def note_stop(self, at: float, guard: bool = False) -> None:
         with self._lock:
-            self.stop_at = at if self.stop_at is None else min(self.stop_at, at)
+            if self.stop_at is None or at < self.stop_at:
+                self.stop_at, self.by_guard = at, guard
+
+    def deadline_stop(self) -> bool:
+        """L21: the run's first stop came from its deadline: the guard's own (at D - 120 s), or
+        a SIGINT at or after D - 120 s (the worker's, for the deadline)."""
+        stop = self.stop_at
+        return stop is not None and (self.by_guard or stop >= self.deadline - GUARD_STOP)
 
     def end_by(self) -> float:
         end = self.deadline - DEADLINE_END
@@ -197,7 +206,7 @@ class DeadlineGuard:
     def _run(self) -> None:
         if not self._until(self._stop_before):
             return
-        self._process.request_stop()
+        self._process.request_stop(guard=True)
         if not self._until(self._exit_before):
             return
         steps = {record.step for record in self._process.uploader.committed()}
@@ -419,9 +428,8 @@ class _Sender:
         "refused" (a storage 4xx), or "unsent" (the bytes weren't the ones named)."""
         began = time.monotonic()
         try:
-            done = _http.put_signed(
-                url, source, sha256, nbytes, timeout=self._timeout(_http.SIGNED_TIMEOUT)
-            )
+            limit = self._timeout(_http.SIGNED_TIMEOUT)  # in all, too: a budgeted call (nM1)
+            done = _http.put_signed(url, source, sha256, nbytes, timeout=limit, total=limit)
         except RemoteError:
             done = _http.Transfer(400, b"", "bad_url")
         self._log(
@@ -632,6 +640,8 @@ class RemoteUploader:
                 self._upload(item)
             except Exception as error:  # a last resort (cm1): the thread goes on with the next save
                 _last_resort(f"the uploader, at step {item.step}", error)
+                with contextlib.suppress(Exception):  # said as for any save not committed (nm1)
+                    self._failed(item, "INTERNAL")
             with self._cond:
                 self._current = None
                 self._cond.notify_all()
@@ -957,9 +967,8 @@ def _fetch(candidate: _http.Candidate, end: float, rng: random.Random) -> bytes 
             )
         attempt += 1
         try:
-            done = _http.get_signed(
-                candidate.url, _http.MAX_OBJECT, timeout=min(_http.SIGNED_TIMEOUT, left)
-            )
+            limit = min(_http.SIGNED_TIMEOUT, left)  # in all, too: the 120 s budget (nM1)
+            done = _http.get_signed(candidate.url, _http.MAX_OBJECT, timeout=limit, total=limit)
         except RemoteError:
             return None
         if done.ok:
@@ -1174,6 +1183,8 @@ class _End:
         count = _env.bypass_count()
         process.note_unverified(count)
         committed = [record.step for record in self.uploader.committed()]
+        if status == "stopped" and code is None and self.budget.deadline_stop():
+            code = "DEADLINE"  # L21: the site maps a stop for the deadline to stopped / DEADLINE
         fields = {
             "status": status,
             "exit_code": exit_code,
