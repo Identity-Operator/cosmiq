@@ -155,8 +155,8 @@ class Runtime(Generic[P, R]):
         resume_from: object = None,
     ) -> "RemoteRun":
         """Run the function on your own GPU box (Stage 7b, docs/runtime.md): pack its source
-        against the site's pinned image, upload it, and queue the run, with `cfg` (JSON, at most
-        64 KiB). Returns at once, with the run `queued`; it prints the run's id.
+        against the site's pinned image, upload it, and queue the run, with `cfg` (a JSON object,
+        at most 64 KiB). Returns at once, with the run `queued`; it prints the run's id.
 
         - `session`: a `cq.remote.session("emu:gpu", ..., keep=True)` of yours to run in (it
           stays yours: the run never ends it); default: the site opens one for the run and
@@ -167,7 +167,8 @@ class Runtime(Generic[P, R]):
         - `api_key`, `url`: as `cq.remote.session`'s.
 
         ALREADY_ON_A_BOX on a box; NOT_IN_V1 for `rehearse=` and `resume_from=` (use
-        `run.resume()`); IMAGE_UNPINNED when the site has no pinned image; the packer's codes;
+        `run.resume()`); NOT_JSON for a cfg that isn't an object; IMAGE_UNPINNED when the site has
+        no pinned image; the packer's codes;
         the site's (PLAN_LIMIT, SESSION_TOO_SHORT, QUOTA, IMAGE_CHANGED, ...)."""
         from cosmiq.runtime import _remote  # lazily: the remote client is heavy to import
 

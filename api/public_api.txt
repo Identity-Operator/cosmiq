@@ -382,6 +382,7 @@ cosmiq.runtime.RemoteRun.deadline_at: property
 cosmiq.runtime.RemoteRun.ended_at: property
 cosmiq.runtime.RemoteRun.entry: property
 cosmiq.runtime.RemoteRun.events: method(after=...)
+cosmiq.runtime.RemoteRun.events_refused: property
 cosmiq.runtime.RemoteRun.final_commit: property
 cosmiq.runtime.RemoteRun.id: property
 cosmiq.runtime.RemoteRun.image_id: property

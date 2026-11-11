@@ -17,6 +17,7 @@ import json
 import re
 import secrets
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -51,6 +52,8 @@ def error(code: str, message: str = "refused") -> dict[str, Any]:
     return {"error": {"code": code, "message": message}}
 
 
+MAX_CFG_JS = 256 * 1024
+"""L19: the site's cfg cap, on `JSON.stringify(cfg)` in UTF-8 (4 times cosmiq's 64 KiB)."""
 MAX_BODY_JS = 16384
 """L13 (corrected): the site's per-event cap, on `JSON.stringify(body)` in UTF-8: 4 times
 cosmiq's 4,096, since JavaScript writes a float up to 22/6 times as long (`1e+20` as 21 digits)."""
@@ -99,6 +102,8 @@ class FakeRuntimeSite:
         self.rules: list[Rule] = []
         self.requests: list[dict[str, Any]] = []
         self.down = False
+        self.storage_delay = 0.0
+        """Seconds storage waits before it answers (a slow tunnel)."""
         self.image: dict[str, Any] = {
             "image_id": IMAGE_ID,
             "image": "vastai/pytorch@sha256:" + "cd" * 32,
@@ -195,7 +200,7 @@ class FakeRuntimeSite:
             run["status"] = status
             run["status_detail"] = detail or None
             run["ended_at"] = "2026-11-10T00:01:00.000Z"
-            run["box_seconds"] = 59
+            run["box_seconds"] = 59.25  # the site serves a float (cM1)
             if status != "completed":
                 run["result"] = None
                 run["_has_result"] = False
@@ -542,12 +547,34 @@ class _Handler(BaseHTTPRequestHandler):
         if stored is not None:
             if stored[0] != text:
                 return 409, error("IDEMPOTENCY_MISMATCH"), {}
+            if rest == ["uploads"]:  # L18: the real site's replay shapes
+                return 200, self._upload_again(str(stored[2]["upload_id"])), {}
             return 200, stored[2], {"Idempotent-Replayed": "true"}
         body = json.loads(text)
         status, answer = self._upload(body) if rest == ["uploads"] else self._create(body)
         if status < 300:
             site.idempotency[key] = (text, status, answer)
         return status, answer, {}
+
+    def _upload_again(self, upload_id: str) -> dict[str, Any]:
+        """A same-key replay of an upload (L18): its bytes stored, even once a runtime used them,
+        "uploaded" with no URL; else a fresh signed URL (a URL is single-use)."""
+        site = self.fake
+        path = site.uploads[upload_id]["path"]
+        if path in site.storage:
+            return {
+                "upload_id": upload_id,
+                "url": None,
+                "expires_at": None,
+                "max_bytes": 16 * 1024 * 1024,
+                "state": "uploaded",
+            }
+        return {
+            "upload_id": upload_id,
+            "url": site.put_url(path),
+            "expires_at": "2026-11-10T02:00:00.000Z",
+            "max_bytes": 16 * 1024 * 1024,
+        }
 
     def _upload(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         site = self.fake
@@ -594,6 +621,10 @@ class _Handler(BaseHTTPRequestHandler):
             )
             site.runtimes[rid]["resume_step"] = kept[-1]["step"]
         else:
+            if not isinstance(body.get("cfg"), dict):  # L19: an object, or 400 NOT_JSON
+                return 400, error("NOT_JSON", "cfg is a JSON object")
+            if len(js_stringify(body["cfg"]).encode("utf-8")) > MAX_CFG_JS:
+                return 413, error("TOO_LARGE", "cfg is over 256 KiB")
             upload = site.uploads.get(str(body["upload_id"]))
             if upload is None:
                 return 404, error("NOT_FOUND")
@@ -716,6 +747,8 @@ class _Handler(BaseHTTPRequestHandler):
         self, method: str, segments: list[str], query: dict[str, str], raw: bytes
     ) -> tuple[int, object, dict[str, str]]:
         site = self.fake
+        if site.storage_delay:
+            time.sleep(site.storage_delay)
         if "Authorization" in self.headers:  # a signed URL carries its own grant
             return 400, {"statusCode": "403", "error": "Authorization sent"}, {}
         with site.cond:

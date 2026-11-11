@@ -25,7 +25,7 @@ from cosmiq.runtime import RefusedError, RemoteRun, _checkpoint, _env, _pack, _r
 from cosmiq.runtime import list as list_runs
 from cosmiq.runtime._manifest import ImageManifest
 
-from ._fake_site import IMAGE_ID, KEY, FakeRuntimeSite, Rule, error
+from ._fake_site import IMAGE_ID, KEY, FakeRuntimeSite, Rule, error, js_stringify
 from .fixtures import toy
 
 pytestmark = [pytest.mark.enable_socket, pytest.mark.allow_hosts(["127.0.0.1"])]
@@ -142,6 +142,79 @@ def test_the_same_idempotency_key_gives_the_same_run(site: FakeRuntimeSite) -> N
             submit(site, idempotency_key=bad)
 
 
+KEY_ID = "crash-run-0001"
+
+
+def test_a_resubmit_after_a_crash_before_the_put(
+    site: FakeRuntimeSite, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """L18's first crash point: the upload's URL was issued, its PUT never sent. The replay
+    gets a fresh URL (a URL is single-use), and the resubmit PUTs and creates the one run."""
+    real = _remote._put
+
+    def crash(url: str, package: _pack.Package) -> bool:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(_remote, "_put", crash)
+    with pytest.raises(KeyboardInterrupt):
+        submit(site, idempotency_key=KEY_ID)
+    monkeypatch.setattr(_remote, "_put", real)
+    run = submit(site, idempotency_key=KEY_ID)
+    assert list(site.runtimes) == [run.id]
+    assert site.count("PUT", r"/storage/.*") == 1
+    assert len(site.uploads) == 1
+
+
+def test_a_resubmit_after_a_crash_after_the_put(
+    site: FakeRuntimeSite, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """L18's second: the bytes are stored, the create never sent. The replay says "uploaded"
+    with no URL, so the resubmit skips the PUT and creates the one run."""
+    real = _remote._create
+
+    def crash(client: _http.Client, body: dict[str, Any], key: str) -> RemoteRun:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(_remote, "_create", crash)
+    with pytest.raises(KeyboardInterrupt):
+        submit(site, idempotency_key=KEY_ID)
+    monkeypatch.setattr(_remote, "_create", real)
+    run = submit(site, idempotency_key=KEY_ID)
+    assert list(site.runtimes) == [run.id]
+    assert site.count("PUT", r"/storage/.*") == 1  # the resubmit sent none
+
+
+def test_a_resubmit_after_a_crash_after_the_create(
+    site: FakeRuntimeSite, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """L18's third: the create ran, its answer was lost. The upload's replay says "uploaded"
+    (a runtime used it), and the create's replay returns the same run: the docs' recovery."""
+    site.add(Rule("POST", RUNS + "$", 0, times=_http.RETRIES + 1, after=True))
+    with pytest.raises(RemoteError) as lost:
+        submit(site, idempotency_key=KEY_ID)
+    assert lost.value.code == "network"
+    (first,) = list(site.runtimes)
+    run = submit(site, idempotency_key=KEY_ID)
+    assert run.id == first
+    assert list(site.runtimes) == [first]
+    assert site.count("PUT", r"/storage/.*") == 1
+    assert "cq.runtime.list(active=True)" in capsys.readouterr().err
+
+
+def test_a_cfg_near_the_cap_in_floats_is_taken_by_the_sites_cap(site: FakeRuntimeSite) -> None:
+    """L19: cosmiq caps cfg at 64 KiB of Python's compact JSON; the site caps JSON.stringify at
+    256 KiB, so a cfg of 1e-05 floats (written longer by JavaScript) just under 64 KiB is
+    taken."""
+    values: list[float] = []
+    cfg: dict[str, Any] = {"steps": 2, "x": values}
+    while len(json.dumps(cfg, separators=(",", ":"))) < 64 * 1024 - 7:
+        values.append(1e-05)
+    assert len(js_stringify(cfg)) > 64 * 1024
+    run = submit(site, cfg)
+    assert body_of(site, "POST", RUNS)["cfg"] == cfg
+    assert run.status == "queued"
+
+
 def test_what_submit_refuses_before_any_request(
     site: FakeRuntimeSite, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -159,6 +232,9 @@ def test_what_submit_refuses_before_any_request(
         submit(site, resume_from=str(uuid.uuid4()))
     with pytest.raises(RefusedError, match="NOT_JSON"):
         submit(site, {"x": float("nan")})
+    for not_an_object in ([1, 2], None, "cfg", 5):  # L19: the site takes an object
+        with pytest.raises(RefusedError, match="NOT_JSON"):
+            toy.train.submit(not_an_object, api_key=KEY, url=site.url)
     with pytest.raises(RefusedError, match="TOO_LARGE"):
         submit(site, {"x": "y" * 70000})
     for bad in ("a session", session_of(site, "vqpu:cosmiq-ref-1")):
@@ -295,7 +371,10 @@ def test_the_package_upload(site: FakeRuntimeSite, sleeps: list[float]) -> None:
         submit(site)
     assert down.value.code == "network"
     site.add(Rule("POST", RUNS + "/uploads", 200, {"upload_id": "x"}))
-    with pytest.raises(RemoteError, match="no upload_id and url"):
+    with pytest.raises(RemoteError, match="no upload URL"):
+        submit(site)
+    site.add(Rule("POST", RUNS + "/uploads", 200, {"url": "https://s/x", "state": "uploaded"}))
+    with pytest.raises(RemoteError, match="no upload_id"):
         submit(site)
 
 
@@ -370,7 +449,12 @@ def test_a_run_view_is_read_defensively(site: FakeRuntimeSite) -> None:
         "id": rid,
         "lineage_id": rid,
         "status": "stopped",
-        "status_detail": {"code": "STOPPED", "message": "a stop\u001b[2J", "final_commit": True},
+        "status_detail": {
+            "code": "STOPPED",
+            "message": "a stop\u001b[2J",
+            "final_commit": True,
+            "events_refused": 3,
+        },
         "session_id": "s",
         "session_opened_by_runtime": True,
         "image_id": IMAGE_ID,
@@ -395,11 +479,21 @@ def test_a_run_view_is_read_defensively(site: FakeRuntimeSite) -> None:
         IMAGE_ID,
     )
     assert (run.entry, run.max_minutes, run.box_seconds, run.box_minutes) == ("m:f", 30, 90, 1.5)
+    assert run.events_refused == 3
+    for served, seconds in ((1234.567891, 1234.567891), (0, 0.0), (True, None), (-1.0, None)):
+        timed = RemoteRun(client, {"id": rid, "status": "completed", "box_seconds": served})
+        assert timed.box_seconds == seconds  # a float, unrounded (cM1, P8)
+    assert timed.box_minutes is None
+    fractional = RemoteRun(client, {"id": rid, "status": "completed", "box_seconds": 90.5})
+    assert fractional.box_minutes == 90.5 / 60
+    infinite = RemoteRun(client, {"id": rid, "status": "completed", "box_seconds": float("inf")})
+    assert infinite.box_seconds is None
     assert (run.unverified, run.unverified_bypass_count) == (True, 2)
     assert (run.resume_from, run.resume_step) == ("r0", 99)
     assert (run.created_at, run.started_at, run.deadline_at, run.ended_at) == ("c", "s", "d", "e")
     sparse = RemoteRun(client, {"id": rid, "status": "queued", "status_detail": "odd"})
     assert (sparse.code, sparse.message, sparse.final_commit, sparse.box_minutes) == (None,) * 4
+    assert sparse.events_refused is None
     assert (sparse.lineage_id, sparse.max_minutes, sparse.resume_step) == (None, None, None)
     assert (sparse.unverified, sparse.unverified_bypass_count, sparse.session_opened) == (
         False,

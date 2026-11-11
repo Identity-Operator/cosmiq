@@ -167,6 +167,10 @@ def submit(
             "cfg",
         )
     text = _local._cfg_text(cfg)
+    if not isinstance(cfg, dict):  # Part B R3.4: the site takes an object (L19)
+        raise RefusedError(
+            "NOT_JSON", f"a remote run's cfg is a JSON object (a dict), not a {type(cfg).__name__}"
+        )
     session_id = _session_id(session)
     if tier is not None and (session is not None or not isinstance(tier, str) or not tier):
         raise FormatError(f"tier names a GPU tier for a session the run opens, not {tier!r}")
@@ -245,7 +249,8 @@ def _box_caps(package: _pack.Package) -> None:
 
 def _upload(client: _http.Client, package: _pack.Package, key: str | None) -> str:
     """The package's upload (P1): its URL, then one PUT, retried; once with a new upload if
-    storage refuses it. The upload's id."""
+    storage refuses it. The upload's id. A same-key replay whose bytes are stored answers
+    `state: "uploaded"` with no URL, so a resubmit after a crash skips the PUT (L18)."""
     for attempt in range(2):
         fresh = key is None or attempt > 0
         k1 = _http.idempotency_key() if fresh else _derived("u-", str(key), package.sha256)
@@ -253,8 +258,12 @@ def _upload(client: _http.Client, package: _pack.Package, key: str | None) -> st
         with _mapped():
             answer = client.request("POST", "/v1/runtimes/uploads", body=body, idempotency=k1)
         upload_id, put = answer.data.get("upload_id"), answer.data.get("url")
-        if not isinstance(upload_id, str) or not isinstance(put, str) or not put:
-            raise _bad("no upload_id and url")
+        if not isinstance(upload_id, str) or not upload_id:
+            raise _bad("no upload_id")
+        if answer.data.get("state") == "uploaded":  # a replay, its bytes stored: no PUT (L18)
+            return upload_id
+        if not isinstance(put, str) or not put:
+            raise _bad("no upload URL")
         if _put(put, package):
             return upload_id
     raise RemoteError("the box's storage refused the package's upload twice", code="upload")
@@ -297,8 +306,9 @@ def _create(client: _http.Client, body: dict[str, Any], key: str) -> "RemoteRun"
     main = threading.current_thread() is threading.main_thread()
     previous = signal.signal(signal.SIGINT, keep) if main else None
     try:
+        text = json.dumps(body, separators=(",", ":"), allow_nan=False)  # compact: R3.4's 96 KiB
         with _mapped():
-            answer = client.request("POST", "/v1/runtimes", body=body, idempotency=key)
+            answer = client.request("POST", "/v1/runtimes", body=text, idempotency=key)
     except RemoteError as error:
         if error.code == "network":
             print(
@@ -456,6 +466,13 @@ class RemoteRun:
         return found if isinstance(found, bool) else None
 
     @property
+    def events_refused(self) -> int | None:
+        """Events the site refused and the box dropped, never retried (L4), as the run's status
+        detail reports them (L20); None when it doesn't say."""
+        found = self._detail("events_refused")
+        return found if type(found) is int and found >= 0 else None
+
+    @property
     def session_id(self) -> str | None:
         return self._text("session_id")
 
@@ -478,11 +495,13 @@ class RemoteRun:
         return found if type(found) is int else None
 
     @property
-    def box_seconds(self) -> int | None:
-        """The box time the run took (P8, R12): for a session it opened, the session's billed
-        span; for a reused one, the run's lease to its end. None until it's known."""
+    def box_seconds(self) -> float | None:
+        """The box time the run took, in seconds, unrounded (P8, R12): for a session it opened,
+        the session's billed span; for a reused one, the run's lease to its end. None until it's
+        known."""
         found = self._get("box_seconds")
-        return found if type(found) is int else None
+        number = isinstance(found, int | float) and not isinstance(found, bool)
+        return float(found) if number and math.isfinite(found) and found >= 0 else None
 
     @property
     def box_minutes(self) -> float | None:
