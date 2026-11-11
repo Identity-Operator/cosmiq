@@ -382,6 +382,8 @@ network for up to 120 s (`CHECKPOINT_UNREACHABLE`; never a silent start from ste
   waits at most 75 s, and the result, the `status` event and `log.txt` share the last 30 s. At
   + 110 s the box kills it. On the box no SIGINT ever interrupts the loop: each one only asks
   for the stop, so the boundary's save always happens.
+- **The run starts with SIGINT blocked,** and cosmiq unblocks it once its own handler is in
+  place, so a stop sent while Python is still starting is held, never lost or a crash.
 - **The deadline is the run's own.** At its deadline less 120 s (`max_minutes`, your plan's
   longest run, or a reused session's time left, whichever ends first) the run asks itself to
   stop, as `stop()` does; at the deadline less 5 s, if it's still alive, it exits. Either way it

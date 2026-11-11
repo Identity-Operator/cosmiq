@@ -45,13 +45,15 @@ def site(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeRuntimeSite]:
         yield fake
 
 
-def _default_sigint() -> None:
-    """The run's SIGINT as under the real service: its default. A pytest started in the
-    background (as on the gate box: `nohup ... &`) ignores SIGINT, and an ignored signal stays
-    ignored across exec, which would hide a SIGINT before the guard (the first box run's 0 and
-    5 ms cases ended `completed`). uvicorn handles SIGINT, so exec resets it for the real run
-    (7b re-audit, M1's note)."""
+def _as_the_executor() -> None:
+    """The run's SIGINT as B's executor starts it in runtime mode (L23): at its default, and
+    blocked in the signal mask, so a SIGINT sent while the interpreter starts stays pending
+    until cosmiq's guard has its hold in place (the 11 Nov re-gate: at 5 ms one landed during
+    `site`'s import and was a fatal error, exit 1). The default matters too: a pytest started in
+    the background (as on the gate box: `nohup ... &`) ignores SIGINT, and an ignored signal
+    stays ignored across exec (the first box run's 0 and 5 ms cases ended `completed`)."""
     signal.signal(signal.SIGINT, signal.SIG_DFL)
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
 
 
 class Worker:
@@ -110,7 +112,7 @@ class Worker:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            preexec_fn=_default_sigint,
+            preexec_fn=_as_the_executor,
         )
         return deadline
 
@@ -227,6 +229,16 @@ def pooled(cfg):  # a spawn pool, as DataLoader's or torch.multiprocessing's on 
     with multiprocessing.get_context("spawn").Pool(1) as pool:
         return pool.map(square, [2, 3])
 
+def masks(cfg):  # L23: is SIGINT blocked in the run's own process, and in a child it starts?
+    import signal
+    import subprocess
+    import sys
+    probe = "import signal; print(signal.SIGINT in signal.pthread_sigmask(signal.SIG_BLOCK, []))"
+    child = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True)
+    print("masks")
+    own = signal.SIGINT in signal.pthread_sigmask(signal.SIG_BLOCK, [])
+    return {"own": own, "child": child.stdout.strip(), "rc": child.returncode}
+
 def loop(cfg):
     state = {"n": [0]}
     for step in steps(100000, state=state, save_every=100000):
@@ -307,6 +319,40 @@ def test_a_spawn_child_never_runs_the_run_again(tmp_path: Path, site: FakeRuntim
     assert len(site.objects_of(rid, "log")) == 1
     log = site.storage[site.objects_of(rid, "log")[0]["path"]].decode()
     assert "bootstrapping phase" not in log
+
+
+def test_the_worker_starts_a_run_as_the_executor_does() -> None:
+    """L23: as B's executor in runtime mode, the test's Worker starts the run with SIGINT at its
+    default (so CPython installs its own handler; an ignored SIGINT would stay ignored) and
+    blocked in the signal mask."""
+    probe = (
+        "import signal; print(signal.getsignal(signal.SIGINT) is signal.default_int_handler, "
+        "signal.SIGINT in signal.pthread_sigmask(signal.SIG_BLOCK, []))"
+    )
+    done = subprocess.run(  # noqa: S603 (this interpreter, a fixed probe)
+        [sys.executable, "-I", "-c", probe],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+        preexec_fn=_as_the_executor,
+    )
+    assert done.stdout.split() == ["True", "True"]
+
+
+def test_the_run_and_the_children_it_starts_have_sigint_unblocked(
+    tmp_path: Path, site: FakeRuntimeSite
+) -> None:
+    """L23: the run starts with SIGINT blocked, and the guard unblocks it in the run's process
+    before any of the user's code, so the run and a child process it starts get SIGINT as usual."""
+    rid, token = site.runtime()
+    worker = Worker(tmp_path, site, rid, token)
+    entry = own_package(worker, "masks")
+    worker.start(entry)
+    code, stdout, err = worker.wait()
+    assert code == 0, err
+    assert stdout[-1]["status"] == "completed"
+    assert site.runtimes[rid]["result"] == {"own": False, "child": "False", "rc": 0}
 
 
 def test_an_access_file_others_can_read_ends_the_run_before_any_request(

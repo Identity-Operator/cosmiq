@@ -244,6 +244,48 @@ def test_the_early_hold_keys_on_the_boot_name_and_deletes_it() -> None:
         cosmiq._entry.held_at.clear()
 
 
+def test_the_boot_hold_unblocks_sigint_only_once_it_is_in_place() -> None:
+    """L23: the executor starts a remote run with SIGINT blocked, so a SIGINT sent while the
+    interpreter starts stays pending. The guard installs the hold first and then unblocks it, so
+    the pending SIGINT is held; in the other order it would meet CPython's own handler (as here)
+    and raise KeyboardInterrupt. No other path touches the mask: 7a's local `-m` path, the job
+    path and any other process keep SIGINT blocked."""
+    before = signal.getsignal(signal.SIGINT)
+
+    def blocked() -> bool:
+        return signal.SIGINT in signal.pthread_sigmask(signal.SIG_BLOCK, set())
+
+    others: list[tuple[list[str], dict[str, str]]] = [
+        (["python", "-P", "-m", "cosmiq.runtime._entry", "m:f"], {}),
+        (["python", "-m", "cosmiq.remote._worker"], {}),
+        (["python", "x.py"], {"COSMIQ_RUNTIME_BOOT": "0"}),
+    ]
+    cosmiq._entry.held.clear()
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
+    try:
+        for argv, environ in others:
+            cosmiq._entry.guard(argv, environ)
+            assert blocked(), argv
+            signal.signal(signal.SIGINT, before)
+        signal.signal(signal.SIGINT, signal.default_int_handler)  # as CPython starts a process
+        signal.pthread_kill(threading.get_ident(), signal.SIGINT)
+        assert signal.SIGINT in signal.sigpending()
+        try:
+            boot = {"COSMIQ_RUNTIME_BOOT": "1"}
+            assert cosmiq._entry.guard(["python", "-u", "__cosmiq_runtime__.py"], boot)
+        except KeyboardInterrupt:
+            pytest.fail("the pending SIGINT arrived before the hold was in place")
+        assert cosmiq._entry.held == [signal.SIGINT]  # delivered at the unblock, to the hold
+        assert not blocked()
+        assert signal.SIGINT not in signal.sigpending()
+    finally:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)  # drops a SIGINT still pending, if any
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT})
+        signal.signal(signal.SIGINT, before)
+        cosmiq._entry.held.clear()
+        cosmiq._entry.held_at.clear()
+
+
 def test_where_a_process_stands(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in (_env.RUNTIME, _env.ON_BOX):
         monkeypatch.delenv(name, raising=False)

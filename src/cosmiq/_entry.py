@@ -8,7 +8,11 @@ worker takes over exits at once with 130, as one during a job does. In a runtime
 run to stop (so it ends `stopped`, with a status). A remote run's process on the box (Stage 7b:
 the executor's generated entry file, `import cosmiq.runtime._box as _b; _b.boot()`) holds it the
 same way, keyed on `COSMIQ_RUNTIME_BOOT=1` in its environment, which the guard deletes at once,
-so the run's own child processes never hold. It touches nothing in any other process."""
+so the run's own child processes never hold. The executor starts that process with SIGINT
+blocked in its signal mask (7b L23): a SIGINT sent while the interpreter starts (say, during
+`site`'s import, before any cosmiq code) stays pending, and the guard unblocks it only after
+the hold is in place, so it is held, never lost and never a fatal error. It touches nothing in
+any other process."""
 
 import itertools
 import os
@@ -33,8 +37,8 @@ def guard(
 ) -> bool:
     """Install the early SIGINT exit when this process is `python -m cosmiq.remote._worker`, or
     the early hold when it's `python -m cosmiq.runtime._entry` (`sys.orig_argv`) or a remote
-    run's (`COSMIQ_RUNTIME_BOOT=1`, deleted from the environment here); True when it did. Each
-    hands SIGINT over to its own handler when its `main` starts."""
+    run's (`COSMIQ_RUNTIME_BOOT=1`, deleted from the environment here, and SIGINT then unblocked:
+    L23); True when it did. Each hands SIGINT over to its own handler when its `main` starts."""
     found = list(sys.orig_argv if argv is None else argv)
     boot = (os.environ if environ is None else environ).pop(BOOT, None) == "1"
     modules = {b for a, b in itertools.pairwise(found) if a == "-m"}
@@ -43,6 +47,8 @@ def guard(
         return True
     if RUNTIME in modules or boot:
         signal.signal(signal.SIGINT, _hold)
+        if boot:  # L23: then, and only then, a SIGINT pending since the start arrives, at the hold
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT})
         return True
     return False
 
