@@ -112,7 +112,14 @@ class Puts:
         self.gate: threading.Event | None = None
 
     def __call__(
-        self, url: str, source: Path | bytes, sha256: str, nbytes: int, *, timeout: float = 0
+        self,
+        url: str,
+        source: Path | bytes,
+        sha256: str,
+        nbytes: int,
+        *,
+        timeout: float = 0,
+        total: float | None = None,
     ) -> _http.Transfer:
         if self.gate is not None:
             self.gate.wait()
@@ -1273,7 +1280,9 @@ class Gets:
         self.by_step = {int(k.removeprefix("s")): list(v) for k, v in by_step.items()}
         self.calls: list[int] = []
 
-    def __call__(self, url: str, max_bytes: int, *, timeout: float = 0) -> _http.Transfer:
+    def __call__(
+        self, url: str, max_bytes: int, *, timeout: float = 0, total: float | None = None
+    ) -> _http.Transfer:
         step = int(url.split("/")[-1].split("?")[0])
         self.calls.append(step)
         found = self.by_step[step]
