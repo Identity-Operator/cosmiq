@@ -318,7 +318,9 @@ which the CPU claim needs.
 
 **`idempotency_key=`** (8-128 characters of `[A-Za-z0-9_-]`): the same call with the same key,
 after a crash say, gives the same run, whether the crash came before the upload, after it, or
-after the create.
+after the create. **Within limits:** only for 1 day (the site keeps a key's record that long),
+and only while the upload exists (an upload no run took is swept after 2 hours). After that the
+same key gets `IDEMPOTENCY_MISMATCH` (a `cq.remote.RemoteError`), or a fresh run.
 
 ### `RemoteRun`
 
@@ -378,8 +380,14 @@ network for up to 120 s (`CHECKPOINT_UNREACHABLE`; never a silent start from ste
   for the stop, so the boundary's save always happens.
 - **The deadline is the run's own.** At its deadline less 120 s (`max_minutes`, your plan's
   longest run, or a reused session's time left, whichever ends first) the run asks itself to
-  stop, as `stop()` does; at the deadline less 5 s, if it's still alive, it exits (`stopped`,
-  `DEADLINE`). So a run never outlives its deadline, even if the box's worker is gone.
+  stop, as `stop()` does; at the deadline less 5 s, if it's still alive, it exits. Either way it
+  ends `stopped` with the code `DEADLINE` (its `status` event says so when its first stop was the
+  deadline's); any other stop is `STOPPED`. So a run never outlives its deadline, even if the
+  box's worker is gone.
+- **Transfers on the box have total limits** within these budgets: each checkpoint's upload, a
+  resume's download and the end's log upload. On your machine, the package's upload, a
+  checkpoint's `load()` and `logs()` have only a per-read timeout, so a slow link that keeps
+  moving completes.
 
 ### Limits, named
 
