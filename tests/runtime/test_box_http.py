@@ -420,6 +420,20 @@ def test_a_box_transfer_is_bounded_in_total_time_and_stops_streaming(
     assert sent < 40
 
 
+def test_an_aborted_transfer_sends_and_reads_no_further_block() -> None:
+    """nm3, each side at its next block: once the total is up, the upload's body gives no more
+    bytes and the answer is read no further. The trickle test above can't show this side every
+    time: on Linux the shut socket usually ends the read first (the 11 Nov re-gate's coverage)."""
+    abort = _http._Abort()
+    body = _http._Body(b"abcdef", abort)
+    assert body.read(2) == b"ab"
+    abort.abort()  # nothing held yet: only the switch is set
+    with pytest.raises(OSError, match="abandoned at its total time"):
+        body.read(2)
+    with pytest.raises(OSError, match="abandoned at its total time"):
+        _http._read(io.BytesIO(b"answer"), 100, abort)
+
+
 def test_a_laptop_transfer_has_only_its_per_read_timeout(site: FakeRuntimeSite) -> None:
     """nM1: the laptop's transfers (the package, a checkpoint's load, the log) carry no total:
     a slow link that keeps moving completes, here 1 s of trickle against a 0.5 s per-read
