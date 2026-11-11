@@ -223,6 +223,7 @@ def square(x):
 
 def pooled(cfg):  # a spawn pool, as DataLoader's or torch.multiprocessing's on CUDA
     import multiprocessing
+    print("pooled")  # so log.txt isn't empty: an empty log isn't uploaded
     with multiprocessing.get_context("spawn").Pool(1) as pool:
         return pool.map(square, [2, 3])
 

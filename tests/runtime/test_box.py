@@ -959,7 +959,7 @@ def test_an_error_the_uploader_didnt_expect_is_said_and_it_goes_on(
     assert uploader.wait_committed(2, 10.0)
     uploader.close(10.0)
     err = capfd.readouterr().err
-    assert "cosmiq.runtime: the uploader, at step 1, failed: ValueError: internal:" in err
+    assert "cosmiq.runtime: the uploader, at step 1 failed: ValueError: internal:" in err
     failed = [(e["step"], e["code"]) for e in store.of("upload_failed")]
     assert failed == [(1, "INTERNAL")]  # said as any save not committed is (nm1)
 
