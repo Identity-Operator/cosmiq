@@ -295,7 +295,8 @@ function for more, and note that the CPU claim names the thread count.
 `train.submit(cfg, *, session=None, tier=None, idempotency_key=None, api_key=None, url=None)`:
 
 1. on a box it's refused (`ALREADY_ON_A_BOX`), and `rehearse=` and `resume_from=` are
-   `NOT_IN_V1` (`run.resume()` resumes); `cfg` is checked (`NOT_JSON`, `TOO_LARGE` at 64 KiB);
+   `NOT_IN_V1` (`run.resume()` resumes); `cfg` is checked: a JSON object (a dict; anything else
+   is `NOT_JSON`, as the site would answer), at most 64 KiB (`TOO_LARGE`);
 2. it asks the site for the box's pinned image and its manifest (`IMAGE_UNPINNED` when the site
    has none: no run starts on an unidentified image);
 3. it packs the source against **that image's** manifest, not your machine's, so an import
@@ -316,15 +317,17 @@ ends it: your `with` block or `close()` does. Only that way does a resume land o
 which the CPU claim needs.
 
 **`idempotency_key=`** (8-128 characters of `[A-Za-z0-9_-]`): the same call with the same key,
-after a crash say, gives the same run.
+after a crash say, gives the same run, whether the crash came before the upload, after it, or
+after the create.
 
 ### `RemoteRun`
 
 `id`, `lineage_id`, `status` (`queued`, `starting`, `running`, then `completed`, `failed`,
 `stopped` or `lost`), `code` and `message` (why it ended: `STOPPED`, `DEADLINE`,
-`RESULT_MISSING`, `USER_ERROR`, `LEASE_EXPIRED`, ...), `final_commit`, `session_id`,
-`session_opened`, `image_id`, `box_seconds` and `box_minutes` (`box_seconds / 60`, unrounded;
-billing itself counts started minutes), `unverified`, `unverified_bypass_count`, `resume_from`,
+`RESULT_MISSING`, `USER_ERROR`, `LEASE_EXPIRED`, ...), `final_commit`, `events_refused` (events
+the site refused, which the box dropped and `log.txt` names), `session_id`, `session_opened`,
+`image_id`, `box_seconds` (a float) and `box_minutes` (`box_seconds / 60`, unrounded; billing
+itself counts started minutes), `unverified`, `unverified_bypass_count`, `resume_from`,
 `resume_step`, `entry`, `max_minutes`, and the times. Only the site sets the status. `refresh()`
 asks again.
 
@@ -384,6 +387,14 @@ network for up to 120 s (`CHECKPOINT_UNREACHABLE`; never a silent start from ste
   (above). Past it, what wasn't delivered is lost with the box: a site outage longer than the
   last 30 s at the end leaves a run that returned `failed` with `RESULT_MISSING`. Resume it from
   its last committed checkpoint.
+- **A run that completed waits for its last checkpoint's commit up to its deadline less 45 s:**
+  with no stop, its end budget is the deadline less 15 s, less the last 30 s for the result, the
+  status and the log. Through a long site outage, or a site that keeps refusing the upload with
+  a 5xx, a run that completed early keeps its box, and its billing, until then.
+- **Multiprocessing with `spawn`** (a `DataLoader` with `multiprocessing_context="spawn"`,
+  `torch.multiprocessing.spawn`): a spawn child runs the run's entry file again, and there it
+  does nothing, so the run isn't run twice (tested with a spawn pool). `forkserver` children take
+  the same path, but aren't tested.
 - **A box that dies is declared `lost` within about 160 s:** its lease (30 s), plus 60 s more,
   plus up to one sweep of the site (60 s). Billing ends at its lease's end.
 - **The worker's death ends the session as `lost`:** on a real box nothing restarts it, and the

@@ -7,8 +7,8 @@ features:
     ``cq.runtime.RemoteRun`` (``status``, ``code``, ``events()``, ``stop()``, ``resume()``,
     ``result()``, ``checkpoint()``, ``logs()``, ``box_seconds``, the ``unverified`` labels).
     ``cq.runtime.attach(run_id)`` and ``cq.runtime.list(active=True)`` find runs from any
-    process. Ctrl+C in ``events()`` or ``result()`` detaches and never stops the run. Remote runs
-    are GPU-only in this release.
+    process. Ctrl+C in ``events()`` or ``result()`` detaches and never stops the run. A remote
+    run's ``cfg`` is a JSON object. Remote runs are GPU-only in this release.
   - |
     On the box, the run's checkpoints are committed at the site by a thread of their own
     (create, upload, commit; an upload whose answer is lost commits first; at most two cycles),
