@@ -319,8 +319,10 @@ which the CPU claim needs.
 **`idempotency_key=`** (8-128 characters of `[A-Za-z0-9_-]`): the same call with the same key,
 after a crash say, gives the same run, whether the crash came before the upload, after it, or
 after the create. **Within limits:** only for 1 day (the site keeps a key's record that long),
-and only while the upload exists (an upload no run took is swept after 2 hours). After that the
-same key gets `IDEMPOTENCY_MISMATCH` (a `cq.remote.RemoteError`), or a fresh run.
+and only while the upload exists (an upload no run took is swept after 2 hours). After a day the
+same key gets `IDEMPOTENCY_MISMATCH` (a `cq.remote.RemoteError`), or a fresh run. A resubmit more
+than 2 hours after a crash between the upload and the create, but within the day, gets 409
+`UPLOAD_MISSING` (a `cq.remote.RemoteError`): submit again with a new key.
 
 ### `RemoteRun`
 
