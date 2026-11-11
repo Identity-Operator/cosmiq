@@ -9,6 +9,7 @@ import io
 import json
 import os
 import ssl
+import time
 import urllib.error
 import uuid
 from collections.abc import Iterator
@@ -288,6 +289,10 @@ def test_one_attempt_gives_its_answer_or_why_none_came() -> None:
     refused = once_with(http_error(429, b'{"error": {"code": "RATE"}}', {"Retry-After": "2"}))
     assert (refused.status, refused.code, refused.retry_after) == (429, "RATE", 2.0)
     assert not refused.ok
+    long_code = json.dumps({"error": {"code": "X" * 5000}}).encode()
+    bounded = once_with(http_error(400, long_code))
+    assert bounded.code is not None
+    assert len(bounded.code) == 64  # bounded, as a refusal's is (cm1)
     gone = once_with(urllib.error.URLError(ConnectionRefusedError("refused")))
     assert (gone.status, gone.failure) == (0, "refused")
     tls = ssl.SSLCertVerificationError("bad")
@@ -382,6 +387,26 @@ def test_a_storage_answer_that_breaks_is_reported(monkeypatch: pytest.MonkeyPatc
     assert (broken.status, broken.body) == (503, b"")
     dropped = _http.get_signed("https://s.example/x", 10)
     assert (dropped.status, dropped.failure) == (0, "no answer: RemoteDisconnected")
+
+
+def test_a_signed_transfer_is_bounded_in_total_time(site: FakeRuntimeSite) -> None:
+    """cm2: urllib's timeout bounds each socket operation; the whole transfer is bounded too,
+    so the log's 10 s and the resume's 120 s are real limits. Past it, the outcome is unknown."""
+    site.storage["u/slow"] = b"data"
+    site.storage_delay = 1.5
+    for transfer in (
+        lambda: _http.get_signed(site.get_url("u/slow"), 10, timeout=0.3),
+        lambda: _http.put_signed(site.put_url("u/new"), b"data", SHA_DATA, 4, timeout=0.3),
+    ):
+        began = time.monotonic()
+        done = transfer()
+        assert time.monotonic() - began < 1.0
+        assert (done.status, done.failure) == (0, "no answer: over its 0.300 s")
+    site.storage_delay = 0.0
+    assert _http.get_signed(site.get_url("u/slow"), 10, timeout=5.0).body == b"data"
+
+
+SHA_DATA = hashlib.sha256(b"data").hexdigest()
 
 
 def test_what_counts_as_storage_saying_the_path_exists() -> None:

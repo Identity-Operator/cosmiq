@@ -43,6 +43,7 @@ import socket
 import ssl
 import stat
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -746,6 +747,25 @@ def get_signed(url: str, max_bytes: int, *, timeout: float = SIGNED_TIMEOUT) -> 
 
 
 def _transfer(request: urllib.request.Request, method: str, cap: int, timeout: float) -> Transfer:
+    """One signed transfer within `timeout` seconds in all (cm2): urllib's timeout bounds each
+    socket operation, not the whole, so the transfer runs on a thread of its own, and past the
+    total its outcome is unknown ("no answer"). An upload abandoned so may still land: the
+    uploader commits first after an unknown outcome."""
+    done: list[Transfer] = []
+    worker = threading.Thread(
+        target=lambda: done.append(_attempt(request, method, cap, timeout)),
+        name="cosmiq-transfer",
+        daemon=True,
+    )
+    worker.start()
+    worker.join(timeout)
+    if not done:
+        requests_log.debug("%s <signed> -> no answer (over %.3f s)", method, timeout)
+        return Transfer(0, b"", f"no answer: over its {timeout:.3f} s")
+    return done[0]
+
+
+def _attempt(request: urllib.request.Request, method: str, cap: int, timeout: float) -> Transfer:
     began = time.perf_counter()
     try:
         with _storage_opener().open(request, timeout=timeout) as response:
@@ -791,7 +811,7 @@ def _code(raw: bytes) -> str | None:
         found = json.loads(raw.decode("utf-8")).get("error", {}).get("code")
     except (UnicodeDecodeError, ValueError, AttributeError):
         return None
-    return found if isinstance(found, str) else None
+    return printable(found, 64) if isinstance(found, str) else None  # bounded, as _refused's (cm1)
 
 
 def _refused(status: int, raw: bytes) -> NoReturn:
