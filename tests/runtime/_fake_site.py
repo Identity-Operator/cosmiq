@@ -104,6 +104,10 @@ class FakeRuntimeSite:
         self.down = False
         self.storage_delay = 0.0
         """Seconds storage waits before it answers (a slow tunnel)."""
+        self.storage_trickle = 0.0
+        """Seconds between the bytes of a download's body, sent one by one (a slow link)."""
+        self.trickled = 0
+        """Bytes sent so far that way."""
         self.image: dict[str, Any] = {
             "image_id": IMAGE_ID,
             "image": "vastai/pytorch@sha256:" + "cd" * 32,
@@ -430,6 +434,19 @@ class _Handler(BaseHTTPRequestHandler):
             status, body, headers = rule.status, rule.body, rule.headers
         self._send(status, body, headers)
 
+    def _trickle(self, data: bytes) -> None:
+        """A download's body a byte at a time, until it ends or the client goes."""
+        site = self.fake
+        for i in range(len(data)):
+            try:
+                self.wfile.write(data[i : i + 1])
+                self.wfile.flush()
+            except OSError:
+                return
+            with site.cond:
+                site.trickled += 1
+            time.sleep(site.storage_trickle)
+
     def _send(self, status: int, body: object, headers: dict[str, str] | None = None) -> None:
         if isinstance(body, bytes):
             data, kind = body, "application/octet-stream"
@@ -444,6 +461,9 @@ class _Handler(BaseHTTPRequestHandler):
         for name, value in (headers or {}).items():
             self.send_header(name, value)
         self.end_headers()
+        if isinstance(body, bytes) and self.fake.storage_trickle:
+            self._trickle(data)
+            return
         self.wfile.write(data)
 
     # --- routes ----------------------------------------------------------------------------------

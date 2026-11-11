@@ -30,6 +30,7 @@ redirect, and never an Authorization header: the URL carries its own grant, and 
 logged.
 """
 
+import contextlib
 import hashlib
 import http.client
 import ipaddress
@@ -716,12 +717,19 @@ def _storage_opener() -> urllib.request.OpenerDirector:
 
 
 def put_signed(
-    url: str, source: Path | bytes, sha256: str, nbytes: int, *, timeout: float = SIGNED_TIMEOUT
+    url: str,
+    source: Path | bytes,
+    sha256: str,
+    nbytes: int,
+    *,
+    timeout: float = SIGNED_TIMEOUT,
+    total: float | None = None,
 ) -> Transfer:
     """PUT `source` (a file's bytes, or bytes) to a signed upload URL, with no Authorization
     header, once they're checked against `sha256` and `nbytes` (else nothing is sent: `sent`
     False). A failure means the outcome is unknown: the bytes may be stored. One attempt;
-    RemoteError("bad_url") for a URL that isn't one, before anything is sent."""
+    RemoteError("bad_url") for a URL that isn't one, before anything is sent. `timeout` bounds
+    each socket operation; `total`, when given (the box's budgeted calls), the whole."""
     target = signed_url(url)
     try:
         data = source.read_bytes() if isinstance(source, Path) else source
@@ -729,47 +737,126 @@ def put_signed(
         return Transfer(0, b"", f"unreadable: {error.strerror}", sent=False)
     if len(data) != nbytes or hashlib.sha256(data).hexdigest() != sha256:
         return Transfer(0, b"", "changed: the bytes aren't the ones named", sent=False)
+    abort = _Abort()
     request = urllib.request.Request(  # noqa: S310 (checked: https, or local http)
         target,
-        data=data,
+        data=_Body(data, abort),
         method="PUT",
         headers={"Content-Type": "application/octet-stream", "Content-Length": str(nbytes)},
     )
-    return _transfer(request, "PUT", SIGNED_ANSWER, timeout)
+    return _transfer(request, "PUT", SIGNED_ANSWER, timeout, total, abort)
 
 
-def get_signed(url: str, max_bytes: int, *, timeout: float = SIGNED_TIMEOUT) -> Transfer:
+def get_signed(
+    url: str, max_bytes: int, *, timeout: float = SIGNED_TIMEOUT, total: float | None = None
+) -> Transfer:
     """GET a signed download URL, with no Authorization header, reading at most `max_bytes` + 1
-    bytes (so a longer object shows as longer). One attempt."""
+    bytes (so a longer object shows as longer). One attempt. `timeout` bounds each socket
+    operation; `total`, when given (the box's budgeted calls), the whole."""
     target = signed_url(url)
     request = urllib.request.Request(target, method="GET")  # noqa: S310 (checked above)
-    return _transfer(request, "GET", max_bytes, timeout)
+    return _transfer(request, "GET", max_bytes, timeout, total, _Abort())
 
 
-def _transfer(request: urllib.request.Request, method: str, cap: int, timeout: float) -> Transfer:
-    """One signed transfer within `timeout` seconds in all (cm2): urllib's timeout bounds each
-    socket operation, not the whole, so the transfer runs on a thread of its own, and past the
-    total its outcome is unknown ("no answer"). An upload abandoned so may still land: the
-    uploader commits first after an unknown outcome."""
+class _Abort:
+    """A signed transfer's switch (nm3): set once its total time is up, so its body stops being
+    sent or read, its connection is shut, and its thread ends instead of streaming on."""
+
+    def __init__(self) -> None:
+        self.event = threading.Event()
+        self._lock = threading.Lock()
+        self._response: Any = None
+
+    def hold(self, response: Any) -> None:
+        with self._lock:
+            self._response = response
+
+    def check(self) -> None:
+        if self.event.is_set():
+            raise OSError("the transfer was abandoned at its total time")
+
+    def abort(self) -> None:
+        with self._lock:
+            self.event.set()
+            response = self._response
+        if response is not None:  # shut, not closed: a read blocked in another thread wakes
+            with contextlib.suppress(OSError, ValueError):
+                sock = socket.socket(fileno=response.fileno())
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                finally:
+                    sock.detach()
+
+
+class _Body:
+    """An upload's bytes, which http.client reads a block at a time; it stops at an abort."""
+
+    def __init__(self, data: bytes, abort: _Abort) -> None:
+        self._data = memoryview(data)
+        self._at = 0
+        self._abort = abort
+
+    def read(self, size: int = -1) -> bytes:
+        self._abort.check()
+        end = len(self._data) if size < 0 else min(len(self._data), self._at + size)
+        chunk = bytes(self._data[self._at : end])
+        self._at = end
+        return chunk
+
+
+def _transfer(
+    request: urllib.request.Request,
+    method: str,
+    cap: int,
+    timeout: float,
+    total: float | None,
+    abort: _Abort,
+) -> Transfer:
+    """One signed transfer. With no `total` (the laptop's), urllib's `timeout` bounds each socket
+    operation, so a slow link that keeps moving completes (nM1). With a `total` (the box's
+    budgeted calls: the uploader, the resume, the end's log; cm2), it runs on a thread of its own
+    and is waited for at most `total` in all; past it the outcome is unknown ("no answer"), and
+    the transfer is aborted, so it stops streaming (nm3). An upload abandoned so may still have
+    landed: the uploader commits first after an unknown outcome."""
+    if total is None:
+        return _attempt(request, method, cap, timeout, abort)
     done: list[Transfer] = []
     worker = threading.Thread(
-        target=lambda: done.append(_attempt(request, method, cap, timeout)),
+        target=lambda: done.append(_attempt(request, method, cap, timeout, abort)),
         name="cosmiq-transfer",
         daemon=True,
     )
     worker.start()
-    worker.join(timeout)
+    worker.join(total)
     if not done:
-        requests_log.debug("%s <signed> -> no answer (over %.3f s)", method, timeout)
-        return Transfer(0, b"", f"no answer: over its {timeout:.3f} s")
+        abort.abort()
+        requests_log.debug("%s <signed> -> no answer (over %.3f s in all)", method, total)
+        return Transfer(0, b"", f"no answer: over its {total:.3f} s in all")
     return done[0]
 
 
-def _attempt(request: urllib.request.Request, method: str, cap: int, timeout: float) -> Transfer:
+def _read(response: Any, limit: int, abort: _Abort) -> bytes:
+    """At most `limit` bytes of an answer, a block at a time, stopping at an abort."""
+    chunks: list[bytes] = []
+    size = 0
+    while size < limit:
+        abort.check()
+        chunk = response.read1(min(1 << 16, limit - size))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        size += len(chunk)
+    return b"".join(chunks)
+
+
+def _attempt(
+    request: urllib.request.Request, method: str, cap: int, timeout: float, abort: _Abort
+) -> Transfer:
     began = time.perf_counter()
     try:
         with _storage_opener().open(request, timeout=timeout) as response:
-            status, body = response.status, response.read(cap + 1)
+            abort.hold(response)
+            status, body = response.status, _read(response, cap + 1, abort)
     except urllib.error.HTTPError as failure:
         status = failure.code
         try:

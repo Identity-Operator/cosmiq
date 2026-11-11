@@ -9,6 +9,7 @@ import io
 import json
 import os
 import ssl
+import threading
 import time
 import urllib.error
 import uuid
@@ -389,21 +390,51 @@ def test_a_storage_answer_that_breaks_is_reported(monkeypatch: pytest.MonkeyPatc
     assert (dropped.status, dropped.failure) == (0, "no answer: RemoteDisconnected")
 
 
-def test_a_signed_transfer_is_bounded_in_total_time(site: FakeRuntimeSite) -> None:
-    """cm2: urllib's timeout bounds each socket operation; the whole transfer is bounded too,
-    so the log's 10 s and the resume's 120 s are real limits. Past it, the outcome is unknown."""
-    site.storage["u/slow"] = b"data"
+def transfer_threads() -> int:
+    return sum(1 for t in threading.enumerate() if t.name == "cosmiq-transfer")
+
+
+def test_a_box_transfer_is_bounded_in_total_time_and_stops_streaming(
+    site: FakeRuntimeSite,
+) -> None:
+    """cm2, nm2, nm3: a download that keeps trickling (a byte every 0.1 s, never idle as long as
+    its 1 s per-read timeout) is cut at its 0.5 s total, as "no answer", by the total and not by
+    the per-read timeout; then its connection is shut, so its thread ends and storage stops
+    sending. Without the total it would have run on to the end."""
+    site.storage["u/slow"] = b"x" * 40
+    site.storage_trickle = 0.1
+    before = transfer_threads()
+    began = time.monotonic()
+    cut = _http.get_signed(site.get_url("u/slow"), 100, timeout=1.0, total=0.5)
+    took = time.monotonic() - began
+    assert (cut.status, cut.failure) == (0, "no answer: over its 0.500 s in all")
+    assert 0.5 <= took < 1.0
+    end = time.monotonic() + 3.0
+    while transfer_threads() > before and time.monotonic() < end:
+        time.sleep(0.02)
+    assert transfer_threads() <= before  # the abandoned transfer's thread ended
+    time.sleep(0.4)
+    sent = site.trickled
+    time.sleep(0.4)
+    assert site.trickled == sent  # and storage stopped sending
+    assert sent < 40
+
+
+def test_a_laptop_transfer_has_only_its_per_read_timeout(site: FakeRuntimeSite) -> None:
+    """nM1: the laptop's transfers (the package, a checkpoint's load, the log) carry no total:
+    a slow link that keeps moving completes, here 1 s of trickle against a 0.5 s per-read
+    timeout. A silent PUT with a total is cut at it, as "no answer"."""
+    site.storage["u/slow"] = b"y" * 10
+    site.storage_trickle = 0.1
+    done = _http.get_signed(site.get_url("u/slow"), 100, timeout=0.5)
+    assert (done.status, done.body) == (200, b"y" * 10)
+    site.storage_trickle = 0.0
     site.storage_delay = 1.5
-    for transfer in (
-        lambda: _http.get_signed(site.get_url("u/slow"), 10, timeout=0.3),
-        lambda: _http.put_signed(site.put_url("u/new"), b"data", SHA_DATA, 4, timeout=0.3),
-    ):
-        began = time.monotonic()
-        done = transfer()
-        assert time.monotonic() - began < 1.0
-        assert (done.status, done.failure) == (0, "no answer: over its 0.300 s")
+    began = time.monotonic()
+    put = _http.put_signed(site.put_url("u/new"), b"data", SHA_DATA, 4, timeout=1.0, total=0.3)
+    assert (put.status, put.failure) == (0, "no answer: over its 0.300 s in all")
+    assert time.monotonic() - began < 1.0
     site.storage_delay = 0.0
-    assert _http.get_signed(site.get_url("u/slow"), 10, timeout=5.0).body == b"data"
 
 
 SHA_DATA = hashlib.sha256(b"data").hexdigest()
