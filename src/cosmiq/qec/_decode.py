@@ -81,9 +81,7 @@ def _mechanisms(text: str, erasures: tuple[Erasure, ...]) -> tuple[frozenset[Mec
             if inst.type == "error":
                 targets = inst.targets_copy()
                 detectors = frozenset(int(t.val) for t in targets if t.is_relative_detector_id())
-                observables = frozenset(
-                    int(t.val) for t in targets if t.is_logical_observable_id()
-                )
+                observables = frozenset(int(t.val) for t in targets if t.is_logical_observable_id())
                 found.add((detectors, observables))
         out.append(frozenset(found))
     return tuple(out)

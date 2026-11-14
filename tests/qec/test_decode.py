@@ -209,7 +209,10 @@ def test_each_erasures_paulis_land_on_its_edges(name: str, d: int) -> None:
                 if position == owner[erasure.record]:
                     one.append(f"{pauli}_ERROR", [erasure.qubit], 1.0)
             shot = qec.sample(one, erasures, 1, seed=0)
-            flipped = (frozenset(np.flatnonzero(shot.detectors[0]).tolist()), int(shot.observables[0, 0]))
+            flipped = (
+                frozenset(np.flatnonzero(shot.detectors[0]).tolist()),
+                int(shot.observables[0, 0]),
+            )
             found = False
             for size in range(len(edges) + 1):
                 for subset in itertools.combinations(edges, size):

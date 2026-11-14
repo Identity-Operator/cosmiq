@@ -396,8 +396,8 @@ cosmiq.qec.Code.erasure_locations: method()
 cosmiq.qec.DEVICE_MAPPING: value
 cosmiq.qec.Decoder: class
 cosmiq.qec.Decoder.__init__: method(*args, **kwargs)
-cosmiq.qec.Decoder.decode: method(graph, detectors, erased)
-cosmiq.qec.Decoder.weight: method(graph, detectors, erased)
+cosmiq.qec.Decoder.decode: method(problem, detectors, erased)
+cosmiq.qec.Decoder.weight: method(problem, detectors, erased)
 cosmiq.qec.DecodingGraph: class
 cosmiq.qec.DecodingGraph.__init__: method(dem, erasure_edges=...)
 cosmiq.qec.DecodingGraph.all_pairs: method()
@@ -412,9 +412,10 @@ cosmiq.qec.Erasure.record: field
 cosmiq.qec.Erasure.round: field
 cosmiq.qec.MatchingDecoder: class
 cosmiq.qec.MatchingDecoder.__init__: method(loss_aware)
-cosmiq.qec.MatchingDecoder.decode: method(graph, detectors, erased)
-cosmiq.qec.MatchingDecoder.solve: method(graph, detectors, erased)
-cosmiq.qec.MatchingDecoder.weight: method(graph, detectors, erased)
+cosmiq.qec.MatchingDecoder.decode: method(problem, detectors, erased)
+cosmiq.qec.MatchingDecoder.graph: staticmethod(problem)
+cosmiq.qec.MatchingDecoder.solve: method(problem, detectors, erased)
+cosmiq.qec.MatchingDecoder.weight: method(problem, detectors, erased)
 cosmiq.qec.Noise: class
 cosmiq.qec.Noise.__init__: method(p, p_loss=..., p_measure=..., p_reset=..., p_idle=..., sources=...)
 cosmiq.qec.Noise.p: field
@@ -423,6 +424,10 @@ cosmiq.qec.Noise.p_loss: field=...
 cosmiq.qec.Noise.p_measure: field=...
 cosmiq.qec.Noise.p_reset: field=...
 cosmiq.qec.Noise.sources: field=...
+cosmiq.qec.Problem: class
+cosmiq.qec.Problem.__init__: method(circuit, erasures)
+cosmiq.qec.Problem.erased_mechanisms: method(erased)
+cosmiq.qec.Problem.erasure_map: property
 cosmiq.qec.Result: class
 cosmiq.qec.Result.__init__: method(code, distance, noise, decoder, shots, seed, logical_error_rate, sigma, heralds_per_shot, samples, predictions)
 cosmiq.qec.Result.code: field

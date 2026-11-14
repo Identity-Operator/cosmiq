@@ -795,6 +795,7 @@ Every refusal the emulator raises on purpose has a code (generated from the regi
 | `LIB_CZ_GRAPH` | NOT_IMPLEMENTED | no | an IQP interaction outside the register's CZ pairs | fix: interactions on the register's CZ pairs only |
 | `QEC_CODE` | NOT_IMPLEMENTED | no | a QEC code that isn't built in or registered | fix: code='surface' or 'repetition', or qec.register_code(name, factory) |
 | `QEC_DISTANCE` | LIMIT | no | a built-in QEC code at d other than 3 or 5, or rounds other than d | fix: d=3 or d=5, with rounds = d |
+| `QEC_CALIBRATION` | NOT_IMPLEMENTED | no | noise_from_device on a device missing a calibration key it maps | fix: build qec.Noise(...) yourself |
 
 <!-- end refusal table -->
 

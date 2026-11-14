@@ -15,8 +15,8 @@ import numpy.typing as npt
 import stim
 
 from cosmiq.qec._codes import code as _code
-from cosmiq.qec._decode import decoder as _decoder
 from cosmiq.qec._decode import Problem
+from cosmiq.qec._decode import decoder as _decoder
 from cosmiq.qec._noise import Noise
 from cosmiq.qec._protocols import Erasure
 
