@@ -474,6 +474,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "result": None,
                 "metadata": body.get("metadata", {}),
                 "_body": body,
+                "_digest": "sha256:" + hashlib.sha256(raw).hexdigest(),
             }
             if vqpu:
                 job["clock"] = (body.get("vqpu") or {}).get("clock")

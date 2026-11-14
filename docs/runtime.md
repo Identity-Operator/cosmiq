@@ -409,10 +409,11 @@ numbers.)
 | `REHEARSAL_SNAPSHOT` | the snapshot fails its checks, or its file can't be read, has a key too many or too few, a wrong type or a stale `snapshot_id`; in the run, the snapshot file is gone |
 | `REHEARSAL_UNVERIFIED` | any bypass in the run: at a rehearsed job, or at the run's end |
 | `REHEARSAL_NO_SITE` | a rehearsed job's `receipt()` or `cancel()` |
-| `NOT_IN_V1` | `rehearse=` with `resume_from=` (the job counter and seeds aren't in checkpoints); `submit(rehearse=)` |
+| `REHEARSAL_DIGITAL` | a digital job in a rehearsed session (rehearsing digital jobs is deferred) |
+| `NOT_IN_V1` | `rehearse=` with `resume_from=` (the job counter and seeds aren't in checkpoints); `submit(rehearse=)`; a session's vQPU caps (`max_vqpu_seconds=`, `max_shots=`, `max_jobs=`: caps aren't rehearsed) |
 | `RUNTIME_LOCAL_ONLY` | an `emu:*` session in a rehearsal, as in any run |
 | `FormatError` | a target `session()` doesn't know, as anywhere; `rehearse_seed` not an int in [0, 2⁶³) (or a bool); `rehearse_seed` or `rehearse_snapshot` without `rehearse` |
-| `RemoteError` `invalid_job` | a job with more than 256 rows, more than 100,000 shots × rows, or more atoms than the snapshot's `max_atoms` |
+| `RemoteError` `invalid_job` | a job with more than 256 rows, more than 100,000 shots × rows (a real session refuses these two before sending, with the same error: [remote.md](remote.md#the-sites-request-caps)), or more atoms than the snapshot's `max_atoms` |
 | `RemoteError` `session_closed` | a job on a closed rehearsed session |
 
 ## Remote runs, on your own GPU box
@@ -585,3 +586,62 @@ network for up to 120 s (`CHECKPOINT_UNREACHABLE`; never a silent start from ste
 | `CHECKPOINT_UNREACHABLE` | on the box: a resume's checkpoint couldn't be fetched within 120 s, or none was listed |
 
 Any other error the site gives is a `cq.remote.RemoteError`, with the site's code and message.
+
+## Sweeps
+
+`cq.runtime.sweep(train, cfgs, boxes=k, key=None)` runs `train` once per cfg, each point as its
+own remote run (`train.submit(cfg)`, above), with at most `k` of them at once:
+
+```python
+sw = cq.runtime.sweep(train, [{"lr": 1e-3}, {"lr": 3e-3}, {"lr": 1e-2}], boxes=2, key="lr-scan-1")
+for i, event in sw.events(): ...     # tagged with the point's index; Ctrl+C detaches
+out = sw.results()                   # point order: each the run's result or its error
+sw.runs; sw.pending; sw.stop()       # RemoteRun | None per point; unstarted indices; stop started runs
+```
+
+It's client-side, over `submit`, `events`, `result` and `stop`: no site change, and no pool of
+jobs on shared boxes (D86(3)). It returns at once, with its points starting.
+
+- **Starts** go in point order, one at a time, while fewer than `boxes` of the sweep's runs are
+  active. `sw.events()` gives each started point's events as `(i, event)` until every point
+  has ended. `sw.results()` waits for that, then gives each point's outcome in point order:
+  what its function returned, or its run's error (`RUN_ENDED_WITHOUT_RESULT` for a run that
+  ended any other way than `completed`).
+- **The key:** point i's idempotency key is derived from `key` and i (a fresh key when `key` is
+  None). The same sweep run again with the same key replays the started points' runs and
+  starts the rest. A changed request under a used key (an edited function, include or cfg) is
+  `SWEEP_CHANGED`, naming the point, and nothing more starts.
+- **Your plan's jobs at once:** `PLAN_LIMIT` on a start, while a run of the sweep is active,
+  waits for one to end (said once on stderr). With none active, it's raised.
+- **Start limits:** a 429 waits out its `Retry-After` (the client's retries; past them, the
+  sweep waits a minute and tries again). The site's GPU starts allow 5 per 10 minutes and 20 a
+  day per user, so a 16-point sweep can wait 20 minutes or more through 429s, and uses 16 of
+  the day's 20 starts.
+- **Any other start error** (the network after the client's retries, `CODE_MISMATCH`, `QUOTA`,
+  ...) stops the starts, and `events()` and `results()` raise it. The point stays pending.
+- **The scheduler lives in your process,** on threads `sweep()` starts. Ctrl+C in `events()` or
+  `results()` detaches: the started runs go on, nothing more starts, and `sw.pending` lists the
+  points not started. An exit of the process does the same. Run the sweep again with the same
+  key to go on. Afterwards, `results()` waits for the started runs, and gives a point that never
+  started `RemoteError("not_started")`.
+- **`sw.stop()`** starts nothing more and stops each started run that hasn't ended (at its
+  next step boundary).
+
+### Sweeps' limits, named
+
+| Limit | Value |
+| --- | --- |
+| Points | 1 to 16 (`SWEEP_SIZE`) |
+| `boxes` | 1 to 3 (`SWEEP_BOXES`), and your plan's jobs at once |
+| Target | `emu:gpu` only (`SWEEP_TARGET`); CPU boxes are deferred |
+| Boxes | every point boots its own box; `session=` isn't taken (`SWEEP_SESSION`) |
+| Results | forward results only |
+
+Each cfg is checked as `submit` checks it (`NOT_JSON`, `TOO_LARGE`, naming the point) before
+anything is sent, and a sweep inside a run on a box is `ALREADY_ON_A_BOX`.
+
+**Tested against the in-process fake sites; not run on real boxes.** The exits (Stage 8.5 S1-S5)
+cover 7 points on 2 boxes, the plan's jobs at once of 1 and 0, a 429 and dropped creates, a
+process killed after 3 starts and the sweep run again with the same key in a new process (and
+after an edit), a failing point, and Ctrl+C. Deferred: the job pool and box reuse, CPU boxes,
+and a sweep on real boxes.

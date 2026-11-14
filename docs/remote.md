@@ -281,6 +281,59 @@ says what ran: `{"device_id", "capabilities_version", "calibration_id", "emulato
 `run.noise: "hardware"` works on `emu:*` jobs too (forward only: a gradient with it is refused),
 so the same program runs on `emu:cpu` and on the virtual QPU with the same physics.
 
+### The site's request caps
+
+The site takes a vQPU job of at most **256 rows** and at most **100,000 shots in all** (shots ×
+rows), for analog and digital jobs alike (`validate.ts`). The client keeps to them before
+anything is sent (Stage 8.5):
+
+- `run` and `submit` are one job each (one id, one receipt), so a schedule past a cap is refused
+  with the site's own code and text: `RemoteError("invalid_job")`, "A job has at most 256 rows;
+  this one has N." or "A vQPU job takes at most 100,000 shots in all (shots × rows).". A
+  rehearsed session refuses the same jobs with the same error.
+- `cq.gradients.estimate(..., emulator=qpu, shots=n)` packs its evaluation points into jobs of
+  at most min(256, ⌊100,000 / n⌋) rows on a vQPU session (instead of 4,096), all sent before any
+  is waited for. A point is never split: one point past the caps alone is refused as above.
+- `SamplerV2` and `EstimatorV2` already send a pub as chunks of min(256, ⌊100,000 / shots⌋)
+  rows ([qiskit.md](qiskit.md)).
+
+### Caps
+
+A vQPU session can cap what it sends, in vQPU seconds, shots and jobs. There are no money
+units (D54):
+
+```python
+with cq.remote.session("vqpu:cosmiq-ref-1", max_vqpu_seconds=300, max_shots=100_000) as qpu:
+    qpu.run(program(), shots=500)
+    qpu.budget()  # Budget(max_vqpu_seconds, spent_vqpu_seconds, max_shots, spent_shots, max_jobs, jobs)
+```
+
+- **The projection** is the site's own: `job_overhead_s + shots_total / shot_rate_hz`, with the
+  same float64 operations in the same order (`sdk_vqpu_fixes_2.sql:520`), on the shot clock
+  that `status()` reads when the session opens. `shots_total` is shots × rows: the schedule's
+  rows for an analog job, the parameter rows for a digital one.
+- **Before each job is sent** (`run`, `submit`, `cq.gradients.estimate`, and `SamplerV2` and
+  `EstimatorV2` jobs alike), the job's projection, shots and count are checked against what's
+  left. A job that would pass a cap raises `RemoteError("vqpu_budget")`, naming its projection
+  and what's left, and nothing is sent. The jobs of one call (an estimate's, a pub's chunks) are
+  checked together: all are sent, or none.
+- **What's counted** is what the site booked: the job view's `projected_seconds`, once the site
+  accepts the job. A capped session sends each job without waiting (`wait=0`), so a job is still
+  queued when it's counted. If the shot clock changed after the status read and the booked
+  seconds pass the cap, the job is cancelled while queued and `vqpu_budget` is raised. If the
+  cancel finds it already running, it stays counted, and the error says so.
+- **`budget()`** is a `Budget(max_vqpu_seconds, spent_vqpu_seconds, max_shots, spent_shots,
+  max_jobs, jobs)`, the caps None when unset. A session opened without caps has none
+  (FormatError).
+- The caps take a finite number of seconds > 0 and whole numbers ≥ 1. An `emu:*` session takes
+  none of them (a TypeError), and a rehearsal refuses them (`NOT_IN_V1`: caps aren't rehearsed).
+
+**What's claimed, as tested:** the caps hold within one process, across its threads (exit C2:
+500 random sequences of analog and digital jobs on 1 to 8 threads). They aren't enforced across
+processes, or by the site. A projection that changes after the status read is caught when the
+job is accepted, and that job is cancelled while queued (exit C3). Tested against the
+in-process fake sites; not run on real boxes.
+
 ## Limits
 
 | Limit | Value |

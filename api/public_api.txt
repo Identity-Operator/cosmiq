@@ -466,6 +466,14 @@ cosmiq.qiskit.EstimatorV2.__init__: method(*, device=..., register, session=...,
 cosmiq.qiskit.SamplerV2: class
 cosmiq.qiskit.SamplerV2.__init__: method(*, device=..., register, session=..., noise=..., seed=..., trajectories=..., default_shots=..., max_memory=...)
 cosmiq.qiskit.target: function(device, register)
+cosmiq.remote.Budget: class
+cosmiq.remote.Budget.__init__: method(max_vqpu_seconds, spent_vqpu_seconds, max_shots, spent_shots, max_jobs, jobs)
+cosmiq.remote.Budget.jobs: field
+cosmiq.remote.Budget.max_jobs: field
+cosmiq.remote.Budget.max_shots: field
+cosmiq.remote.Budget.max_vqpu_seconds: field
+cosmiq.remote.Budget.spent_shots: field
+cosmiq.remote.Budget.spent_vqpu_seconds: field
 cosmiq.remote.LocalSession: class
 cosmiq.remote.LocalSession.__enter__: method()
 cosmiq.remote.LocalSession.__exit__: method(kind, value, traceback)
@@ -486,6 +494,7 @@ cosmiq.remote.RemoteSession: class
 cosmiq.remote.RemoteSession.__enter__: method()
 cosmiq.remote.RemoteSession.__exit__: method(kind, value, traceback)
 cosmiq.remote.RemoteSession.__init__: method(client, view, *, target, keep, max_minutes)
+cosmiq.remote.RemoteSession.budget: method()
 cosmiq.remote.RemoteSession.close: method()
 cosmiq.remote.RemoteSession.emulator: property
 cosmiq.remote.RemoteSession.id: property
@@ -519,7 +528,7 @@ cosmiq.remote.TargetStatus.shot_rate_hz: field
 cosmiq.remote.TargetStatus.status: field
 cosmiq.remote.execute: function(job, *, lease=...)
 cosmiq.remote.local: function(*, emulator=...)
-cosmiq.remote.session: function(target, *, max_minutes=..., idle_minutes=..., tier=..., keep=..., api_key=..., url=...)
+cosmiq.remote.session: function(target, *, max_minutes=..., idle_minutes=..., tier=..., keep=..., api_key=..., url=..., max_vqpu_seconds=..., max_shots=..., max_jobs=...)
 cosmiq.remote.verify: function(view, keys, *, job=..., job_id=...)
 cosmiq.results.GROUND: value
 cosmiq.results.LOST: value
@@ -610,12 +619,20 @@ cosmiq.runtime.Runtime.local: method(cfg, *, run_dir=..., resume_from=..., rehea
 cosmiq.runtime.Runtime.submit: method(cfg, *, session=..., tier=..., idempotency_key=..., api_key=..., url=..., rehearse=..., resume_from=...)
 cosmiq.runtime.Stopped: class
 cosmiq.runtime.Stopped.__init__: method(step, committed, sha256)
+cosmiq.runtime.Sweep: class
+cosmiq.runtime.Sweep.__init__: method(train, cfgs, boxes, key)
+cosmiq.runtime.Sweep.events: method()
+cosmiq.runtime.Sweep.pending: property
+cosmiq.runtime.Sweep.results: method()
+cosmiq.runtime.Sweep.runs: property
+cosmiq.runtime.Sweep.stop: method()
 cosmiq.runtime.attach: function(run_id, *, api_key=..., url=...)
 cosmiq.runtime.list: function(*, active=..., api_key=..., url=...)
 cosmiq.runtime.load_checkpoint: function(source)
 cosmiq.runtime.log: function(**fields)
 cosmiq.runtime.runtime: function(target=..., *, max_minutes, include=..., deps=...)
 cosmiq.runtime.steps: function(total, *, state, save_every)
+cosmiq.runtime.sweep: function(train, cfgs, *, boxes, key=..., session=...)
 cosmiq.sample: function(schedule, dt=..., rule=...)
 cosmiq.sampled: function(dt, samples)
 cosmiq.units.MHz: value

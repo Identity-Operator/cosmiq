@@ -19,7 +19,6 @@ import os
 import signal
 import subprocess
 import sys
-import textwrap
 import threading
 import time
 from collections.abc import Iterator
@@ -148,7 +147,7 @@ def test_s1_seven_points_on_two_boxes(site: FakeRuntimeSite, worker: Worker) -> 
     singles = [toy.train.submit(cfg).result() for cfg in points]
     with site.cond:
         site.timeline.clear()
-    worker.hold = 0.1
+    worker.hold = 0.5  # long enough that two runs overlap
     sw = sweep(toy.train, points, boxes=2, key="s1-scan-0001")
     seen = list(sw.events())
     out = sw.results()
@@ -160,7 +159,8 @@ def test_s1_seven_points_on_two_boxes(site: FakeRuntimeSite, worker: Worker) -> 
     assert [run.status for run in sw.runs if run is not None] == ["completed"] * 7
     assert creates(site) == 14
     assert repr(sw) == "Sweep(points=7, boxes=2, started=7)"
-    assert sw.results() == out and list(sw.events()) == []  # asked again: the same, nothing new
+    assert sw.results() == out  # asked again: the same
+    assert list(sw.events()) == []  # and nothing new
 
 
 def test_s2_the_plans_jobs_at_once(
@@ -301,7 +301,8 @@ def test_s5_a_failing_point_and_ctrl_c_in_events(
     points = cfgs(4)
     points[2]["fail"] = True
     out = sweep(toy.train, points, boxes=2).results()
-    assert isinstance(out[2], RefusedError) and out[2].code == "RUN_ENDED_WITHOUT_RESULT"
+    assert isinstance(out[2], RefusedError)
+    assert out[2].code == "RUN_ENDED_WITHOUT_RESULT"
     assert [out[i] for i in (0, 1, 3)] == [{"echo": points[i]} for i in (0, 1, 3)]
 
     worker.paused.set()
@@ -310,8 +311,7 @@ def test_s5_a_failing_point_and_ctrl_c_in_events(
     until(lambda: creates(site) == before + 2)
     interrupt_after(0.3)
     with pytest.raises(KeyboardInterrupt):
-        for _ in sw.events():
-            pass
+        list(sw.events())
     posts = site.count("POST", RUNS)
     time.sleep(2.0)
     assert site.count("POST", RUNS) == posts  # no new start
@@ -354,10 +354,9 @@ def test_stop_stops_the_started_runs_and_starts_nothing_more(
     until(lambda: leased(site, 2) and len(sw.pending) == 2)
     sw.stop()
     assert site.count("POST", r".*/stop") == 2
-    out = sw.results()
-    assert [getattr(e, "code", None) for e in out] == ["RUN_ENDED_WITHOUT_RESULT"] * 2 + [
-        "not_started"
-    ] * 2
+    codes = [getattr(e, "code", None) for e in sw.results()]
+    ended = "RUN_ENDED_WITHOUT_RESULT"
+    assert codes == [ended, ended, "not_started", "not_started"]
     assert creates(site) == 2
 
 
@@ -425,9 +424,7 @@ def test_a_start_error_stops_the_starts_and_is_raised(
     assert creates(site) == 1
 
 
-def test_a_run_that_cant_be_followed_stops_the_sweep(
-    site: FakeRuntimeSite, worker: Worker
-) -> None:
+def test_a_run_that_cant_be_followed_stops_the_sweep(site: FakeRuntimeSite, worker: Worker) -> None:
     worker.paused.set()
     site.add(Rule("GET", RUNS + "/[^/]+/events", 404, error("NOT_FOUND")))
     sw = sweep(toy.train, cfgs(2), boxes=1)

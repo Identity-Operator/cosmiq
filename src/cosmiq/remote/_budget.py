@@ -58,7 +58,7 @@ def check_request(job: Mapping[str, Any]) -> None:
         message = f"A job has at most {MAX_ROWS} rows; this one has {count}."
         raise RemoteError(message, code="invalid_job")
     if shots_total(job) > MAX_SHOTS_TOTAL:
-        message = "A vQPU job takes at most 100,000 shots in all (shots × rows)."
+        message = "A vQPU job takes at most 100,000 shots in all (shots \u00d7 rows)."
         raise RemoteError(message, code="invalid_job")
 
 

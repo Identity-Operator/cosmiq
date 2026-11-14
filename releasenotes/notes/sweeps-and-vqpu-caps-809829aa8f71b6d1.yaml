@@ -1,0 +1,35 @@
+---
+features:
+  - |
+    Sweeps (docs/runtime.md, "Sweeps"): ``cq.runtime.sweep(train, cfgs,
+    boxes=k, key=None)`` runs 1 to 16 points, each as its own remote run on
+    ``emu:gpu``, with at most ``k`` (1 to 3) at once. ``events()`` tags each
+    event with its point, ``results()`` keeps point order, and ``runs``,
+    ``pending`` and ``stop()`` show and end the runs. The same ``key`` replays
+    the points already started, and a changed function, include or cfg under
+    it is ``SWEEP_CHANGED``. ``PLAN_LIMIT`` with a run of the sweep active
+    waits for one to end, and a 429 waits out its ``Retry-After``. Ctrl+C
+    detaches: the started runs go on and nothing more starts.
+  - |
+    vQPU caps (docs/remote.md, "Caps"): ``cq.remote.session("vqpu:...",
+    max_vqpu_seconds=, max_shots=, max_jobs=)`` checks each job before it's
+    sent, on the site's own projection (``job_overhead_s + shots_total /
+    shot_rate_hz``), for analog and digital jobs, and ``budget()`` returns a
+    ``cq.remote.Budget``. A job past a cap raises
+    ``RemoteError("vqpu_budget")`` and nothing is sent. The caps are counted in
+    vQPU seconds, shots and jobs, with no money units.
+  - |
+    The client keeps to the site's request caps on a vQPU job (256 rows,
+    100,000 shots x rows). ``run`` and ``submit`` refuse a job past them with
+    the site's ``invalid_job`` text, as a rehearsal does, and
+    ``cq.gradients.estimate`` on a vQPU session splits its jobs within them.
+  - |
+    New refusals: ``SWEEP_SIZE``, ``SWEEP_BOXES``, ``SWEEP_TARGET``,
+    ``SWEEP_SESSION`` and ``SWEEP_CHANGED``. A rehearsal refuses a session's
+    caps as ``NOT_IN_V1``.
+other:
+  - |
+    Tested against the in-process fake sites, and not run on real boxes. The
+    caps hold within one process, across its threads. They aren't enforced
+    across processes or by the site. Deferred: the job pool and box reuse,
+    CPU boxes for sweeps, money caps, and a sweep on real boxes.

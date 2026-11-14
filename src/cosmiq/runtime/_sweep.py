@@ -84,9 +84,7 @@ def sweep(
     if not isinstance(cfgs, list | tuple):
         raise FormatError(f"cfgs is a list of cfgs (JSON objects), not a {type(cfgs).__name__}")
     if not 1 <= len(cfgs) <= MAX_POINTS:
-        raise RefusedError(
-            "SWEEP_SIZE", f"a sweep has 1 to {MAX_POINTS} points, not {len(cfgs)}"
-        )
+        raise RefusedError("SWEEP_SIZE", f"a sweep has 1 to {MAX_POINTS} points, not {len(cfgs)}")
     if isinstance(boxes, bool) or not isinstance(boxes, int) or not 1 <= boxes <= MAX_BOXES:
         raise RefusedError(
             "SWEEP_BOXES", f"boxes is a whole number from 1 to {MAX_BOXES}, not {boxes!r}"
@@ -302,14 +300,7 @@ class Sweep:
             self._detach()
             raise KeyboardInterrupt from None
         return [
-            RemoteError(
-                f"point {i} wasn't started (the sweep was stopped or detached first): run the "
-                "sweep again with the same key to start it",
-                code="not_started",
-            )
-            if outcome is None
-            else outcome[0]
-            for i, outcome in enumerate(outcomes)
+            _not_started(i) if outcome is None else outcome[0] for i, outcome in enumerate(outcomes)
         ]
 
     def _detach(self) -> None:
@@ -336,3 +327,11 @@ class Sweep:
             ]
         for run in live:
             run.stop()
+
+
+def _not_started(i: int) -> RemoteError:
+    return RemoteError(
+        f"point {i} wasn't started (the sweep was stopped or detached first): run the sweep "
+        "again with the same key to start it",
+        code="not_started",
+    )
