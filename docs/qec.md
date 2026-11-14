@@ -10,8 +10,9 @@ against hardware.
 ```python
 from cosmiq import qec
 
-r = qec.memory_experiment("surface", d=5, noise=qec.Noise(p=1e-3, p_loss=0.01),
-                          shots=20_000, decoder="loss_aware", seed=1)
+r = qec.memory_experiment(
+    "surface", d=5, noise=qec.Noise(p=1e-3, p_loss=0.01), shots=20_000, decoder="loss_aware", seed=1
+)
 r.logical_error_rate, r.sigma, r.heralds_per_shot
 ```
 
@@ -103,8 +104,8 @@ A code is any object with `distance`, `circuit(noise, rounds)` and `erasure_loca
 `weight(graph, detectors, erased)` (`qec.Decoder`):
 
 ```python
-qec.register_code("mine", lambda d: MyCode(d))     # memory_experiment("mine", d=...)
-qec.register_decoder("mine", MyDecoder)            # memory_experiment(..., decoder="mine")
+qec.register_code("mine", lambda d: MyCode(d))  # memory_experiment("mine", d=...)
+qec.register_decoder("mine", MyDecoder)  # memory_experiment(..., decoder="mine")
 ```
 
 `memory_experiment` builds `circuit(noise, rounds=distance)`, reads it as above, builds the
