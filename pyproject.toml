@@ -108,6 +108,8 @@ required-environments = [
   "sys_platform == 'darwin' and platform_machine == 'arm64'",
   "sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
+# Qiskit's stevedore: 5.10.0 was two days old when the lock was regenerated (Stage 8 audit m2).
+constraint-dependencies = ["stevedore<5.10"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/cosmiq"]
