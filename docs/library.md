@@ -19,7 +19,9 @@ res = cq.Emulator().run(mis.program(reg)(), shots=1000, seed=1)
 rep = mis.report(mis.postprocess(res, g), g)  # fraction of shots reaching the MIS, and more
 
 U = np.random.default_rng(0).uniform(0.0, 1.0, size=40)
-F = reservoir.Reservoir(cq.Register.chain(8, 8.0), "cosmiq-ref-1", window=4, segment=0.5).features(U)
+F = reservoir.Reservoir(cq.Register.chain(8, 8.0), "cosmiq-ref-1", window=4, segment=0.5).features(
+    U
+)
 
 X = np.random.default_rng(1).uniform(0.0, 1.0, size=(5, 4))
 K = iqp.kernel(X, feature_map=iqp.zz_map(cq.Register.chain(4, 5.0), reps=2))  # needs [qiskit]

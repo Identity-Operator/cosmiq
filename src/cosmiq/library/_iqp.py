@@ -74,8 +74,12 @@ def zz_map(register: Register, reps: int = 2, *, device: str = "cosmiq-ref-1") -
     on the register's CZ pairs only."""
     if isinstance(reps, bool) or not isinstance(reps, int) or reps < 1:
         raise ValueError(f"reps must be an int >= 1, got {reps!r}")
+    n = len(register)
     pairs = cz_pairs(register, device)
-    circuit = zz_feature_map(len(register), reps=reps, entanglement=[list(p) for p in pairs])
+    # Per Pauli-string length, as pauli_feature_map takes it: zz_feature_map forwards its
+    # entanglement there unchanged, and a plain list of pairs fails in Qiskit 2.6.
+    entanglement = {1: [(q,) for q in range(n)], 2: pairs}
+    circuit = zz_feature_map(n, reps=reps, entanglement=entanglement)
     return FeatureMap(circuit, register, device)
 
 

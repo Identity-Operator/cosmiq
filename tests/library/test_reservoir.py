@@ -93,9 +93,15 @@ def test_l6_narma2() -> None:
     for name, x in sets.items():
         model = reservoir.Ridge(1e-6).fit(x[:train], targets[:train])
         scores[name] = reservoir.nmse(model.predict(x[train:]), targets[train:])
-    write("L6", {"seed": seed, "alpha": 1e-6, "test_nmse": scores, "features": {
-        name: int(x.shape[1]) for name, x in sets.items()
-    }})
+    write(
+        "L6",
+        {
+            "seed": seed,
+            "alpha": 1e-6,
+            "test_nmse": scores,
+            "features": {name: int(x.shape[1]) for name, x in sets.items()},
+        },
+    )
     assert scores["reservoir"] < scores["raw_window"], scores
 
 
@@ -164,7 +170,8 @@ def test_ridge_solves_the_normal_equations() -> None:
     x = rng.normal(size=(50, 3))
     y = x @ np.array([1.0, -2.0, 0.5]) + 3.0
     model = reservoir.Ridge(0.0).fit(x, y)
-    assert model.coef is not None and model.intercept is not None
+    assert model.coef is not None
+    assert model.intercept is not None
     assert model.coef.tolist() == pytest.approx([1.0, -2.0, 0.5], abs=1e-10)
     assert float(model.intercept) == pytest.approx(3.0, abs=1e-10)
     assert reservoir.nmse(model.predict(x), y) == pytest.approx(0.0, abs=1e-20)
@@ -190,7 +197,8 @@ def test_ridge_solves_the_normal_equations() -> None:
 def test_narma2_follows_its_recurrence() -> None:
     u, y = reservoir.narma2(30, seed=5)
     assert u.dtype == y.dtype == torch.float64
-    assert float(u.min()) >= 0.0 and float(u.max()) < 0.5
+    assert float(u.min()) >= 0.0
+    assert float(u.max()) < 0.5
     assert y[0] == y[1] == 0.0
     for t in range(1, 29):
         assert float(y[t + 1]) == pytest.approx(

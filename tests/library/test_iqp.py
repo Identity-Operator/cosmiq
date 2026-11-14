@@ -3,8 +3,8 @@
 - (a) 10 maps transpile with no SWAPs;
 - (b) the exact kernel is symmetric, PSD and has a unit diagonal to 1e-10;
 - (c) `probabilities`, on cosmiq's simulator, equals Qiskit's Statevector to 1e-12;
-- (d) the sampled kernel through `SamplerV2` (noise off, 10⁴ shots) is within 4σ per entry,
-  σ = √(K(1-K)/shots) from the exact K (plus 1e-12 of float rounding where σ = 0)."""
+- (d) the sampled kernel through `SamplerV2` (noise off, 10⁴ shots) is within 4 sigma per entry,
+  sigma = √(K(1-K)/shots) from the exact K (plus 1e-12 of float rounding where sigma = 0)."""
 
 import math
 from typing import Any
@@ -160,7 +160,7 @@ def test_l7d_the_sampled_kernel_is_within_4_sigma() -> None:
             "min_expected_counts": float(shots * np.minimum(p, 1 - p)[off].min()),
         },
     )
-    # the 4σ rule is a normal approximation: the data must put >= 10 counts on each side
+    # the 4-sigma rule is a normal approximation: the data must put >= 10 counts on each side
     assert (shots * np.minimum(p, 1 - p)[off]).min() >= 10
     assert (np.abs(sampled - exact) <= 4 * sigma + 1e-12).all(), (exact, sampled)
 
@@ -179,7 +179,9 @@ def test_a_rectangular_kernel_and_a_fixed_map() -> None:
     fixed = iqp.random_map(CHAIN, seed=9)
     assert fixed.num_features == 0
     assert float(iqp.probabilities(fixed).sum()) == pytest.approx(1.0, abs=1e-12)
-    assert iqp.kernel(None, feature_map=fixed).tolist() == pytest.approx([[1.0]], abs=1e-12)
+    alone = iqp.kernel(None, feature_map=fixed)
+    assert alone.shape == (1, 1)
+    assert float(alone[0, 0]) == pytest.approx(1.0, abs=1e-12)
 
 
 def test_bad_maps_and_values_are_refused() -> None:

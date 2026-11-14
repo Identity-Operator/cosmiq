@@ -180,7 +180,9 @@ def test_report_counts_what_the_shots_reached() -> None:
     ("k", "n", "p"), [(0, 10, Fraction(1, 3)), (7, 10, Fraction(1, 3)), (300, 1000, Fraction(1, 5))]
 )
 def test_the_binomial_tail_is_exact(k: int, n: int, p: Fraction) -> None:
-    by_hand = sum(math.comb(n, i) * float(p) ** i * float(1 - p) ** (n - i) for i in range(k, n + 1))
+    by_hand = sum(
+        math.comb(n, i) * float(p) ** i * float(1 - p) ** (n - i) for i in range(k, n + 1)
+    )
     assert binomial_upper(k, n, p) == pytest.approx(by_hand, rel=1e-9, abs=1e-300)
     scipy_stats: Any = pytest.importorskip("scipy.stats")
     expected = scipy_stats.binomtest(k, n, float(p), alternative="greater").pvalue

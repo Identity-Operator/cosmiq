@@ -20,7 +20,8 @@ import numpy.typing as npt
 
 from cosmiq._drives import GlobalDrive
 from cosmiq._errors import refuse
-from cosmiq._program import AnalogProgram, program as _program
+from cosmiq._program import AnalogProgram
+from cosmiq._program import program as _program
 from cosmiq._register import Register
 from cosmiq._waveforms import pwl
 from cosmiq.devices import DeviceSpec
@@ -235,4 +236,3 @@ def _bits_of(mask: int) -> list[int]:
         out.append(low.bit_length() - 1)
         mask ^= low
     return out
-

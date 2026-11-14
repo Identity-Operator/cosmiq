@@ -30,14 +30,14 @@ def ratios(positions: Any, omega: float = OMEGA) -> npt.NDArray[np.float64]:
     return np.asarray(C6 / d**6 / omega)
 
 
-def intended(
-    family: str, rows: int, cols: int, mask: npt.NDArray[Any]
-) -> set[tuple[int, int]]:
+def intended(family: str, rows: int, cols: int, mask: npt.NDArray[Any]) -> set[tuple[int, int]]:
     """The family's graph from lattice coordinates alone (the test's own, by unit distance)."""
     shift = 0.5 if family == "triangular" else 0.0
     pitch = math.sqrt(3) / 2 if family == "triangular" else 1.0
     reach = math.sqrt(2) if family == "kings" else 1.0
-    sites = [(c + shift * (r % 2), r * pitch) for r in range(rows) for c in range(cols) if mask[r, c]]
+    sites = [
+        (c + shift * (r % 2), r * pitch) for r in range(rows) for c in range(cols) if mask[r, c]
+    ]
     return {
         (a, b)
         for a in range(len(sites))
@@ -235,10 +235,10 @@ def test_l1_infeasible_spacings_are_refused(family: str, spacing: float) -> None
 
 
 def test_a_weak_edge_names_the_worst_pair() -> None:
-    with pytest.raises(CapabilityRefusal, match="an edge needs V >= 2.5 Ω") as caught:
+    with pytest.raises(CapabilityRefusal, match=r"an edge needs V >= 2\.5 Ω") as caught:
         graphs.kings(2, 2, spacing=5.3)
     assert "atoms 0 and 3 are 7.495 µm apart" in str(caught.value)  # a diagonal
-    with pytest.raises(CapabilityRefusal, match="a non-edge needs V <= 0.5 Ω"):
+    with pytest.raises(CapabilityRefusal, match=r"a non-edge needs V <= 0\.5 Ω"):
         graphs.kings(1, 3, spacing=4.6)
 
 

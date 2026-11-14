@@ -289,6 +289,87 @@ cosmiq.gradients.Method: value
 cosmiq.gradients.estimate: function(program, loss_fn, *, inputs=..., method=..., emulator=..., shots=..., samples=..., step=..., noise=..., seed=...)
 cosmiq.gradients.finite_diff: function(fn, theta, *, step=..., low=..., high=...)
 cosmiq.gradients.spsa: function(fn, theta, *, samples=..., step=..., seed=..., low=..., high=...)
+cosmiq.library.Graph: class
+cosmiq.library.Graph.__init__: method(n, edges=...)
+cosmiq.library.Graph.__len__: method()
+cosmiq.library.Graph.adjacency: property
+cosmiq.library.Graph.degrees: method()
+cosmiq.library.Graph.edges: property
+cosmiq.library.Graph.independent: method(bits)
+cosmiq.library.Graph.maximal: method(bits)
+cosmiq.library.Graph.n: property
+cosmiq.library.Graph.neighbours: method(i)
+cosmiq.library.graphs: module
+cosmiq.library.graphs.EDGE: value
+cosmiq.library.graphs.Graph: class
+cosmiq.library.graphs.Graph.__init__: method(n, edges=...)
+cosmiq.library.graphs.Graph.__len__: method()
+cosmiq.library.graphs.Graph.adjacency: property
+cosmiq.library.graphs.Graph.degrees: method()
+cosmiq.library.graphs.Graph.edges: property
+cosmiq.library.graphs.Graph.independent: method(bits)
+cosmiq.library.graphs.Graph.maximal: method(bits)
+cosmiq.library.graphs.Graph.n: property
+cosmiq.library.graphs.Graph.neighbours: method(i)
+cosmiq.library.graphs.NON_EDGE: value
+cosmiq.library.graphs.from_positions: function(positions, *, device=..., omega=...)
+cosmiq.library.graphs.kings: function(rows, cols, *, spacing=..., filling=..., device=..., omega=...)
+cosmiq.library.graphs.square: function(rows, cols, *, spacing=..., filling=..., device=..., omega=...)
+cosmiq.library.graphs.triangular: function(rows, cols, *, spacing=..., filling=..., device=..., omega=...)
+cosmiq.library.iqp: module
+cosmiq.library.iqp.FeatureMap: class
+cosmiq.library.iqp.FeatureMap.__init__: method(circuit, register, device)
+cosmiq.library.iqp.FeatureMap.circuit: field
+cosmiq.library.iqp.FeatureMap.device: field
+cosmiq.library.iqp.FeatureMap.num_features: property
+cosmiq.library.iqp.FeatureMap.register: field
+cosmiq.library.iqp.FeatureMap.transpiled: property
+cosmiq.library.iqp.cz_pairs: function(register, device=...)
+cosmiq.library.iqp.iqp_map: function(register, interactions, *, device=...)
+cosmiq.library.iqp.kernel: function(x1, x2=..., *, feature_map, shots=..., seed=...)
+cosmiq.library.iqp.probabilities: function(feature_map, values=...)
+cosmiq.library.iqp.random_map: function(register, *, seed, device=...)
+cosmiq.library.iqp.zz_map: function(register, reps=..., *, device=...)
+cosmiq.library.mis: module
+cosmiq.library.mis.Counts: class
+cosmiq.library.mis.Counts.__init__: method(size, maximum, maximal)
+cosmiq.library.mis.Counts.maximal: field
+cosmiq.library.mis.Counts.maximum: field
+cosmiq.library.mis.Counts.p0: property
+cosmiq.library.mis.Counts.size: field
+cosmiq.library.mis.DELTA_END: value
+cosmiq.library.mis.DELTA_START: value
+cosmiq.library.mis.DURATION: value
+cosmiq.library.mis.LIMIT: value
+cosmiq.library.mis.RAMP: value
+cosmiq.library.mis.Report: class
+cosmiq.library.mis.Report.__init__: method(shots, mis_size, best_size, independent, maximal, maximum, sizes)
+cosmiq.library.mis.Report.best_size: field
+cosmiq.library.mis.Report.independent: field
+cosmiq.library.mis.Report.maximal: field
+cosmiq.library.mis.Report.maximum: field
+cosmiq.library.mis.Report.mis_size: field
+cosmiq.library.mis.Report.shots: field
+cosmiq.library.mis.Report.sizes: field
+cosmiq.library.mis.count_sets: function(graph)
+cosmiq.library.mis.exact_size: function(graph)
+cosmiq.library.mis.postprocess: function(bits, graph)
+cosmiq.library.mis.program: function(register, *, device=..., duration=..., omega=..., delta_start=..., delta_end=..., ramp=...)
+cosmiq.library.mis.report: function(bits, graph)
+cosmiq.library.reservoir: module
+cosmiq.library.reservoir.Reservoir: class
+cosmiq.library.reservoir.Reservoir.__init__: method(register, device=..., *, window, segment, omega=..., detuning=..., input_range=..., ramp=...)
+cosmiq.library.reservoir.Reservoir.duration: property
+cosmiq.library.reservoir.Reservoir.features: method(inputs, *, shots=..., seed=...)
+cosmiq.library.reservoir.Reservoir.windows: method(inputs)
+cosmiq.library.reservoir.Ridge: class
+cosmiq.library.reservoir.Ridge.__init__: method(alpha=...)
+cosmiq.library.reservoir.Ridge.fit: method(features, targets)
+cosmiq.library.reservoir.Ridge.predict: method(features)
+cosmiq.library.reservoir.narma2: function(length, *, seed)
+cosmiq.library.reservoir.nmse: function(prediction, target)
+cosmiq.library.reservoir.poly_features: function(window, degree)
+cosmiq.library.reservoir.windows: function(series, window)
 cosmiq.pad_to: function(waveform, t, value=...)
 cosmiq.pennylane.EmulatorDevice: class
 cosmiq.pennylane.EmulatorDevice.__init__: method(wires=..., shots=..., *, target=..., seed=..., emulator=...)
