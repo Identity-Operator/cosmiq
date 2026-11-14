@@ -475,11 +475,11 @@ def test_the_remote_primitives_check_their_arguments(site: DigitalSite) -> None:
         far = QuantumCircuit(2)
         far.cz(0, 1)
         with pytest.raises(CapabilityRefusal, match="DIGITAL_RANGE"):
-            SamplerV2(session=handle, register=cq.Register.chain(2, 9.0)).run([far])
+            SamplerV2(session=handle, register=cq.Register.chain(2, 9.0)).run([far], shots=10)
         bad = QuantumCircuit(1)
         bad.h(0)
         with pytest.raises(CapabilityRefusal, match="DIGITAL_GATE"):
-            sampler.run([bad])
+            sampler.run([bad], shots=10)
     future = qpu(site, "vqpu:cosmiq-ref-1-future")  # a vqpu:* session sends nothing yet
     with pytest.raises(CapabilityRefusal, match="DIGITAL_DEVICE"):
         SamplerV2(session=future, register=reg)
