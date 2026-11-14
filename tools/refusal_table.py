@@ -83,16 +83,20 @@ REFUSES = {
 
 
 def bypassable(refusal: Refusal) -> str:
+    if refusal.held:
+        return "no (exit M)"
     return "yes" if refusal.bypassable else "no"
 
 
 def note(refusal: Refusal) -> str:
-    """The fix of a hard code, the numbers of a FAILED one, else the record."""
+    """The fix of a hard code, the numbers of a FAILED one, why a code is held, the record."""
     parts = []
     if refusal.measured is not None:
         parts.append(f"measured {refusal.measured!r} against the rule {refusal.rule!r}")
     if refusal.alternative:
         parts.append(f"fix: {refusal.alternative}")
+    if refusal.held:
+        parts.append(refusal.held)
     if refusal.record:
         parts.append(refusal.record)
     return "; ".join(parts).replace("|", "\\|")

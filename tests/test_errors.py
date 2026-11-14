@@ -12,6 +12,7 @@ import cosmiq as cq
 from cosmiq import CapabilityError, FormatError
 from cosmiq._errors import (
     CODE_PATTERN,
+    EXIT_M,
     REFUSALS,
     STRICT,
     Accepted,
@@ -29,8 +30,10 @@ from cosmiq._errors import (
     through,
 )
 
-FULL = {"DM_SIZE", "DM_GRAD_SIZE", "TRAJ_SIZE", "TRAJ_C64", "ENG_CPU"}
-"""6c-2: the full space's five codes the hatch opens, and nothing else there."""
+FULL = {"DM_SIZE", "TRAJ_C64", "ENG_CPU"}
+"""6c-2: the full space's codes the hatch opens, and nothing else there."""
+HELD = {"DM_GRAD_SIZE", "TRAJ_SIZE"}
+"""6c-2: UNTESTED, but held hard by its exit M (the memory estimate below the measured peak)."""
 BLOCKADE = {
     "BLK_SIZE",
     "BLK_CELL",
@@ -169,10 +172,13 @@ def test_failed_iff_measured_and_rule() -> None:
     assert (tri.measured, tri.rule) == (1.0022708198137997e-3, 1e-3)
 
 
-def test_the_full_space_opens_its_five_untested_codes() -> None:
-    for code in FULL:
+def test_the_full_space_opens_three_untested_codes_and_holds_two() -> None:
+    for code in FULL | HELD:
         assert REFUSALS[code].kind == "UNTESTED"
-        assert REFUSALS[code].bypassable
+    assert {code for code, r in REFUSALS.items() if r.held} == HELD
+    for code in HELD:
+        assert REFUSALS[code].held == EXIT_M
+        assert not REFUSALS[code].bypassable
     assert not hasattr(REFUSALS["DM_SIZE"], "deferred")  # no code is deferred after 6c-2
 
 
@@ -217,7 +223,10 @@ def test_the_docs_table_is_the_registry() -> None:
     for code, (kind, bypassable) in rows.items():
         refusal = REFUSALS[code]
         assert kind == refusal.kind, code
-        assert bypassable == ("yes" if refusal.bypassable else "no"), code
+        if refusal.held:
+            assert bypassable == "no (exit M)", code
+        else:
+            assert bypassable == ("yes" if refusal.bypassable else "no"), code
 
 
 # --- the lines and the errors (contracts C1) -------------------------------------------------
@@ -248,6 +257,10 @@ def test_a_line_per_kind() -> None:
     assert line(untested) == (
         "[ENG_CPU] w is tested on CPU only, not on cuda; fix: run it on the CPU (device='cpu')"
     )  # an UNTESTED code's alternative isn't added
+    held = Hit("TRAJ_SIZE", {"limit": 6, "what": "schedule", "atoms": 7})
+    plain = "[TRAJ_SIZE] gradient='trajectory' takes at most 6 atoms; this schedule has 7"
+    assert line(held) == plain
+    assert line(held, flagged=True) == f"{plain}; {EXIT_M}"
     own = line(Hit("ENG_MEMORY", {"why": "one trajectory", "fix": "fewer atoms"}))
     assert own == "[ENG_MEMORY] one trajectory; fix: fewer atoms"  # a site's own (audit m5)
 
@@ -363,6 +376,12 @@ def test_through_an_unverified_emulator_an_error_names_what_it_cant_open() -> No
     with pytest.raises(FormatRefusal) as strict, through(False):
         refuse("DM_C64")
     assert str(strict.value) == lines[0]
+    with pytest.raises(FormatRefusal) as held, through(True):  # a held code says why
+        refuse("TRAJ_SIZE", limit=6, what="schedule", atoms=7)
+    assert str(held.value).splitlines() == [
+        f"[TRAJ_SIZE] gradient='trajectory' takes at most 6 atoms; this schedule has 7; {EXIT_M}",
+        "not bypassable by unverified=: TRAJ_SIZE",
+    ]
     with pytest.raises(ValueError, match="other"), through(True):
         raise ValueError("other")  # not a refusal: untouched
     error = strict.value

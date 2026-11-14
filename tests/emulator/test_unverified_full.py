@@ -1,10 +1,11 @@
 """`Emulator(..., unverified=...)` in the full space (Stage 6c-2, notes/stage-6c2-contracts.md,
-exits 2a-2f): DM_SIZE, DM_GRAD_SIZE, TRAJ_SIZE, TRAJ_C64 and ENG_CPU warn, run to a result and
-are reported; strictly each raises exactly as at 99acc36 (the type and text pinned below, which
-`bench/stage6c2/strict_diff.py` checks against a 99acc36 checkout); two codes in one call give
-one warning; a front-end hit patched out at its `_api.py` call site still refuses in the engine;
-tested calls are bitwise the same through an unverified emulator; and a hard refusal after a
-bypass says what the call had bypassed.
+exits 2a-2f): DM_SIZE, TRAJ_C64 and ENG_CPU warn, run to a result and are reported; DM_GRAD_SIZE
+and TRAJ_SIZE are held hard by exit M (the memory estimate below the measured peak) and say
+why; strictly each of the five raises exactly as at 99acc36 (the type and text pinned below,
+which `bench/stage6c2/strict_diff.py` checks against a 99acc36 checkout); a held code met after a
+bypassed one names it; a front-end hit patched out at its `_api.py` call site still refuses in
+the engine; tested calls are bitwise the same through an unverified emulator; and a hard refusal
+after a bypass says what the call had bypassed.
 
 ENG_CPU is checked with the device mocked (W1): CUDA execution under the hatch was not run."""
 
@@ -19,7 +20,7 @@ import torch
 
 import cosmiq as cq
 from cosmiq import FormatError, UnverifiedWarning
-from cosmiq._errors import STRICT, Accepted, Checks, FormatRefusal, Hit, Refused
+from cosmiq._errors import EXIT_M, STRICT, Accepted, Checks, FormatRefusal, Hit, Refused
 from cosmiq.devices import get
 from cosmiq.emulator import (
     Emulator,
@@ -72,6 +73,12 @@ STRICT_TEXT: dict[str, tuple[str, str]] = {
 }
 """99acc36's strict error per cell, type and `str()` (exit 2b). strict_diff.py reads this dict
 from this file, so it stays a literal."""
+GRAD_13 = (
+    "[DM_GRAD_SIZE] method='density_matrix' takes gradients for at most 10 atoms; this problem "
+    "has 13, with inputs that require grad; fix: run it forward (torch.no_grad()), or with fewer "
+    "atoms"
+)
+"""DM_GRAD_SIZE's line at 13 atoms: an unverified call meets it once DM_SIZE is bypassed."""
 
 
 def short(n: int, omega: Any = 3.0) -> cq.Schedule:
@@ -140,11 +147,11 @@ def finite(tensor: torch.Tensor | None) -> bool:
     return tensor is not None and bool(torch.isfinite(tensor).all())
 
 
-# --- exit 2a: each code bypassed, and strict as at 99acc36 -----------------------------------
+# --- exit 2a: each code bypassed (or held), and strict as at 99acc36 ------------------------
 
 
 def test_dm_size_runs_every_observable_and_shots() -> None:
-    """N = 13 under density_matrix, one ρ row (trajectories=1, audit M3): density,
+    """N = 13 under density_matrix, one rho row (trajectories=1, audit M3): density,
     correlation, probabilities and 100 shots."""
     emulator = Emulator(method="density_matrix", unverified=REASON)
     observables = [density(), correlation(), probabilities()]
@@ -174,62 +181,73 @@ def test_dm_size_runs_every_observable_and_shots() -> None:
     strict(lambda: call(Emulator(method="density_matrix")), "DM_SIZE")
 
 
-def test_dm_grad_size_runs_and_differentiates_and_vjp_runs() -> None:
+def held(call: Callable[[], Any], text: str, *before: str) -> list[str]:
+    """A held code through an unverified emulator: refused at once, its line `text` with why
+    (exit M), and not counted; `before`, the codes the call bypassed first, are named."""
+    count_before = count()
+    with pytest.raises(FormatRefusal) as info:
+        call()
+    assert count() == count_before
+    code = text[1:].split("]")[0]
+    lines = str(info.value).splitlines()
+    assert lines[0] == f"{text}; {EXIT_M}"
+    assert info.value.codes == (code, *before)
+    tail = [f"not bypassable by unverified=: {code}"]
+    if before:
+        tail.append(f"this call had bypassed: {', '.join(before)}")
+    assert lines[-len(tail) :] == tail
+    return lines
+
+
+def test_dm_grad_size_is_held_hard_in_run_and_vjp() -> None:
     emulator = Emulator(method="density_matrix", unverified=REASON)
-    schedule, omega = with_grad(11)
-    result, _ = bypassed(
+    schedule, _ = with_grad(11)
+    held(
         lambda: emulator.run(schedule, spec=REF, dt=0.1, observables=[density()]),
-        "DM_GRAD_SIZE",
+        STRICT_TEXT["DM_GRAD_SIZE run"][1],
     )
-    reported(emulator, result, "DM_GRAD_SIZE")
-    result.expectations["density"].sum().backward()
-    assert finite(omega.grad)
     data = document(11)
     cotangents = {"density": np.ones((1, 11))}
-    slots, warning = bypassed(
-        lambda: emulator.vjp(data, [density()], cotangents, spec=REF, dt=0.1), "DM_GRAD_SIZE"
-    )
-    assert finite(slots)
-    # vjp's own hit and the run's: the code once, both lines (contracts §1.2).
-    assert warning.codes == ("DM_GRAD_SIZE",)
-    assert len(warning.hits) == 2
-    lines = str(warning).splitlines()
-    assert STRICT_TEXT["DM_GRAD_SIZE vjp"][1] in lines
-    assert STRICT_TEXT["DM_GRAD_SIZE run"][1] in lines
-    last = emulator.last_report
-    assert last is not None
-    assert (last.verified, last.bypassed, last.reason) == (False, ("DM_GRAD_SIZE",), REASON)
+    vjp = STRICT_TEXT["DM_GRAD_SIZE vjp"][1]
+    held(lambda: emulator.vjp(data, [density()], cotangents, spec=REF, dt=0.1), vjp)
+    assert emulator.last_report is None
     schedule, _ = with_grad(11)
     plain = Emulator(method="density_matrix")
     strict(
         lambda: plain.run(schedule, spec=REF, dt=0.1, observables=[density()]), "DM_GRAD_SIZE run"
     )
-    strict(
-        lambda: plain.vjp(data, [density()], cotangents, spec=REF, dt=0.1), "DM_GRAD_SIZE vjp"
-    )
+    strict(lambda: plain.vjp(data, [density()], cotangents, spec=REF, dt=0.1), "DM_GRAD_SIZE vjp")
 
 
-def test_traj_size_differentiates_and_labels_a_forward_call() -> None:
+def test_traj_size_is_held_hard_forward_and_gradient() -> None:
     emulator = Emulator(gradient="trajectory", unverified=REASON)
-    schedule, omega = with_grad(7)
 
     def call(e: Emulator, s: cq.Schedule) -> Any:
         return e.run(
             s, spec=REF, noise="hardware", trajectories=512, observables=[density()], seed=1
         )
 
-    result, _ = bypassed(lambda: call(emulator, schedule), "TRAJ_SIZE")
-    reported(emulator, result, "TRAJ_SIZE")
-    assert result.report.trajectories == 512
-    result.expectations["density"].sum().backward()
-    assert finite(omega.grad)
-    with torch.no_grad():  # the forward call reports it too (ruling 2)
-        forward, _ = bypassed(lambda: call(emulator, short(7)), "TRAJ_SIZE")
-    reported(emulator, forward, "TRAJ_SIZE")
+    schedule, _ = with_grad(7)
+    held(lambda: call(emulator, schedule), STRICT_TEXT["TRAJ_SIZE"][1])
+    with torch.no_grad():
+        held(lambda: call(emulator, short(7)), STRICT_TEXT["TRAJ_SIZE"][1])
     schedule, _ = with_grad(7)
     strict(lambda: call(Emulator(gradient="trajectory"), schedule), "TRAJ_SIZE")
     with torch.no_grad():
         strict(lambda: call(Emulator(gradient="trajectory"), short(7)), "TRAJ_SIZE")
+
+
+def test_a_gradient_at_13_atoms_bypasses_dm_size_then_meets_dm_grad_size() -> None:
+    """DM_SIZE is bypassed, DM_GRAD_SIZE is held: refused, naming DM_SIZE (ruling 2)."""
+    schedule, _ = with_grad(13)
+    lines = held(
+        lambda: Emulator(method="density_matrix", unverified=REASON).run(
+            schedule, spec=REF, dt=0.1, observables=[density()]
+        ),
+        GRAD_13,
+        "DM_SIZE",
+    )
+    assert lines[1] == STRICT_TEXT["DM_SIZE"][1]
 
 
 def test_traj_c64_is_stored_at_construction_and_replayed_into_each_call() -> None:
@@ -246,7 +264,7 @@ def test_traj_c64_is_stored_at_construction_and_replayed_into_each_call() -> Non
     assert warning.codes == ("TRAJ_C64",)
     reported(emulator, result, "TRAJ_C64")
     assert {info.dtype for info in result.report.engines} == {"complex64"}
-    result.expectations["density"].sum().backward()
+    torch.autograd.backward(result.expectations["density"].sum())
     assert finite(omega.grad)
     with torch.no_grad():
         forward, _ = bypassed(lambda: call(emulator, short(4)), "TRAJ_C64")
@@ -304,7 +322,7 @@ def test_eng_cpu_decision_with_the_device_mocked() -> None:
     assert _api._tested_precision(options, CPU, notes) is options
     assert notes == []
     for precision in ("double", "single"):
-        given = EngineOptions(gradient="trajectory", precision=precision)  # type: ignore[arg-type]
+        given = EngineOptions(gradient="trajectory", precision=precision)
         assert _api._tested_precision(given, cuda, notes) is given
     assert notes == []
     resolved = _api._tested_precision(options, cuda, notes)
@@ -340,10 +358,11 @@ def test_off_the_cpu_the_run_and_its_chunks_take_double(monkeypatch: pytest.Monk
         schedule, spec=REF, noise="hardware", trajectories=64, observables=[density()], seed=1
     )
     assert chunked == ["double"]
-    assert evolved and set(evolved) == {"double"}  # the run and its record pass
+    assert evolved  # the run and its record pass
+    assert set(evolved) == {"double"}
     assert _api.TRAJECTORY_DOUBLE in result.report.notes
     assert {info.dtype for info in result.report.engines} == {"complex128"}
-    result.expectations["density"].sum().backward()
+    torch.autograd.backward(result.expectations["density"].sum())
     assert finite(omega.grad)
 
 
@@ -404,24 +423,22 @@ def test_strict_errors_never_mention_a_bypass() -> None:
     assert "bypass" not in str(info.value)
 
 
-# --- exit 2c: two codes, one warning ---------------------------------------------------------
+# --- exit 2c: a bypassed code, then a held one --------------------------------------------
 
 
-def test_two_codes_in_one_call_give_one_warning_naming_both() -> None:
+def test_traj_c64_bypassed_then_traj_size_refused_naming_it() -> None:
+    """TRAJ_C64 (replayed from construction) is bypassed, then TRAJ_SIZE (held) refuses: one
+    error, which names what the call had bypassed; no warning and no count."""
     emulator = Emulator(gradient="trajectory", precision="single", unverified=REASON)
-    schedule, omega = with_grad(7)
-    result, warning = bypassed(
+    schedule, _ = with_grad(7)
+    lines = held(
         lambda: emulator.run(
             schedule, spec=REF, noise="hardware", trajectories=512, observables=[density()], seed=1
         ),
+        STRICT_TEXT["TRAJ_SIZE"][1],
         "TRAJ_C64",
-        "TRAJ_SIZE",
     )
-    assert warning.codes == ("TRAJ_C64", "TRAJ_SIZE")
-    assert result.report.bypassed == ("TRAJ_C64", "TRAJ_SIZE")
-    reported(emulator, result, "TRAJ_C64", "TRAJ_SIZE")
-    result.expectations["density"].sum().backward()
-    assert finite(omega.grad)
+    assert lines[1] == STRICT_TEXT["TRAJ_C64"][1]
 
 
 # --- exit 2d: a hit the front end misses still refuses, in the engine ------------------------
@@ -461,31 +478,6 @@ def test_fail_safe_dm_size(monkeypatch: pytest.MonkeyPatch) -> None:
         ["memory_estimate", "check_size", "hit"],
     )
     assert "_chunk" in names
-
-
-def test_fail_safe_dm_grad_size(monkeypatch: pytest.MonkeyPatch) -> None:
-    blind(monkeypatch, "DM_GRAD_SIZE")
-    emulator = Emulator(method="density_matrix", unverified=REASON)
-    engine_refuses(
-        lambda: emulator.vjp(
-            document(11), [density()], {"density": np.ones((1, 11))}, spec=REF, dt=0.1
-        ),
-        "DM_GRAD_SIZE",
-        ["memory_estimate", "check_size", "hit"],
-    )
-
-
-def test_fail_safe_traj_size(monkeypatch: pytest.MonkeyPatch) -> None:
-    blind(monkeypatch, "TRAJ_SIZE")
-    emulator = Emulator(gradient="trajectory", unverified=REASON)
-    schedule, _ = with_grad(7)
-    engine_refuses(
-        lambda: emulator.run(
-            schedule, spec=REF, noise="hardware", trajectories=64, observables=[density()]
-        ),
-        "TRAJ_SIZE",
-        ["_check_open", "check", "hit"],
-    )
 
 
 def test_fail_safe_traj_c64(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -582,7 +574,7 @@ def test_density_forward_and_gradient_are_unchanged() -> None:
         schedule, omega = with_grad(6)
         result = e.run(schedule, spec=REF, dt=0.1, observables=[density()])
         value = result.expectations["density"]
-        value.sum().backward()
+        torch.autograd.backward(value.sum())
         return [value.detach(), omega.grad]
 
     for call in (forward, gradient):
@@ -598,7 +590,7 @@ def test_trajectory_gradient_at_4_atoms_is_unchanged() -> None:
             schedule, spec=REF, noise="hardware", trajectories=512, observables=[density()], seed=5
         )
         value = result.expectations["density"]
-        value.sum().backward()
+        torch.autograd.backward(value.sum())
         return [value.detach(), omega.grad]
 
     (a, notes_a), (b, notes_b) = through_both(call, gradient="trajectory")
@@ -623,42 +615,43 @@ def test_a_split_run_is_unchanged() -> None:
 # --- exit 2f: a hard refusal after a bypass --------------------------------------------------
 
 
-def test_a_memory_refusal_after_a_vjp_bypass_names_it() -> None:
-    """The pinned text (m6): before the point of record, so not counted or warned about."""
+def test_a_memory_refusal_after_a_bypass_names_it() -> None:
+    """The pinned text (m6, moved to an N = 13 forward call by the lead's ruling): before the
+    point of record, so not counted or warned about."""
     emulator = Emulator(method="density_matrix", max_memory=1 << 20, unverified=REASON)
     before = count()
     with pytest.raises(MemoryError) as info:
-        emulator.vjp(document(11), [density()], {"density": np.ones((1, 11))}, spec=REF, dt=0.1)
+        emulator.run(short(13), spec=REF, dt=0.1, observables=[density()])
     assert count() == before
     assert emulator.last_report is None
     lines = str(info.value).splitlines()
     assert len(lines) == 3
-    assert lines[0].startswith("[ENG_MEMORY] one trajectory of 11 atoms needs about ")
+    assert lines[0].startswith("[ENG_MEMORY] one trajectory of 13 atoms needs about ")
     assert lines[0].endswith(" budget; fix: raise max_memory=, or emulate fewer atoms")
     assert lines[1:] == [
         "not bypassable by unverified=: ENG_MEMORY",
-        "this call had bypassed: DM_GRAD_SIZE",
+        "this call had bypassed: DM_SIZE",
     ]
 
 
 def test_a_hard_pre_run_refusal_after_a_hit_isnt_counted() -> None:
     before = count()
     with pytest.raises(FormatRefusal) as info:
-        Emulator(gradient="trajectory", unverified=REASON).run(
-            short(7), spec=REF, noise="hardware", keep_state=True
+        Emulator(gradient="trajectory", precision="single", unverified=REASON).run(
+            short(4), spec=REF, noise="hardware", keep_state=True
         )
     assert count() == before
     lines = str(info.value).splitlines()
     assert lines[0].startswith("[API_STATE_NOISE] keep_state is for noiseless runs")
     assert lines[1:] == [
         "not bypassable by unverified=: API_STATE_NOISE",
-        "this call had bypassed: TRAJ_SIZE",
+        "this call had bypassed: TRAJ_C64",
     ]
 
 
 def test_a_refusal_in_the_run_after_the_point_of_record_is_counted() -> None:
     """ENG_TOL_FLOOR comes from the engine, inside the chunk loop: the count stands (C5.2.3).
-    It's refused before ρ is allocated; max_memory= only lets the chunk sizing pass anywhere."""
+    It's refused before rho is allocated; max_memory= only lets the chunk sizing pass anywhere."""
     emulator = Emulator(method="density_matrix", tol=1e-20, max_memory=1 << 40, unverified=REASON)
     before = count()
     with pytest.warns(UnverifiedWarning) as caught, pytest.raises(FormatRefusal) as info:
@@ -679,8 +672,8 @@ def test_a_refusal_in_the_run_after_the_point_of_record_is_counted() -> None:
 
 
 def test_a_plain_error_after_a_hit_passes_as_it_is() -> None:
-    emulator = Emulator(method="density_matrix", unverified=REASON)
-    with pytest.raises(FormatError) as info:
-        emulator.vjp(document(11), [], {}, spec=REF, dt=0.1)
+    emulator = Emulator(gradient="trajectory", precision="single", unverified=REASON)
+    with pytest.raises(FormatError) as info:  # TRAJ_C64 is replayed first, then the seed's check
+        emulator.run(short(4), spec=REF, noise="hardware", seed=-1)
     assert not isinstance(info.value, Refused)
-    assert str(info.value) == "vjp needs at least one observable to take the gradient of"
+    assert str(info.value) == "seed must be a whole number >= 0, not -1"

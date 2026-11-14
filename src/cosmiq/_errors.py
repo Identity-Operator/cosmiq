@@ -4,8 +4,10 @@ emulator's refusal registry (Stage 6c-1, notes/stage-6c-contracts.md C1-C3).
 **The registry** (`REFUSALS`): every refusal the emulator raises on purpose has a stable code
 and a kind (`Kind`). UNTESTED and FAILED refusals are *bypassable*: an
 `Emulator(..., unverified="reason")` warns and runs past them (the blockade codes of contracts
-C3.1 since 6c-1, and the full space's DM_SIZE, DM_GRAD_SIZE, TRAJ_SIZE, TRAJ_C64 and ENG_CPU
-since 6c-2). Every other kind stays hard. A refusal is raised through one of three helpers:
+C3.1 since 6c-1, and the full space's DM_SIZE, TRAJ_C64 and ENG_CPU since 6c-2), but for the
+ones `held` hard (DM_GRAD_SIZE and TRAJ_SIZE: 6c-2's exit M found the memory estimate below the
+measured peak above their tested sizes). Every other kind stays hard. A refusal is raised
+through one of three helpers:
 
 - `Checks`, one per call, collects the pre-run checks of either space: `hit` records a
   bypassable code and returns (the site then continues per contracts C3.2), or raises at once
@@ -116,6 +118,11 @@ HARD_KINDS: frozenset[str] = frozenset({"NOT_IMPLEMENTED", "INVALID", "LIMIT", "
 CODE_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]{2,40}$")
 NOT_BYPASSABLE = "not bypassable by unverified="
 """The last line of an error raised through an unverified emulator: the codes it can't open."""
+EXIT_M = "exit M (6c-2): the memory estimate isn't a proven bound above the tested sizes"
+"""Why DM_GRAD_SIZE and TRAJ_SIZE are held hard (`Refusal.held`): at 6c-2's exit M the
+torch allocator's peak was above the engine's estimate at density N = 11 with a gradient and at
+the trajectory gradient's N = 10 (notes/stage-6c2-build-report.md), so above their tested sizes
+nothing would stand between a call and the system's out-of-memory kill (D75(4))."""
 
 
 @dataclass(frozen=True)
@@ -138,11 +145,14 @@ class Refusal:
     """FAILED only: the rule it missed."""
     record: str | None = None
     """The note or record behind it."""
+    held: str | None = None
+    """Why an UNTESTED or FAILED code is held hard anyway (6c-2: `EXIT_M`); through an
+    unverified emulator its line ends with it."""
 
     @property
     def bypassable(self) -> bool:
-        """True when `unverified=` warns and runs past it: UNTESTED or FAILED."""
-        return self.kind in ("UNTESTED", "FAILED")
+        """True when `unverified=` warns and runs past it: UNTESTED or FAILED, and not held."""
+        return self.kind in ("UNTESTED", "FAILED") and self.held is None
 
 
 _NEAREST = (
@@ -374,7 +384,8 @@ _TABLE: tuple[Refusal, ...] = (
         MemoryError,
         alternative="max_memory=, a smaller register or a bigger machine",
     ),
-    # --- the full space (contracts C3, the full-space table; the first five bypassable since 6c-2)
+    # --- the full space (contracts C3, the full-space table; DM_SIZE, TRAJ_C64 and ENG_CPU are
+    # bypassable since 6c-2, DM_GRAD_SIZE and TRAJ_SIZE held hard by its exit M)
     Refusal(
         "DM_SIZE",
         "UNTESTED",
@@ -387,12 +398,14 @@ _TABLE: tuple[Refusal, ...] = (
         "UNTESTED",
         "method='density_matrix' takes gradients for at most {limit} atoms{why}",
         FormatError,
+        held=EXIT_M,
     ),
     Refusal(
         "TRAJ_SIZE",
         "UNTESTED",
         "gradient='trajectory' takes at most {limit} atoms; this {what} has {atoms}",
         FormatError,
+        held=EXIT_M,
     ),
     Refusal(
         "TRAJ_C64",
@@ -551,10 +564,11 @@ class Hit:
     detail: Mapping[str, object]
 
 
-def line(hit: Hit) -> str:
-    """The hit's line: `[CODE] <message>`, the measured value against the rule (FAILED), and the
-    fix (a hard kind: the registry's alternative, or the site's own `fix=` detail where the
-    registry's doesn't apply there)."""
+def line(hit: Hit, *, flagged: bool = False) -> str:
+    """The hit's line: `[CODE] <message>`, the measured value against the rule (FAILED), the fix
+    (a hard kind: the registry's alternative, or the site's own `fix=` detail where the
+    registry's doesn't apply there), and with `flagged` (through an unverified emulator) why a
+    held code is held."""
     refusal = REFUSALS[hit.code]
     text = f"[{refusal.code}] {refusal.message.format(**hit.detail)}"
     if refusal.kind == "FAILED":
@@ -562,6 +576,8 @@ def line(hit: Hit) -> str:
     fix = hit.detail.get("fix", refusal.alternative)
     if refusal.kind in HARD_KINDS and fix:
         text += f"; fix: {fix}"
+    if refusal.held and flagged:
+        text += f"; {refusal.held}"
     return text
 
 
@@ -585,7 +601,7 @@ class Refused(Exception):  # noqa: N818 (the contract's names, contracts C1)
         self.codes = _codes(hits)
         self.refusals = tuple(REFUSALS[code] for code in self.codes)
         self._flagged, self._extra = flagged, tuple(extra)
-        lines = list(dict.fromkeys(line(hit) for hit in self.hits))
+        lines = list(dict.fromkeys(line(hit, flagged=flagged) for hit in self.hits))
         hard = [code for code in self.codes if not REFUSALS[code].bypassable]
         if flagged and hard:
             lines.append(f"{NOT_BYPASSABLE}: {', '.join(hard)}")
@@ -736,7 +752,7 @@ def refuse(code: str, **detail: object) -> NoReturn:
 @contextlib.contextmanager
 def through(unverified: bool) -> Iterator[None]:
     """Around an unverified emulator's construction and calls: a refusal raised inside names
-    the codes `unverified=` can't open."""
+    the codes `unverified=` can't open (held ones with why)."""
     try:
         yield
     except Refused as error:

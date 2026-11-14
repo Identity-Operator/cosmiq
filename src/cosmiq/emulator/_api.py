@@ -164,8 +164,9 @@ class Emulator(torch.nn.Module):
       and 6c-2, docs/emulator.md "Unverified mode"): an untested or failed cell then warns
       (`cq.UnverifiedWarning`) and runs, and its report says `verified=False`. In
       `space="blockade"`, the cells outside its table; in the full space, the density matrix
-      above 12 atoms (gradients above 10), the trajectory gradient above 6 atoms or in
-      complex64, and either off the CPU. Hard refusals stay hard, and remote sessions,
+      above 12 atoms (forward: its gradient above 10 atoms stays refused, as does the trajectory
+      gradient above 6, since their memory estimate isn't a proven bound there), the trajectory
+      gradient in complex64, and either off the CPU. Hard refusals stay hard, and remote sessions,
       `cq.remote.local()`, PennyLane and `cq.gradients.estimate` refuse such an emulator.
       Read-only; logged at WARNING when built and when unpickled. No accuracy claim of any kind
       applies to a result that bypassed a refusal.
@@ -1391,8 +1392,8 @@ def _initial(
 def _trajectory_rules(model: NoiseModel, atoms: int, checks: Checks) -> None:
     """`gradient="trajectory"` (contracts §A2): only with noise="hardware" (or a NoiseModel
     with hardware=True) whose T2 or loss during the sequence acts, and N ≤ `_trajectory.MAX_ATOMS`
-    (6; a hit, which `unverified=` bypasses, 6c-2). It's met by every call through such an
-    emulator, forward ones too, as before 6c-2."""
+    (6; a hit, held hard by 6c-2's exit M, so `unverified=` doesn't open it). It's met by every
+    call through such an emulator, forward ones too, as before 6c-2."""
     if not model.hardware or (_hardware.rates(model) is None and _hardware.mid_loss(model) == 0):
         why = (
             "is the gradient through noise='hardware''s quantum jumps and losses: it needs"

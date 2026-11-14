@@ -612,8 +612,9 @@ through an unverified emulator keeps its claim, and reports `verified=True`.
   characters, read-only afterwards, shown in the emulator's repr. There's no global switch, no
   context manager and no environment variable. It bypasses only the UNTESTED and FAILED
   refusals marked "yes" in the table below: the blockade mode's (6c-1), and in the full space the
-  density matrix's and the trajectory gradient's five size, precision and device caps (6c-2).
-  Every other kind stays hard.
+  density matrix above 12 atoms, the trajectory gradient in complex64, and either off the CPU
+  (6c-2). Every other kind stays hard, and so do two UNTESTED codes held by 6c-2's exit M
+  (below).
 - **What a bypassed call runs.** A family's shape at another size runs on the same blockade
   graph rule (chains, then triangles, then squares, built as `Register.chain`, `.triangular` and
   `.rectangular` build them, at 4.8 µm; kings only with `blockade="kings"`, at its three
@@ -625,29 +626,30 @@ through an unverified emulator keeps its claim, and reports `verified=True`.
   check and the engine, while the programs are still matched against the tested constants.
 - **What a bypassed full-space call runs (6c-2).** No new engine code: the code that runs the
   tested sizes runs the request as asked.
-  - `DM_SIZE` (the density matrix above 12 atoms) and `DM_GRAD_SIZE` (its gradients, or `vjp`,
-    above 10): the same engine on 2N atoms. ρ takes 16·4^N bytes a row (1 GiB at 13 atoms), and
-    a gradient is autograd checkpointed per cell, as at 10 atoms or fewer. A `vjp` above 10
-    atoms meets `DM_GRAD_SIZE` twice, at its own check and at the run's: the warning shows both
-    lines and the report lists the code once.
-  - `TRAJ_SIZE` (the trajectory gradient above 6 atoms): the record pass and its replay, as at 6
-    or fewer. Its ceiling is `TRAJ_CHUNK`, which stays hard: the batch's B·K rows must fit one
-    chunk.
-  - `TRAJ_C64` (the trajectory gradient in complex64): the record pass and the replay in
-    complex64 (the report's `dtype` says so); `ENG_TOL_FLOOR` stays hard at complex64's floor.
+  - `DM_SIZE` (the density matrix above 12 atoms, forward): the same engine on 2N atoms. ρ takes
+    16·4^N bytes a row (1 GiB at 13 atoms).
+  - `TRAJ_C64` (the trajectory gradient in complex64, at its tested sizes, 6 atoms or fewer): the
+    record pass and the replay in complex64 (the report's `dtype` says so); `ENG_TOL_FLOOR`
+    stays hard at complex64's floor. TRAJ_C64 is met when such an emulator is built with
+    `precision="single"`, stored, and replayed into each of its calls, so **every call through
+    it is labelled, forward calls included.** A forward call takes no trajectory gradient, so
+    this over-discloses, on purpose: a strict emulator stays exactly as it was.
   - `ENG_CPU` (the density matrix, or the trajectory gradient, off the CPU): the density matrix
     runs there in complex128, as it always does. The trajectory gradient runs in complex128
     too under `precision="auto"`, which on CUDA would otherwise pick complex64 (TRAJ_C64's
     untested case), and the report notes "precision auto: complex128 (the trajectory
     gradient's tested precision)". `precision="single"` bypasses TRAJ_C64 as well.
-  - **Every call through a TRAJ_SIZE or TRAJ_C64 emulator is labelled, forward calls
-    included.** TRAJ_SIZE is met where its strict refusal is, on any call through a
-    `gradient="trajectory"` emulator above 6 atoms; TRAJ_C64 is met when such an emulator is
-    built with `precision="single"`, stored, and replayed into each of its calls. A forward
-    call takes no trajectory gradient, so this over-discloses, on purpose: a strict emulator
-    stays exactly as it was.
   - Two codes in one call give one warning that names both. A strict emulator raises the five
-    codes where and as it did before 6c-2: the same type, message and order.
+    full-space codes where and as it did before 6c-2: the same type, message and order.
+- **Held hard by exit M (6c-2): `DM_GRAD_SIZE` and `TRAJ_SIZE`.** The density matrix's gradient
+  (or `vjp`) above 10 atoms and the trajectory gradient above 6 are UNTESTED, but stay refused:
+  their memory estimate was checked against the measured peak at a bypassed size and came out
+  below it (exit M, the next bullet but two), so above their tested sizes nothing would stand
+  between a call and the system's out-of-memory kill (D75(4)). Their gradient estimates aren't a
+  proven bound. Through an unverified emulator their error says so ("exit M (6c-2): the memory
+  estimate isn't a proven bound above the tested sizes"), and one met after a bypassed code
+  names it: a gradient at 13 atoms bypasses DM_SIZE, then is refused at DM_GRAD_SIZE with "this
+  call had bypassed: DM_SIZE". Fixing the estimates is a follow-up outside 6c-2.
 - **What you get:**
   - one `cq.UnverifiedWarning` per call that bypassed something (a `UserWarning`, so shown by
     default; `warnings.filterwarnings("ignore")` hides it, which is why the rest exists). It
@@ -699,7 +701,22 @@ through an unverified emulator keeps its claim, and reports `verified=True`.
   on CUDA wasn't run either.
 - **The full space's memory guard is `ENG_MEMORY`,** on every call, tested or bypassed, as before
   6c-2, and `max_memory=` keeps its meaning there. Above the tested sizes the estimate is the
-  only thing between a bypassed call and the system's out-of-memory kill. EXIT_M_PARAGRAPH
+  only thing between a bypassed call and the system's out-of-memory kill.
+- **Exit M: the estimate against the measured peak (6c-2).** torch's allocator peak (the
+  profiler's memory events, one thread, 2 cells, batch 1; not RSS), with the engine called
+  directly and the code accepted, against the engine's estimate at the run's substeps (64 MiB of
+  runtime overhead left out of both):
+  - density N = 13 forward (DM_SIZE): 6,442,618,144 bytes measured, 6,979,555,104 estimated,
+    n_sub 3. Held, so `DM_SIZE` is bypassable;
+  - density N = 11 with a gradient (DM_GRAD_SIZE): 1,677,800,536 measured, 1,610,833,088
+    estimated, n_sub 3: about one ρ row (64 MiB) missing. Failed, so `DM_GRAD_SIZE` is held;
+  - the trajectory gradient at N = 10, K = 4,096 (TRAJ_SIZE): 1,425,015,102 measured,
+    1,174,974,464 estimated (the replay's need, n_sub 5): about 3.7 states of 64 MiB missing.
+    Failed, so `TRAJ_SIZE` is held.
+
+  The estimate isn't claimed as a bound for other sizes, batches or cell counts, and it's not
+  measured anywhere else. The trajectory replay's estimate was checked at that one cell only,
+  tested sizes included.
 
 #### The refusal codes
 
@@ -743,8 +760,8 @@ Every refusal the emulator raises on purpose has a code (generated from the regi
 | `BLK_FRAME` | INVALID | no | a frame series that doesn't converge | fix: space='full' |
 | `BLK_MEMORY` | LIMIT | no | an estimate above the memory budget | fix: max_memory=, a smaller register or a bigger machine |
 | `DM_SIZE` | UNTESTED | yes | density matrix forward above 12 atoms |  |
-| `DM_GRAD_SIZE` | UNTESTED | yes | density matrix gradients or vjp above 10 atoms |  |
-| `TRAJ_SIZE` | UNTESTED | yes | the trajectory gradient above 6 atoms |  |
+| `DM_GRAD_SIZE` | UNTESTED | no (exit M) | density matrix gradients or vjp above 10 atoms | exit M (6c-2): the memory estimate isn't a proven bound above the tested sizes |
+| `TRAJ_SIZE` | UNTESTED | no (exit M) | the trajectory gradient above 6 atoms | exit M (6c-2): the memory estimate isn't a proven bound above the tested sizes |
 | `TRAJ_C64` | UNTESTED | yes | the trajectory gradient in complex64 |  |
 | `ENG_CPU` | UNTESTED | yes | density matrix or trajectory gradient off the CPU | fix: device='cpu' |
 | `DM_C64` | NOT_IMPLEMENTED | no | density matrix in complex64 | fix: precision='auto' or 'double' |

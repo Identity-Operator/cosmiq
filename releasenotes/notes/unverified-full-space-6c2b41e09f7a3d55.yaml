@@ -2,24 +2,27 @@
 features:
   - |
     ``Emulator(..., unverified="reason")`` in the full space (Stage 6c-2, docs/emulator.md
-    "Unverified mode"): five refusals for lack of evidence no longer stop the call.
-    ``method="density_matrix"`` above 12 atoms (``DM_SIZE``) and its gradients or ``vjp``
-    above 10 (``DM_GRAD_SIZE``) run on the same engine, as asked; ``gradient="trajectory"``
-    above 6 atoms (``TRAJ_SIZE``, up to what fits one chunk, ``TRAJ_CHUNK``) and in complex64
-    (``TRAJ_C64``) run the record pass and its replay as below those sizes; and either off the
-    CPU (``ENG_CPU``) runs there, the trajectory gradient in complex128 under
-    ``precision="auto"`` (the report says so). Each such call warns once
-    (``cq.UnverifiedWarning``), reports ``verified=False`` and is counted by
+    "Unverified mode"): three refusals for lack of evidence no longer stop the call.
+    ``method="density_matrix"`` above 12 atoms, forward (``DM_SIZE``), runs on the same engine,
+    as asked; ``gradient="trajectory"`` in complex64 (``TRAJ_C64``) runs the record pass and
+    its replay in complex64; and either off the CPU (``ENG_CPU``) runs there, the trajectory
+    gradient in complex128 under ``precision="auto"`` (the report says so). Each such call warns
+    once (``cq.UnverifiedWarning``), reports ``verified=False`` and is counted by
     ``cq.emulator.unverified_bypass_count()``, as in ``space="blockade"``. Every call through a
-    ``gradient="trajectory"`` emulator above 6 atoms or with ``precision="single"`` is labelled,
-    forward calls included. No accuracy claim of any kind applies to such a result. The memory
-    guard stays ``ENG_MEMORY`` on every call; CUDA execution under the flag was not run.
+    ``gradient="trajectory"`` emulator with ``precision="single"`` is labelled, forward calls
+    included. No accuracy claim of any kind applies to such a result. The memory guard stays
+    ``ENG_MEMORY`` on every call; CUDA execution under the flag was not run.
+  - |
+    The density matrix's gradients above 10 atoms (``DM_GRAD_SIZE``) and the trajectory
+    gradient above 6 (``TRAJ_SIZE``) stay refused, also through ``unverified=``: their memory
+    estimate came out below the measured peak at a bypassed size (6c-2's exit M), so it isn't
+    a proven bound there. Through an unverified emulator their error says why.
   - |
     Through an unverified emulator, a refusal that comes after a bypassed one, before the run
     or during it (``ENG_MEMORY``, ``ENG_TOL_FLOOR``, ...), ends with "this call had bypassed:
     <codes>", in the full space as in ``space="blockade"``.
 upgrade:
   - |
-    A strict emulator (no ``unverified=``) is unchanged: the five codes raise where and as they
-    did, with the same type and message. Their "not yet bypassable by unverified= (planned for
-    6c-2)" note through an unverified emulator is gone, since they're bypassable now.
+    A strict emulator (no ``unverified=``) is unchanged: the five full-space codes raise where
+    and as they did, with the same type and message. Their "not yet bypassable by unverified=
+    (planned for 6c-2)" note through an unverified emulator is gone.

@@ -83,7 +83,8 @@ def check_options(options: EngineOptions, gate: Gate = STRICT) -> None:
 def check(problem: Problem, gate: Accepted = STRICT) -> None:
     """FormatError unless an open problem with inputs that require grad, on split and torch
     (`_engine._check_open` refuses the rest), can take the trajectory gradient: N ≤
-    `MAX_ATOMS` (unless `gate` accepts TRAJ_SIZE, 6c-2), with its record."""
+    `MAX_ATOMS` (a `gate.hit`, but TRAJ_SIZE is held hard, 6c-2, so no gate accepts it), with
+    its record."""
     if problem.n_atoms > MAX_ATOMS:
         gate.hit("TRAJ_SIZE", limit=MAX_ATOMS, what="problem", atoms=problem.n_atoms)
     if problem.record is None:
