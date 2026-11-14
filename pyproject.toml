@@ -98,6 +98,8 @@ upstream = [
   "qutip>=5",
   # The Braket simulator's numba: 0.62+ needs an llvmlite with no Intel-Mac wheel.
   "numba<0.62; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+  # Stage 8.2's E10: TeNPy's two-site TDVP as an independent check at N = 32 (Apache-2.0).
+  "physics-tenpy==1.1.1",
 ]
 # PennyLane's own device suite (pl-device-test, CI job "pennylane") needs these: MIT and
 # Apache-2.0. With the extra: `uv sync --extra pennylane --group plugin-test`.

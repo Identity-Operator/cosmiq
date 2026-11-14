@@ -10,10 +10,10 @@ MISUSE: dict[tuple[str, str, str], tuple[int, str]] = {
         "no probabilities",
     ),
     ("_api", "Emulator.__init__", "FormatError"): (
-        6,
+        7,
         "precision, method, backend or gradient not one of its literals; samples_only not a "
         "bool; samples_only with an observable; max_memory not a whole number >= 1; space not "
-        "a literal; blockade= without space='blockade'",
+        "a literal; blockade= without space='blockade'; bond_dim= without space='tensor'",
     ),
     ("_api", "Emulator.__init__", "TypeError"): (1, "observable= not an Observable"),
     ("_api", "Emulator._full", "FormatError"): (
@@ -75,6 +75,7 @@ MISUSE: dict[tuple[str, str, str], tuple[int, str]] = {
     ("_api", "_torch_device", "TypeError"): (1, "device= not a str or torch.device"),
     ("_blockade_api", "check_options", "FormatError"): (1, "blockade= not None or 'kings'"),
     ("_blockade_api", "run", "FormatError"): (1, "seed not a whole number >= 0"),
+    ("_tensor_api", "run", "FormatError"): (1, "seed not a whole number >= 0"),
     ("_contracts", "Problem.__post_init__", "FormatError"): (
         21,
         "the engine's Problem contract: dt or c6 not positive; a tensor of the wrong dtype, "
