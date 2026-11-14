@@ -62,7 +62,7 @@ def convert(circuit: QuantumCircuit) -> Program:
         if kind is None or not isinstance(operation, kind):
             what = f"{name!r} isn't a native instruction (cz, r, rz, measure, barrier)"
             refuse("DIGITAL_GATE", where=where, what=what)
-        angles = tuple(_angle(value, index, where) for value in operation.params)
+        angles = tuple(_angle(value, index, where) for value in instruction.operation.params)
         ops.append(Op(name, on, angles))
     registers = tuple(
         (register.name, tuple(clbits[bit] for bit in register)) for register in circuit.cregs
