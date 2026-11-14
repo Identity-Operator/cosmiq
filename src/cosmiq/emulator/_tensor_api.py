@@ -71,9 +71,7 @@ class Program:
 def check_options(options: EngineOptions, samples_only: bool, bond_dim: object) -> None:
     """The constructor's options that space='tensor' runs with: the tested ones."""
     if bond_dim is not None and (
-        isinstance(bond_dim, bool)
-        or not isinstance(bond_dim, int)
-        or bond_dim != cells.BOND_DIM
+        isinstance(bond_dim, bool) or not isinstance(bond_dim, int) or bond_dim != cells.BOND_DIM
     ):
         refuse("TN_BOND", bond_dim=bond_dim, tested="32")
     if options.precision == "single":
