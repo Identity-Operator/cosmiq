@@ -709,7 +709,7 @@ def test_h_a_snapshot_file_gone_mid_run_is_refused(
     with rehearsing(tmp_path, monkeypatch):
         session = cq.remote.session(REF)
         (tmp_path / _env.SNAPSHOT_FILE).unlink()
-        with pytest.raises(RefusedError, match="REHEARSAL_SNAPSHOT.*is gone"):
+        with pytest.raises(RefusedError, match=r"REHEARSAL_SNAPSHOT.*is gone"):
             cq.remote.session(REF)
         session.run(rehearse_loop.schedule(), shots=2)  # an open session keeps its snapshot
     assert len(logged(tmp_path)) == 1
