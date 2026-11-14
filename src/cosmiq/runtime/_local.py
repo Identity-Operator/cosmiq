@@ -4,8 +4,10 @@
 `<run_dir>/code/`, and runs it in a fresh child process (`python -m cosmiq.runtime._entry`),
 whose events it copies to `<run_dir>/events.jsonl`. It ends with `<run_dir>/status.json`. With
 `resume_from=`, it picks the newest committed checkpoint of that run (or of the runs it resumed
-from) that verifies, and the child restores it before its first step."""
+from) that verifies, and the child restores it before its first step. With `rehearse=`, the run
+is a rehearsal against the virtual QPU (7a-2, `_rehearse`)."""
 
+import dataclasses
 import functools
 import hashlib
 import json
@@ -24,14 +26,15 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any, Generic, ParamSpec, TypeVar, cast
 
 from cosmiq._errors import FormatError
-from cosmiq.runtime import _checkpoint, _env, _pack, _store
+from cosmiq.runtime import _checkpoint, _env, _pack, _rehearse, _store
 from cosmiq.runtime._checkpoint import Checkpoint
 from cosmiq.runtime._errors import RefusedError
 from cosmiq.runtime._manifest import ImageManifest
+from cosmiq.runtime._rehearse import Rehearsal
 from cosmiq.runtime._uploader import CommitRecord
 
 if TYPE_CHECKING:
-    from cosmiq.remote import RemoteSession
+    from cosmiq.remote import RemoteSession, TargetStatus
     from cosmiq.runtime._remote import RemoteRun
 
 P = ParamSpec("P")
@@ -123,7 +126,9 @@ class Runtime(Generic[P, R]):
         *,
         run_dir: str | os.PathLike[str] | None = None,
         resume_from: str | os.PathLike[str] | None = None,
-        rehearse: object = None,
+        rehearse: str | None = None,
+        rehearse_seed: int | None = None,
+        rehearse_snapshot: "TargetStatus | str | os.PathLike[str] | None" = None,
     ) -> "LocalRun":
         """Run the function as a runtime in a fresh local process, from its packed source, with
         `cfg` (JSON, at most 64 KiB) as its argument. Blocks until it ends; Ctrl+C asks it to
@@ -131,16 +136,24 @@ class Runtime(Generic[P, R]):
 
         - `run_dir`: where the run's files go (default: a new temporary directory);
         - `resume_from`: a stopped or lost run's directory, to go on from its last committed
-          checkpoint.
+          checkpoint;
+        - `rehearse`: a `vqpu:*` target, to rehearse the run against the virtual QPU
+          (docs/runtime.md, "Rehearsal"): its `cq.remote.session(rehearse)` jobs run here, each
+          checked as the site checks it and booked with the site's projected seconds; no job
+          leaves this machine, and nothing is priced. `LocalRun.rehearsal` holds the report;
+        - `rehearse_seed`: the root seed of the jobs' shots, an int in [0, 2**63) (default:
+          drawn, and recorded in the report);
+        - `rehearse_snapshot`: the target's numbers: None fetches them (one `GET /v1/targets`),
+          or a `cq.remote.TargetStatus`, or a snapshot file (a run's `rehearsal-snapshot.json`).
 
-        ALREADY_ON_A_BOX inside a runtime; NOT_IN_V1 for `rehearse=` (later)."""
+        ALREADY_ON_A_BOX inside a runtime; REHEARSAL_TARGET, REHEARSAL_SNAPSHOT, and NOT_IN_V1
+        for `rehearse=` with `resume_from=`."""
         if _env.in_runtime():
             raise RefusedError(
                 "ALREADY_ON_A_BOX", "train.local inside a runtime: a runtime doesn't start another"
             )
-        if rehearse is not None:
-            raise RefusedError("NOT_IN_V1", "rehearse= comes in a later version")
-        return _run(self, cfg, run_dir, resume_from)
+        _rehearse.check(rehearse, rehearse_seed, rehearse_snapshot, resume_from)
+        return _run(self, cfg, run_dir, resume_from, rehearse, rehearse_seed, rehearse_snapshot)
 
     def submit(
         self,
@@ -213,7 +226,8 @@ class LocalRun:
     - `result`: what the function returned (JSON), or None;
     - `run_dir`: its files (code/, cfg.json, events.jsonl, log.txt, status.json, .ckpt/);
     - `events`: the events, in order;
-    - `unverified`: True when an emulator call bypassed a refusal in the run."""
+    - `unverified`: True when an emulator call bypassed a refusal in the run;
+    - `rehearsal`: a rehearsal's report (`rehearse=`), else None."""
 
     status: str
     exit_code: int
@@ -221,6 +235,7 @@ class LocalRun:
     run_dir: Path
     events: tuple[dict[str, Any], ...]
     unverified: bool
+    rehearsal: Rehearsal | None = None
 
     def checkpoint(self) -> Checkpoint | None:
         """The run's latest committed checkpoint, decoded on the CPU; None when it has none.
@@ -266,8 +281,14 @@ def _run(
     cfg: object,
     run_dir: str | os.PathLike[str] | None,
     resume_from: str | os.PathLike[str] | None,
+    rehearse: str | None = None,
+    rehearse_seed: int | None = None,
+    rehearse_snapshot: object = None,
 ) -> "LocalRun":
     text = _cfg_text(cfg)
+    plan = None
+    if rehearse is not None:
+        plan = _rehearse.prepare(rehearse, rehearse_seed, rehearse_snapshot)
     resume = pick(Path(os.path.abspath(resume_from))) if resume_from is not None else None
     package = _pack.pack(runtime.function, runtime.include, ImageManifest.local())
     _pack.listing(package, sys.stderr)
@@ -280,18 +301,25 @@ def _run(
         shutil.copyfile(source, directory / "resume.ckpt")
         _checkpoint.write_bytes(directory / "resume.json", json.dumps(resume).encode("utf-8"))
         env[_env.RESUME] = str(directory / "resume.ckpt")
-    return _supervise(directory, package.entry, env)
+    if plan is None:
+        return _supervise(directory, package.entry, env)
+    _rehearse.start(plan, directory, env)
+    run = _supervise(directory, package.entry, env)
+    report = _rehearse.finish(plan, directory, run.status, run.events)
+    return dataclasses.replace(run, rehearsal=report)
 
 
 def child_env(directory: Path) -> dict[str, str]:
     """The child's environment (R4.2): this one, less secret-looking names, values holding a
-    URL with credentials, and PYTHONPATH."""
+    URL with credentials, PYTHONPATH, and the runtime's own `COSMIQ_RESUME` and
+    `COSMIQ_REHEARSE*`."""
     env = {
         name: value
         for name, value in os.environ.items()
         if not SECRET.search(name)
         and not CREDENTIALED_URL.search(value)
         and name not in ("PYTHONPATH", _env.RESUME)
+        and not name.startswith(_env.REHEARSE)
     }
     env[_env.RUNTIME] = "local"
     env[_env.RUNTIME_DIR] = str(directory)

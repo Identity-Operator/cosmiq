@@ -2,7 +2,8 @@
 L2-L12) and of its storage's signed URLs, on a threaded `http.server` at 127.0.0.1.
 
 - **Key routes** (`Authorization: Bearer KEY`): the image, uploads, create (fresh and resume,
-  idempotent), a run's view (`?wait=`, `?urls=1`), its events, stop, the active list.
+  idempotent), a run's view (`?wait=`, `?urls=1`), its events, stop, the active list; and the
+  virtual QPU's `GET /v1/targets` (`targets`, for a rehearsal's snapshot, 7a-2).
 - **Runtime routes** (`Authorization: Runtime <the run's token>`): events, objects, commit,
   result. Each run's token is its own.
 - **Storage**: a signed PUT stores the bytes once (a second PUT to the path is refused as the
@@ -117,6 +118,8 @@ class FakeRuntimeSite:
             "manifest": {**ImageManifest.local().to_json(), "image_id": IMAGE_ID},
         }
         self.runtimes: dict[str, dict[str, Any]] = {}
+        self.targets: list[dict[str, Any]] = []
+        """`GET /v1/targets`'s entries."""
         self.tokens: dict[str, str] = {}
         self.uploads: dict[str, dict[str, Any]] = {}
         self.objects: dict[str, dict[str, Any]] = {}
@@ -476,6 +479,11 @@ class _Handler(BaseHTTPRequestHandler):
         if segments[:1] == ["storage"]:
             return self._storage(method, segments, query, raw)
         auth = self.headers.get("Authorization", "")
+        if method == "GET" and segments == ["v1", "targets"]:
+            if auth != f"Bearer {KEY}":
+                return 401, error("UNAUTHORIZED"), {}
+            with site.cond:
+                return 200, {"targets": list(site.targets)}, {}
         if segments[:2] != ["v1", "runtimes"]:
             return 404, error("NOT_FOUND"), {}
         rest = segments[2:]

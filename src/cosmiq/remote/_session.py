@@ -871,10 +871,8 @@ def session(
     `idle_minutes` or `tier` (TypeError), starts nothing and sends nothing until a run."""
     from cosmiq.runtime import _env  # lazily: the runtime and remote import each other (R4.8)
 
-    hooked = _env.session_hook(target)
-    if hooked is not None:
-        return hooked
-    if isinstance(target, str) and target in VQPU_TARGETS:
+    vqpu = isinstance(target, str) and target in VQPU_TARGETS
+    if vqpu:  # before the hook, so a rehearsed session refuses what a real one does (7a-2)
         for name, value in (
             ("max_minutes", max_minutes),
             ("idle_minutes", idle_minutes),
@@ -887,6 +885,10 @@ def session(
                 )
         if not isinstance(keep, bool):
             raise FormatError(f"keep must be True or False, not {keep!r}")
+    hooked = _env.session_hook(target, keep=keep)
+    if hooked is not None:
+        return hooked
+    if vqpu:
         client = Client(resolve_url(url), resolve_key(api_key))
         return RemoteSession(client, None, target=target, keep=keep, max_minutes=None)
     if target not in TARGETS:

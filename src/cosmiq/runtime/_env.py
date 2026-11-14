@@ -1,11 +1,13 @@
-"""Where this process stands (contracts R2.6, R4.8, R7; 7b R2): inside a runtime or not, its run
-directory, the checkpoint it resumes from, the emulator's bypass count, and the hook that
-`cq.remote.session()` asks first.
+"""Where this process stands (contracts R2.6, R4.8, R7; 7b R2; 7a-2 H1): inside a runtime or not,
+its run directory, the checkpoint it resumes from, the target it rehearses, the emulator's bypass
+count, and the hook that `cq.remote.session()` asks first.
 
 A runtime's child process carries `COSMIQ_RUNTIME` (its kind: "local" for `train.local`, "box"
 for a remote run on its box), `COSMIQ_RUNTIME_DIR` (its run directory) and, when it resumes,
-`COSMIQ_RESUME` (the checkpoint the parent, or on a box the entry, picked and verified). Every
-run the box's executor starts carries `COSMIQ_ON_BOX=1`, remote runs and Code Studio's alike."""
+`COSMIQ_RESUME` (the checkpoint the parent, or on a box the entry, picked and verified). A
+rehearsal's child also carries `COSMIQ_REHEARSE` (the `vqpu:*` target) and
+`COSMIQ_REHEARSE_SEED` (its root seed). Every run the box's executor starts carries
+`COSMIQ_ON_BOX=1`, remote runs and Code Studio's alike."""
 
 import os
 from pathlib import Path
@@ -20,6 +22,14 @@ RUNTIME = "COSMIQ_RUNTIME"
 RUNTIME_DIR = "COSMIQ_RUNTIME_DIR"
 RESUME = "COSMIQ_RESUME"
 ON_BOX = "COSMIQ_ON_BOX"
+REHEARSE = "COSMIQ_REHEARSE"
+"""The target a rehearsal's child rehearses; every inherited `COSMIQ_REHEARSE*` name is dropped
+from a child's environment (7a-2 H1)."""
+REHEARSE_SEED = "COSMIQ_REHEARSE_SEED"
+SNAPSHOT_FILE = "rehearsal-snapshot.json"
+"""The snapshot a rehearsal runs under, in its run directory (7a-2 H2)."""
+LOCAL = "local"
+"""`COSMIQ_RUNTIME`'s value in `train.local`'s child."""
 BOX = "box"
 """`COSMIQ_RUNTIME`'s value in a remote run's process on its box (7b)."""
 
@@ -55,6 +65,17 @@ def resume_checkpoint() -> Path | None:
     return Path(value) if value else None
 
 
+def rehearsed_target() -> str | None:
+    """The target this process rehearses (7a-2 H1.4), or None. All of these must hold: a local
+    runtime (`COSMIQ_RUNTIME=local`) with its run directory, the snapshot file in it, and
+    `COSMIQ_REHEARSE`. A `COSMIQ_REHEARSE` left in a shell turns nothing into a rehearsal."""
+    target = os.environ.get(REHEARSE)
+    directory = runtime_dir()
+    if os.environ.get(RUNTIME) != LOCAL or directory is None or not target:
+        return None
+    return target if (directory / SNAPSHOT_FILE).is_file() else None
+
+
 def bypass_count() -> int:
     """How many emulator calls in this process bypassed a refusal (Stage 6c's
     `cosmiq.emulator.unverified_bypass_count()`). The runtime's only reader of it (R7)."""
@@ -63,10 +84,11 @@ def bypass_count() -> int:
     return unverified_bypass_count()
 
 
-def session_hook(target: str) -> "RemoteSession | None":
-    """Asked first by `cq.remote.session(target)` (R4.8): a remote `emu:*` session inside a
-    runtime is refused, since it would wait forever on the box's only run slot. None lets
-    `session()` go on as usual."""
+def session_hook(target: str, *, keep: bool = False) -> "RemoteSession | None":
+    """Asked first by `cq.remote.session(target, keep=...)` (R4.8): a remote `emu:*` session
+    inside a runtime is refused, since it would wait forever on the box's only run slot. In a
+    rehearsal (7a-2), its `vqpu:*` target opens a `RehearsalSession` (`keep` as a real one's),
+    and another `vqpu:*` target is REHEARSAL_TARGET. None lets `session()` go on as usual."""
     if in_runtime() and isinstance(target, str) and target.startswith("emu:"):
         raise RefusedError(
             "RUNTIME_LOCAL_ONLY",
@@ -74,4 +96,9 @@ def session_hook(target: str) -> "RemoteSession | None":
             "process instead (cq.Emulator(device=...)); a remote emu session would wait for "
             "the box this runtime already holds",
         )
-    return None
+    rehearsed = rehearsed_target()
+    if rehearsed is None:
+        return None
+    from cosmiq.runtime import _rehearse  # lazily: it imports cosmiq.remote, which imports this
+
+    return _rehearse.hooked(target, rehearsed, keep=keep)
