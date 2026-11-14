@@ -36,7 +36,9 @@ For each corpus program, noise off:
   - the local-detuning pattern reversed fails on at least one local program.
 
   The tests' sensitivity is shown by these controls: they would catch a wrong scale, a wrong
-  phase sign or a mirrored local pattern.
+  phase sign or a mirrored local pattern. The detuning control differs slightly between the
+  exporters. In Braket's rewrite mode, the exported global detuning is Δ' = Δ + δ, so × 1.02
+  also scales δ there. Pulser's DMM is left untouched.
 
 ## The corpus
 
@@ -75,14 +77,74 @@ cosmiq-ref-1's check (`cosmiq.devices.check` finds nothing):
     delays the drive by half a step. At 0.5 ns steps, this costs about 9e-4 at most, which is
     below what the shots resolve.
   - Each program's draws have a fixed seed (`seed` in the corpus).
-- **Pulser's 1e-3.** The interpolation differences measured between cosmiq and Pulser are
-  2e-6 to 8e-6 in the probabilities (`tests_upstream/test_emulator_pulser.py`). A flipped
-  phase sign costs 0.26 to 0.67. Pulser also samples every channel once per nanosecond:
-  - the export's ramps are sampled as start + k·(stop - start)/(d - 1);
-  - QuTiP interpolates those samples;
-  - so a ramp is slightly compressed against the PWL.
+- **Pulser's 1e-3.**
+  - The interpolation differences measured between cosmiq and Pulser are 2e-6 to 8e-6 in the
+    probabilities (`tests_upstream/test_emulator_pulser.py`).
+  - A flipped phase sign costs 0.26 to 0.67.
+  - Pulser plays one sample per nanosecond. `to_pulser` writes each sloped piece as the PWL's
+    per-ns midpoint samples, cosmiq's own cell midpoints, so each segment's area is exact.
+  - Before this, the export wrote Pulser ramps, which reach their end value 1 ns early. That
+    encoding took up to 87% of the budget: chain-6's TVD was 8.731691422742046e-4 at cosmiq
+    `ef31ca5`. The results below are after the change.
 
-  The tolerance covers this.
+## Results (14 Nov 2026)
+
+These were measured on cosmiq `779a7de`, whose code is this page's head; the commit after it
+changes this page only. The upstream versions were amazon-braket-default-simulator 1.41.1,
+amazon-braket-schemas 1.32.1.post0, pulser-core and pulser-simulation 1.9.1, and QuTiP 5.3.1,
+on Linux (CPU). The numbers are as the tests wrote them, unrounded.
+
+**X1 and X2 pass, 12/12 each.**
+
+| Program | X1: G | X1: df | X1: p | X2: TVD | X2: share of 1e-3 |
+| --- | --- | --- | --- | --- | --- |
+| `rabi-1` | 0.634660039482597 | 1 | 0.4256511153579702 | 3.1049267656228785e-06 | 0.31% |
+| `ramsey-1` | 0.49747150778659943 | 1 | 0.4806132315488455 | 8.199366523964358e-06 | 0.82% |
+| `ramsey-local-2` | 0.16154097293230052 | 3 | 0.9835451733176652 | 4.0368675636830504e-07 | 0.04% |
+| `pair-blockade` | 9.349251384515036 | 3 | 0.02499035061307077 | 1.5892289946763311e-06 | 0.16% |
+| `triangle-2d` | 4.514981116295656 | 5 | 0.4778815218837802 | 9.052153763749316e-06 | 0.91% |
+| `sweep-chain-4` | 8.713730978682687 | 12 | 0.7271675615733334 | 1.7463814183816377e-05 | 1.75% |
+| `local-rewrite-3` | 7.1799919719384775 | 7 | 0.4103830224642104 | 7.486905398039218e-06 | 0.75% |
+| `local-direct-3` | 10.183101812296059 | 7 | 0.17843254383845078 | 6.580806641257527e-06 | 0.66% |
+| `local-rewrite-5` | 32.235421590219985 | 31 | 0.40540546056221793 | 7.327768468323595e-06 | 0.73% |
+| `chain-6` | 58.01796396216951 | 59 | 0.511728845820014 | 1.0001031353739034e-05 | 1.00% |
+| `constant-local-4` | 16.859392480176247 | 11 | 0.1121040754571482 | 5.520971151100304e-06 | 0.55% |
+| `phase-steps-2` | 5.674366230399755 | 3 | 0.12857367269409622 | 6.4542670555473025e-06 | 0.65% |
+
+- **X1's smallest p** is 0.02499035061307077 (`pair-blockade`), against the rule p ≥ 1e-4.
+  - At 10⁵ shots, X1 resolves differences of about 3e-3 to 5e-3 in a probability.
+  - So Braket's conformance is checked several times more coarsely than Pulser's 1e-3.
+- **X2's largest TVD** is 1.7463814183816377e-05 (`sweep-chain-4`): 1.75% of the 1e-3 budget.
+  The Ramsey programs' largest probability differences are 8.19959868914033e-06 (`ramsey-1`)
+  and 3.054254707510293e-07 (`ramsey-local-2`), against 1e-3.
+
+**X3 passes on both exporters.**
+
+| Control | Required | Braket (X1's rule) | Pulser (X2's rule) |
+| --- | --- | --- | --- |
+| (a) the global detuning × 1.02 | ≥ 6 of the 11 programs with Δ ≠ 0 | 8/11 | 11/11 |
+| (b) the phase sign flipped | ≥ 1 of the 2 Ramsey programs | 2/2 | 2/2 |
+| (c) the local pattern reversed | ≥ 1 of the 5 local programs | 5/5 | 5/5 |
+
+**Braket's (a) is 8/11, against the 6 required.** Three programs don't fail:
+- `local-rewrite-3`: p = 0.2826497089234124;
+- `pair-blockade`: p = 0.035349737977431565;
+- `triangle-2d`: p = 0.027401784505851352.
+
+The corruption moves these three programs' probabilities too little for 10⁵ shots to reach
+p < 1e-4.
+- **The size of the effect.** Pulser measures the same corruption without shot noise:
+  - `local-rewrite-3`: TVD 0.004824453768415475;
+  - `pair-blockade`: TVD 0.002644535424782245;
+  - `triangle-2d`: TVD 0.003100898832450165.
+- **Why it's small.** In these programs, 2% of the exported global detuning is at most 0.06,
+  0.1 and 0.16 rad/µs.
+- **The eight that fail** have p from 7.655076354847934e-05 to 8.878429262653042e-52.
+
+**The reported 4 ns Braket extra** isn't graded.
+- Eleven programs have p from 0.09791053732689256 to 0.8020362206677827.
+- `phase-steps-2` has p = 4.00645100123431e-06. Braket reads its phase edge at 0.44 µs one
+  4 ns step late (see Limits).
 
 ## Limits
 
@@ -90,6 +152,13 @@ cosmiq-ref-1's check (`cosmiq.devices.check` finds nothing):
 - N ≤ 6.
 - The corpus only: the claim covers these 12 programs, not every program the exporters accept.
 - No claim about any real QPU (D87).
+- On Braket's local simulator, a step edge can take effect one step late.
+  - The AHS IR takes seconds, and Braket's own conversion to µs isn't exact. For example,
+    the export writes a phase edge at 0.44 µs as 4.4e-07 s, which Braket reads back as
+    0.44000000000000006 µs. So the grid point at 0.44 µs still reads the old phase.
+  - At 4 ns steps, this fails `phase-steps-2` in the reported extra (below).
+  - X1 runs at 0.5 ns steps, where the same late read lasts 0.5 ns, and it passes.
+  - cosmiq can't remove this without moving its edges, which would misstate the program.
 - The exporters' own limits still apply (their docstrings):
   - Pulser takes C6 only from its Rydberg level, so `to_pulser` refuses any other C6;
   - Pulser needs whole nanoseconds;
@@ -104,7 +173,6 @@ COSMIQ_REQUIRE_UPSTREAM=1 uv run pytest tests_upstream/test_conformance_braket.p
 ```
 
 With `COSMIQ_REQUIRE_UPSTREAM=1`, a missing upstream package is an error rather than a skip.
-With `COSMIQ_CONFORMANCE_OUT=<dir>` set, every number is also written there as JSON. Each test
-file also runs one reported-only extra, which is not graded:
-- **Braket:** each program as its own 4 ns cells, at 4 ns steps;
-- **Pulser:** the exports with each ramp re-encoded through the PWL's midpoint samples.
+With `COSMIQ_CONFORMANCE_OUT=<dir>` set, every number is also written there as JSON. The
+Braket file also runs one reported-only extra, which is not graded: each program as its own
+4 ns cells, at 4 ns steps.
