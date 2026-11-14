@@ -707,7 +707,7 @@ through an unverified emulator keeps its claim, and reports `verified=True`.
   directly and the code accepted, against the engine's estimate at the run's substeps (64 MiB of
   runtime overhead left out of both):
   - density N = 13 forward (DM_SIZE): 6,442,618,144 bytes measured, 6,979,555,104 estimated,
-    n_sub 3. Held, so `DM_SIZE` is bypassable;
+    n_sub 3. Passed, so `DM_SIZE` is bypassable;
   - density N = 11 with a gradient (DM_GRAD_SIZE): 1,677,800,536 measured, 1,610,833,088
     estimated, n_sub 3: about one ρ row (64 MiB) missing. Failed, so `DM_GRAD_SIZE` is held;
   - the trajectory gradient at N = 10, K = 4,096 (TRAJ_SIZE): 1,425,015,102 measured,
@@ -782,6 +782,21 @@ Every refusal the emulator raises on purpose has a code (generated from the regi
 | `API_NO_CUDA` | LIMIT | no | CUDA asked for, none present | fix: device='cpu', or install a CUDA build of torch on a machine with a GPU |
 | `DENSE_SIZE` | LIMIT | no | dense above 12 atoms | fix: method='split' |
 | `PROBS_LARGE` | LIMIT | no | probabilities() above 2 GiB | fix: pass allow_large=True, or ask for density(), correlation() or projector(...) instead |
+| `TN_REGISTER` | NOT_IMPLEMENTED | no | a register that isn't a 4.8 µm chain, or a C6 other than 5420158.53 | fix: space='full' |
+| `TN_SIZE` | UNTESTED | no (v0.1) | a chain length outside the cells (8 and 12) | no escape hatch for space='tensor' in v0.1; the cells table (_tensor_cells.py) |
+| `TN_PROGRAM` | NOT_IMPLEMENTED | no | a program outside classes A and B, or outside its cell |  |
+| `TN_DRIVE` | NOT_IMPLEMENTED | no | a local detuning, or φ ≠ 0 | fix: space='full' |
+| `TN_LEVEL` | NOT_IMPLEMENTED | no | shots, probabilities(), diagonal(), projector() | fix: space='full' |
+| `TN_GRAD` | UNTESTED | no (v0.1) | gradients outside the gradient cells, or of anything but densities | no escape hatch for space='tensor' in v0.1 |
+| `TN_BOND` | UNTESTED | no (v0.1) | bond_dim other than 32 | no escape hatch for space='tensor' in v0.1 |
+| `TN_DT` | UNTESTED | no (v0.1) | a dt other than 0.02 µs | no escape hatch for space='tensor' in v0.1 |
+| `TN_DEVICE` | NOT_IMPLEMENTED | no | CUDA (any device but the CPU) | fix: device='cpu' |
+| `TN_PRECISION` | NOT_IMPLEMENTED | no | precision='single' | fix: precision='auto' or 'double' |
+| `TN_NOISE` | NOT_IMPLEMENTED | no | any noise, SPAM or readout; trajectories= | fix: space='full' |
+| `TN_OPTIONS` | NOT_IMPLEMENTED | no | keep_state, initial=, samples_only, method=, backend=, tol=, max_memory=, a gradient mode but auto, checkpoint or none |  |
+| `TN_PATH` | NOT_IMPLEMENTED | no | remote sessions, cq.remote.local(), the virtual QPU, PennyLane, vjp | fix: run Emulator(space='tensor') here, or use space='full' |
+| `TN_LANCZOS` | INVALID | no | a Lanczos stop at m = 40 above a residual of 1e-9 | fix: space='full' |
+| `TN_TRUNCATION` | INVALID | no | a run whose summed discarded weight passed 1e-6 | fix: space='full' |
 | `PL_UNVERIFIED` | MISUSE | no | an unverified Emulator given to the PennyLane device |  |
 | `GE_UNVERIFIED` | MISUSE | no | an unverified Emulator given to cq.gradients.estimate |  |
 | `DIGITAL_SIZE` | LIMIT | no | a digital circuit or register of 17 or more qubits | fix: a register of at most 16 atoms |
@@ -793,6 +808,9 @@ Every refusal the emulator raises on purpose has a code (generated from the regi
 | `LIB_MARGIN` | INVALID | no | a library graph whose edges or non-edges miss the 2.5 Ω / 0.5 Ω margins | fix: a spacing where every edge has V >= 2.5 Ω and every non-edge V <= 0.5 Ω |
 | `LIB_SIZE` | LIMIT | no | exact MIS sizes or set counts above 24 vertices | fix: a graph of at most 24 vertices |
 | `LIB_CZ_GRAPH` | NOT_IMPLEMENTED | no | an IQP interaction outside the register's CZ pairs | fix: interactions on the register's CZ pairs only |
+| `QEC_CODE` | NOT_IMPLEMENTED | no | a QEC code that isn't built in or registered | fix: code='surface' or 'repetition', or qec.register_code(name, factory) |
+| `QEC_DISTANCE` | LIMIT | no | a built-in QEC code at d other than 3 or 5, or rounds other than d | fix: d=3 or d=5, with rounds = d |
+| `QEC_CALIBRATION` | NOT_IMPLEMENTED | no | noise_from_device on a device missing a calibration key it maps | fix: build qec.Noise(...) yourself |
 
 <!-- end refusal table -->
 
@@ -891,6 +909,109 @@ times the peak.
 | square 4x5 | gradient | 1 | 6743 | 3.774 | 0.602 | 6.27 | yes | 92.1 |
 | kings 4x5 at (4.8, 3.4) | forward | 8 | 1213 | 0.275 | 0.027 | 10.20 | yes | 13.4 |
 
+## `space="tensor"`: an MPS by two-site TDVP (Stage 8.2)
+
+```python
+emu = cq.Emulator(space="tensor")  # bond_dim=32, CPU, complex128 (the only tested values)
+res = emu.run(program(), observables=[density(), correlation()], dt=0.02)
+res.expectations["density"]  # [B, N], differentiable in the gradient cells
+emu.last_report.tensor  # bond_dim, max_bond_used, n_sub, discarded_weight, cells, ...
+```
+
+**The method.** The state is an MPS with open boundaries, complex128 on the CPU. The
+Hamiltonian is an exact MPO holding every pair, Vᵢⱼ = C6/|rᵢ - rⱼ|⁶ from the actual positions
+(r_c = N - 1, so nothing is dropped). Time runs on the emulator's 20 ns cells with H at each
+cell's midpoint, one symmetric two-site TDVP sweep pair per cell. Local exponentials are Lanczos
+to a residual of 1e-12 (at most 40 vectors). A stop at 40 vectors above 1e-12 warns and is
+recorded in the report. Above 1e-9, about 20 times the worst recorded passing stop
+(4.38368553219427e-11, N = 12, r3), the run is refused (`TN_LANCZOS`). That is a convergence guard: the accuracy
+claims rest on E2 and E3 at the tested programs, not on the residual. Truncation keeps sᵢ/s₁ >= 1e-10, at most χ = 32.
+Gradients are reverse-mode autograd through this discrete map, checkpointed cell by cell; the
+SVD's backward is the exact derivative of the truncated forward, for complex matrices,
+Lorentzian-broadened only at degenerate values. A run whose summed discarded weight passes
+1e-6 is refused (`TN_TRUNCATION`). The discarded weight is reported as a diagnostic, not an
+error bound or estimate. No error estimate is shown.
+
+**Why r_c = N - 1.** The contract had r_c = 8. The probe found the dropped tail off the full
+space by 6.8e-6 at N = 10 and 2.0e-4 at N = 16; with every pair, 1.1e-10 and 4.4e-9. The MPO
+now holds every pair (the lead's rule R1, before any exit ran).
+
+#### The allowed cells
+
+The register is `Register.chain(N, 4.8)`, every atom within 0.01 µm after a translation, on
+cosmiq-ref-1's C6. Class A is round 4 Q1's layout (Ω knots at 0, 0.5, 2, 3.5 and 4 µs, 0 at
+both ends; Δ knots at 0, 2 and 4 µs; φ = 0; 4 µs). Its tested programs are `sweep` (blockade
+class a) and Q1's `r1`, `r2` and `r3`; its envelope is those plus any knots in Ω
+[6.2127201606066995, 15.079644737231007], Δ [-89.59489001081295, 113.0] rad/µs. Class B is the constant drive (Ω_max, Δ = 0, 4 µs).
+
+| Cell | N | Programs | Values | Evidence |
+| --- | --- | --- | --- | --- |
+| class A forward | 8, 12 | the envelope | densities, the full correlation matrix | E1 (N = 8), E2 (N = 12), E3 |
+| class B forward | 12 | the constant drive | densities, correlations | E2, E3 |
+| class A gradients | 8, 12 | the envelope (tested on `sweep` and `r1`) | ∂(densities)/∂(6 knots) | E4 |
+
+**Not claimed (refused), with why:**
+- N = 16, 20, 28 and 32: at each, a χ = 32 run tripped the truncation guard. The summed
+  discarded weights were 1.032718607733083e-06 (r1), 1.014180541033958e-06 (r2) and
+  1.0164479911115988e-06 (class B) at N = 16; 1.0084276173051503e-06 (class B) and
+  1.0009871714249896e-06 (r1, gradient run) at N = 20; 1.0035946700895294e-06 (sweep) at 28;
+  and 1.0002644498714979e-06 (r1, gradient run) at 32, all against 1e-6. A miss fails the cell.
+- Class B at N = 8: E1 missed its 1e-6 rule, at 3.2458225981413236e-06 (densities and
+  correlations). Class A at N = 8 passed at 1.4378858381736137e-09 or below. Class B is
+  claimed at N = 12 with a similar difference (1.78e-6) because E2's rule there is 1e-4: E1
+  holds N <= 10 to 1e-6. At both sizes the difference comes from 2TDVP's projection while the
+  bonds are still rank-deficient after the sudden drive from |g…g⟩.
+- N = 10: tested (E1), but not a cell.
+- N = 24 and 48: their full-space references cost too much to run.
+
+Everything else is refused by a `TN_*` code (the refusal table above). None can be bypassed
+through `unverified=` in v0.1. Remote sessions, `cq.remote.local()`, the virtual QPU,
+PennyLane and `vjp` refuse a tensor emulator (`TN_PATH`). Local use as `emulator=` for
+`cq.gradients.estimate` is allowed.
+
+#### The evidence
+
+All runs are complex128 on the CPU at χ = 32 and n_sub = 1, on box 60628013 (AMD EPYC 7B13,
+2 threads per process, torch 2.14.1+cpu), 14 Nov 2026. SV is cosmiq's full-space emulator on
+the same program, tol 1e-10 at N <= 10 and 1e-8 above. Every value is the largest absolute
+difference over the atoms (and pairs).
+
+| Exit | Rule | N | sweep | r1 | r2 | r3 | class B |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| E1, densities (correlations) against SV on the same 20 ns cells | 1e-6 | 8 | 2.4531232600821795e-10 (4.175636503234159e-10) | 1.4378858381736137e-09 (same) | 1.1166423341535392e-10 (1.1678511629975574e-10) | 7.982936534034479e-11 (2.135010224169065e-10) | **3.2458225981413236e-06 (same): fail** |
+| E1 | 1e-6 | 10 | 1.059556604780798e-10 (1.5249246310133913e-10) | 8.707229104398806e-10 (same) | 1.5257309304850253e-10 (same) | 8.577893950700854e-11 (1.8871805507192363e-10) | **1.5154961448271553e-06 (2.193011794660027e-06): fail** |
+| E2, against SV on the same cells | 1e-4 | 12 | 2.7004914970873983e-10 (6.01183547388473e-10) | 6.312264322350103e-10 (same) | 6.596197199559839e-11 (7.732086498846158e-11) | 8.694395203789895e-11 (1.9090135028321242e-10) | 1.7815916200092374e-06 (2.0687627320936652e-06) |
+| E3, densities against SV on the 4 ns clock | 1e-3 | 8 | 0.00026634526561919447 | 0.0001628740326078265 | 0.00035695272168354 | 0.0003038691767500712 | 3.2458009573410607e-06 |
+| E3 | 1e-3 | 12 | 5.407525366529775e-05 | 9.917739453488283e-05 | 0.00017070773333308087 | 0.0003037261527227275 | 1.781568853997939e-06 |
+
+E4, gradients of L = Σ wᵢ⟨nᵢ⟩ (w = `default_rng(8208).uniform(-1, 1, N)`) with respect to the
+six knots, against the full space's on the same cells, ‖g - g_SV‖∞:
+- N = 8, rule 1e-6: sweep 5.2472809151590805e-08, r1 1.1354353377651671e-08;
+- N = 12, rule 1e-3·max(‖g_SV‖∞, 1) = 1e-3: sweep 7.38792385155014e-08, r1 1.484336730438185e-08.
+
+E7: every `TN_*` code is raised at its site (tests/emulator/test_tensor_api.py), and the two
+injected χ = 4 runs at N = 20 on class B trip `TN_TRUNCATION`. The guard also tripped in the
+seven runs named above, so "no E1-E6 run trips the guard" doesn't hold: those cells are refused.
+
+E8, wall time and peak RSS per claimed cell's runs (one process each, 2 threads):
+
+| Run | Seconds | Peak RSS (KiB) | Largest bond |
+| --- | --- | --- | --- |
+| N = 8 forward, sweep / r1 / r2 / r3 | 32.6 / 38.7 / 33.1 / 34.8 | 259436 / 259328 / 259740 / 260292 | 15 / 16 / 15 / 15 |
+| N = 8 gradient, sweep / r1 | 238.2 / 230.6 | 3102068 / 3190588 | 15 / 16 |
+| N = 12 forward, sweep / r1 / r2 / r3 / class B | 131.3 / 144.9 / 128.2 / 86.9 / 166.4 | 274552 / 272556 / 270984 / 271708 / 272960 | 32 |
+| N = 12 gradient, sweep / r1 | 677.3 / 737.4 | 5803476 / 6107804 | 32 |
+
+Anything else, including other machines and thread counts: not measured. In the N = 12 class B and r3 runs (and r3 at N = 10), a Lanczos
+step reached m = 40 above the 1e-12 residual (worst 4.38368553219427e-11). The run warned, and
+its report records the worst residual. Their exits passed as shown.
+
+These are code-against-code checks: the tensor space agrees with cosmiq's full-space emulator
+within the numbers above, at the claimed sizes only. Nothing beyond N = 12 is claimed. E5, E6
+and E10 (χ = 64, finite differences and TeNPy at N = 28 and 32) weren't run, because those
+sizes were refused first.
+
+
 ## Shots
 
 `shots=` returns one `Shots` per batch row: labels 0 (ground), 1 (Rydberg), 2 (lost), and the
@@ -928,4 +1049,7 @@ gradient. The virtual QPU builds on it, with `noise="hardware"`.
 - Krylov gradients, and exact gradients through T2 above 10 atoms
   (`method="density_matrix"` takes them up to 10, and `gradient="trajectory"` estimates them
   on `split`): Stage 6;
-- non-diagonal observables, trainable positions, several GPUs, MPS.
+- non-diagonal observables, trainable positions, several GPUs;
+- `space="tensor"` beyond its cells (N = 8 and 12, χ = 32, CPU): larger chains, 2D, local
+  detuning and phase, noise, shots, CUDA and complex64, other bond dimensions and spacings,
+  the remote paths, and an escape hatch for its `TN_*` codes.

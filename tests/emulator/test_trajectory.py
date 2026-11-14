@@ -43,6 +43,7 @@ from cosmiq.emulator._contracts import (
     Record,
 )
 from cosmiq.formats import _jobs
+from emulator.test_density import EstimateBelowPeakError, below
 from reference._lindblad import hamiltonian
 
 F64 = torch.float64
@@ -607,7 +608,13 @@ p = Problem(
     record=jumps.record,
 )
 options = EngineOptions(method="split", backend="torch-kron", gradient="trajectory")
-gate = Accepted(frozenset(cfg["accepted"]))
+class Opened(Accepted):
+    # Exit M's probe only (6c-2): opens the codes it holds, held ones included, which
+    # `Accepted.hit` itself never does (audit m1), to measure past the held sizes.
+    def hit(self, code, **detail):
+        if code not in self.codes:
+            super().hit(code, **detail)
+gate = Opened(frozenset(cfg["accepted"]))  # exit M (6c-2): the bypassed sizes
 weights = torch.arange(1 << atoms, dtype=F64)
 def run():
     e = _engine.evolve(p, options, gate)
@@ -650,7 +657,7 @@ print(json.dumps({
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=EstimateBelowPeakError,
     reason="exit M (6c-2) failed here: measured 1425015102 > engine 1174974464 (the replay's "
     "need at n_sub 5; about 3.7 states of 64 MiB missing), so TRAJ_SIZE is held hard; the "
     "estimate's fix is a follow-up outside 6c-2",
@@ -662,7 +669,8 @@ def test_the_replay_estimate_bounds_the_measured_peak_at_10_atoms() -> None:
     test_density's probe). The torch allocator's peak (OMP 1, the profiler's memory events, not
     RSS) is at most the engine's estimate (the larger of the record pass's forward and the
     replay's need, at the run's n_sub), which is at most the front end's when n_sub <= 8. It
-    failed (a strict xfail, so a fix of the estimate shows)."""
+    failed (a strict xfail on `EstimateBelowPeakError` alone, so a fix of the estimate shows and any
+    other miss fails)."""
     cfg = {"atoms": 10, "rows": 4096, "cells": 2, "accepted": ["TRAJ_SIZE"]}
     out = subprocess.run(  # noqa: S603 (our own interpreter and code)
         [sys.executable, "-c", PROBE, json.dumps(cfg)],
@@ -678,6 +686,6 @@ def test_the_replay_estimate_bounds_the_measured_peak_at_10_atoms() -> None:
         with open(path, "a", encoding="utf-8") as record:
             record.write(json.dumps({"probe": "trajectory", "cfg": cfg, **result}) + "\n")
     assert (result["dtype"], result["backend"]) == ("complex128", "torch-kron")
-    assert result["measured"] <= result["engine"], result
     if result["n_sub"] <= _memory.DENSITY_SUBSTEPS:
         assert result["engine"] <= result["front"], result
+    below(result, cfg)  # the known failure, alone (6c-2 audit m3)

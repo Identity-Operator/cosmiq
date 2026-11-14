@@ -2,7 +2,8 @@
 unverified emulator, every code `unverified=` doesn't open still raises, names its fix where
 contracts C3 gives one, and says it isn't bypassable. The full space's three bypassable codes
 (DM_SIZE, TRAJ_C64, ENG_CPU) left this list in 6c-2: they're test_unverified_full.py's.
-DM_GRAD_SIZE and TRAJ_SIZE stay on it, held hard by 6c-2's exit M, and say why. The argument
+DM_GRAD_SIZE and TRAJ_SIZE stay on it, held hard by 6c-2's exit M, and say why; so do 8.2's
+TN_* codes, none of which `unverified=` opens in v0.1. The argument
 checks (MISUSE) raise the same with and without the flag.
 
 Most codes are met through `Emulator(..., unverified=...)`. A few sit where no call of an
@@ -80,6 +81,35 @@ def blockade(**kwargs: Any) -> Emulator:
 
 def full(**kwargs: Any) -> Emulator:
     return Emulator(unverified=REASON, **kwargs)
+
+
+def tensor(**kwargs: Any) -> Emulator:
+    """Stage 8.2: every TN_* code is hard in v0.1, so an unverified tensor emulator opens none."""
+    return Emulator(space="tensor", unverified=REASON, **kwargs)
+
+
+def tensor_on_cuda() -> Any:
+    emulator = tensor()
+    emulator.device = torch.device("cuda")  # a schedule's tensors on CUDA would do the same
+    return emulator.run(chain(8, sweep()), spec=REF)
+
+
+def tensor_lanczos(monkeypatch: pytest.MonkeyPatch) -> Callable[[], Any]:
+    from cosmiq.emulator import _tensor_tdvp
+
+    monkeypatch.setattr(_tensor_tdvp, "LANCZOS_MAX", 2)  # far above 1e-9 at m = 2
+    return site(tensor_guard)(monkeypatch)
+
+
+def tensor_guard() -> Any:
+    import numpy as np
+
+    from cosmiq.emulator import _tensor_mpo, _tensor_tdvp
+
+    positions = np.stack([6.0 * np.arange(4.0), np.zeros(4)], 1)
+    mpo = _tensor_mpo.static(positions, REF.species.c6, 3)
+    drive = torch.full((3,), 15.0, dtype=F64)
+    return _tensor_tdvp.evolve(mpo, drive, drive * 0, dt=0.02, chi=1, checkpointed=False)
 
 
 GRADIENT = [OM, 10.0, 7.0, -40.0, 36.5, 113.0]
@@ -288,6 +318,31 @@ HARD: list[tuple[str, Callable[[pytest.MonkeyPatch], Callable[[], Any]]]] = [
         "PROBS_LARGE",
         plain(lambda: full().run(short(29), spec=REF, observables=[probabilities()])),
     ),
+    # Stage 8.2: space="tensor", none bypassable in v0.1.
+    ("TN_REGISTER", plain(lambda: tensor().run(chain(8, sweep(), spacing=5.0), spec=REF))),
+    ("TN_SIZE", plain(lambda: tensor().run(chain(10, sweep()), spec=REF))),
+    ("TN_PROGRAM", plain(lambda: tensor().run(chain(8, sweep(omega=10.0)), spec=REF))),
+    ("TN_DRIVE", plain(lambda: tensor().run(chain(8, sweep(phase=0.1)), spec=REF))),
+    ("TN_LEVEL", plain(lambda: tensor().run(chain(8, sweep()), spec=REF, shots=10))),
+    (
+        "TN_GRAD",
+        plain(
+            lambda: tensor().run(
+                chain(8, sweep(omega=torch.tensor(OM, dtype=F64, requires_grad=True))),  # type: ignore[arg-type,unused-ignore]
+                spec=REF,
+                observables=[density()],
+            )
+        ),
+    ),
+    ("TN_BOND", plain(lambda: tensor(bond_dim=16))),
+    ("TN_DT", plain(lambda: tensor().run(chain(8, sweep()), spec=REF, dt=0.004))),
+    ("TN_DEVICE", plain(tensor_on_cuda)),
+    ("TN_PRECISION", plain(lambda: tensor(precision="single"))),
+    ("TN_NOISE", plain(lambda: tensor().run(chain(8, sweep()), spec=REF, noise="device"))),
+    ("TN_OPTIONS", plain(lambda: tensor(method="split"))),
+    ("TN_PATH", site(lambda: tensor().vjp(None, [density()], {}))),  # type: ignore[arg-type,unused-ignore]
+    ("TN_TRUNCATION", site(tensor_guard)),
+    ("TN_LANCZOS", tensor_lanczos),
 ]
 """Every code `unverified=` doesn't open, and how a call meets it (PL_UNVERIFIED and
 GE_UNVERIFIED are exit 5's: tests/plugin and tests/gradients)."""
@@ -337,6 +392,8 @@ def test_every_hard_code_is_listed() -> None:
     others |= {code for code in REFUSALS if code.startswith("DIGITAL_")}
     # Stage 8.3: the algorithm library's codes, which no emulator raises (tests/library)
     others |= {code for code in REFUSALS if code.startswith("LIB_")}
+    # Stage 8.4: the QEC codes, which no emulator raises (tests/qec)
+    others |= {code for code in REFUSALS if code.startswith("QEC_")}
     assert {code for code, _ in HARD} == hard - others
 
 

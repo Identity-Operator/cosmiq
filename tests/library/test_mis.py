@@ -7,7 +7,7 @@ import math
 from fractions import Fraction
 from typing import Any
 
-import networkx as nx  # type: ignore[import-untyped]
+import networkx as nx
 import numpy as np
 import pytest
 

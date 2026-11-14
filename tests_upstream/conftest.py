@@ -15,6 +15,7 @@ PACKAGES = {
     "qutip": "qutip",
     "braket.ir.ahs": "amazon-braket-schemas",
     "braket.analog_hamiltonian_simulator": "amazon-braket-default-simulator",
+    "tenpy": "physics-tenpy",
 }
 
 

@@ -23,6 +23,32 @@ UNVERIFIED_NOTE = (
 """The note of a report whose call bypassed a refusal, in either space (6c-2 m4)."""
 
 
+@dataclass(frozen=True)
+class TensorReport:
+    """`space="tensor"`'s account of a run (Stage 8.2, contracts B3)."""
+
+    bond_dim: int
+    """χ, the bond dimension the run was capped at (32, the only tested value)."""
+    max_bond_used: int
+    """The largest bond any row reached."""
+    n_sub: int
+    """Two-site TDVP substeps (sweep pairs) per 20 ns cell."""
+    interaction_range: int
+    """r_c: the MPO holds every pair with |i - j| <= r_c (N - 1: every pair)."""
+    dropped_tail_rad_per_us: float
+    """Σ Vᵢⱼ over the pairs beyond r_c, which the run leaves out."""
+    discarded_weight: tuple[float, ...]
+    """Per batch row, the summed weight the SVD truncations dropped: a diagnostic, not an error
+    bound or estimate (D64)."""
+    lanczos_residual: float
+    """The worst Lanczos residual estimate at a stop: above 1e-12 only when an exponential
+    reached m = 40, and then the run warned."""
+    cells: tuple[tuple[int, str, str | None], ...]
+    """Per batch row, (N, class, program): "A" or "B", and a tested program's name ("sweep",
+    "r1", "r2", "r3"; "constant" for class B), or None for other knots in the envelope."""
+    space: str = "tensor"
+
+
 @dataclass(frozen=True, eq=False)
 class EmulationReport:
     """How a run was done. Compares by identity."""
@@ -75,6 +101,9 @@ class EmulationReport:
     """The refusal codes the call bypassed, in the order it met them."""
     reason: str | None = None
     """The emulator's `unverified=` reason, when the call bypassed a refusal."""
+    tensor: TensorReport | None = None
+    """`space="tensor"`'s account (bond dimension, discarded weight, cells), None in the other
+    spaces (Stage 8.2)."""
 
     @property
     def engines(self) -> tuple[EngineInfo, ...]:
@@ -157,6 +186,13 @@ class EmulationReport:
             lines.append(f"  seed: {self.seed}")
         if self.certificate is not None:
             lines.append(f"  certificate: {self.certificate:.2e} ({self.gradient_mode})")
+        if self.tensor is not None:
+            weight = max(self.tensor.discarded_weight, default=0.0)
+            lines.append(
+                f"  tensor: bond_dim {self.tensor.bond_dim} (largest used "
+                f"{self.tensor.max_bond_used}), discarded weight up to {weight:.2e} (a "
+                "diagnostic)"
+            )
         lines.append(
             f"  {self.chunks} chunk(s){', checkpointed' if self.checkpointed else ''}, "
             f"{self.wall_seconds:.3f} s"

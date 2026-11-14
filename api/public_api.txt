@@ -40,7 +40,7 @@ cosmiq.Drive.__init__: method(global_drive, local_detuning=...)
 cosmiq.Drive.global_drive: field
 cosmiq.Drive.local_detuning: field=...
 cosmiq.Emulator: class
-cosmiq.Emulator.__init__: method(device=..., precision=..., method=..., backend=..., gradient=..., tol=..., samples_only=..., observable=..., max_memory=..., space=..., blockade=..., unverified=...)
+cosmiq.Emulator.__init__: method(device=..., precision=..., method=..., backend=..., gradient=..., tol=..., samples_only=..., observable=..., max_memory=..., space=..., blockade=..., unverified=..., bond_dim=...)
 cosmiq.Emulator.forward: method(schedule)
 cosmiq.Emulator.last_report: property
 cosmiq.Emulator.run: method(schedule, *, observables=..., shots=..., noise=..., trajectories=..., seed=..., spec=..., dt=..., keep_state=..., initial=...)
@@ -195,7 +195,7 @@ cosmiq.digital.DigitalProfile.t_cz: field
 cosmiq.digital.DigitalProfile.t_readout: field
 cosmiq.digital.profile: function(device)
 cosmiq.emulator.EmulationReport: class
-cosmiq.emulator.EmulationReport.__init__: method(device, torch_device, dt, n_cells, batch_size, trajectories, shots, shots_per_trajectory, effective_sample_size, noise_used, noise_unused, standard_error, calibration_id, seed, chunks, checkpointed, wall_seconds, notes, infos=..., verified=..., bypassed=..., reason=...)
+cosmiq.emulator.EmulationReport.__init__: method(device, torch_device, dt, n_cells, batch_size, trajectories, shots, shots_per_trajectory, effective_sample_size, noise_used, noise_unused, standard_error, calibration_id, seed, chunks, checkpointed, wall_seconds, notes, infos=..., verified=..., bypassed=..., reason=..., tensor=...)
 cosmiq.emulator.EmulationReport.all_notes: property
 cosmiq.emulator.EmulationReport.backend: property
 cosmiq.emulator.EmulationReport.batch_size: field
@@ -225,6 +225,7 @@ cosmiq.emulator.EmulationReport.seed: field
 cosmiq.emulator.EmulationReport.shots: field
 cosmiq.emulator.EmulationReport.shots_per_trajectory: field
 cosmiq.emulator.EmulationReport.standard_error: field
+cosmiq.emulator.EmulationReport.tensor: field=...
 cosmiq.emulator.EmulationReport.torch_device: field
 cosmiq.emulator.EmulationReport.trajectories: field
 cosmiq.emulator.EmulationReport.verified: field=...
@@ -233,7 +234,7 @@ cosmiq.emulator.EmulationResult: class
 cosmiq.emulator.EmulationResult.__init__: method(state, expectations, shots, report, *, probabilities=..., samples_only=...)
 cosmiq.emulator.EmulationResult.probabilities: method(*, allow_large=...)
 cosmiq.emulator.Emulator: class
-cosmiq.emulator.Emulator.__init__: method(device=..., precision=..., method=..., backend=..., gradient=..., tol=..., samples_only=..., observable=..., max_memory=..., space=..., blockade=..., unverified=...)
+cosmiq.emulator.Emulator.__init__: method(device=..., precision=..., method=..., backend=..., gradient=..., tol=..., samples_only=..., observable=..., max_memory=..., space=..., blockade=..., unverified=..., bond_dim=...)
 cosmiq.emulator.Emulator.forward: method(schedule)
 cosmiq.emulator.Emulator.last_report: property
 cosmiq.emulator.Emulator.run: method(schedule, *, observables=..., shots=..., noise=..., trajectories=..., seed=..., spec=..., dt=..., keep_state=..., initial=...)
@@ -388,6 +389,78 @@ cosmiq.program: function(register, drive_fn, parameters=...)
 cosmiq.project_: function(module, *, after=...)
 cosmiq.pwc: function(edges, values)
 cosmiq.pwl: function(times, values)
+cosmiq.qec.Code: class
+cosmiq.qec.Code.__init__: method(*args, **kwargs)
+cosmiq.qec.Code.circuit: method(noise, rounds)
+cosmiq.qec.Code.distance: property
+cosmiq.qec.Code.erasure_locations: method()
+cosmiq.qec.DEVICE_MAPPING: value
+cosmiq.qec.Decoder: class
+cosmiq.qec.Decoder.__init__: method(*args, **kwargs)
+cosmiq.qec.Decoder.decode: method(problem, detectors, erased)
+cosmiq.qec.Decoder.weight: method(problem, detectors, erased)
+cosmiq.qec.DecodingGraph: class
+cosmiq.qec.DecodingGraph.__init__: method(dem, erasure_edges=...)
+cosmiq.qec.DecodingGraph.all_pairs: method()
+cosmiq.qec.DecodingGraph.erased_edges: method(erased)
+cosmiq.qec.DecodingGraph.keys: method(edges)
+cosmiq.qec.DecodingGraph.network: method()
+cosmiq.qec.DecodingGraph.shortest: method(sources, zero=..., targets=...)
+cosmiq.qec.Erasure: class
+cosmiq.qec.Erasure.__init__: method(qubit, round, record)
+cosmiq.qec.Erasure.qubit: field
+cosmiq.qec.Erasure.record: field
+cosmiq.qec.Erasure.round: field
+cosmiq.qec.MatchingDecoder: class
+cosmiq.qec.MatchingDecoder.__init__: method(loss_aware)
+cosmiq.qec.MatchingDecoder.decode: method(problem, detectors, erased)
+cosmiq.qec.MatchingDecoder.graph: staticmethod(problem)
+cosmiq.qec.MatchingDecoder.solve: method(problem, detectors, erased)
+cosmiq.qec.MatchingDecoder.weight: method(problem, detectors, erased)
+cosmiq.qec.Noise: class
+cosmiq.qec.Noise.__init__: method(p, p_loss=..., p_measure=..., p_reset=..., p_idle=..., sources=...)
+cosmiq.qec.Noise.p: field
+cosmiq.qec.Noise.p_idle: field=...
+cosmiq.qec.Noise.p_loss: field=...
+cosmiq.qec.Noise.p_measure: field=...
+cosmiq.qec.Noise.p_reset: field=...
+cosmiq.qec.Noise.sources: field=...
+cosmiq.qec.Problem: class
+cosmiq.qec.Problem.__init__: method(circuit, erasures)
+cosmiq.qec.Problem.erased_mechanisms: method(erased)
+cosmiq.qec.Problem.erasure_map: property
+cosmiq.qec.Result: class
+cosmiq.qec.Result.__init__: method(code, distance, noise, decoder, shots, seed, logical_error_rate, sigma, heralds_per_shot, samples, predictions)
+cosmiq.qec.Result.code: field
+cosmiq.qec.Result.decoder: field
+cosmiq.qec.Result.distance: field
+cosmiq.qec.Result.failures: property
+cosmiq.qec.Result.heralds_per_shot: field
+cosmiq.qec.Result.logical_error_rate: field
+cosmiq.qec.Result.noise: field
+cosmiq.qec.Result.predictions: field
+cosmiq.qec.Result.samples: field
+cosmiq.qec.Result.seed: field
+cosmiq.qec.Result.shots: field
+cosmiq.qec.Result.sigma: field
+cosmiq.qec.Samples: class
+cosmiq.qec.Samples.__init__: method(detectors, observables, erased)
+cosmiq.qec.Samples.detectors: field
+cosmiq.qec.Samples.erased: field
+cosmiq.qec.Samples.observables: field
+cosmiq.qec.StimCode: class
+cosmiq.qec.StimCode.__init__: method(name, distance)
+cosmiq.qec.StimCode.circuit: method(noise, rounds)
+cosmiq.qec.StimCode.distance: property
+cosmiq.qec.StimCode.erasure_locations: method()
+cosmiq.qec.code: function(name, d)
+cosmiq.qec.decoder: function(name)
+cosmiq.qec.decoding_graph: function(circuit, erasures)
+cosmiq.qec.memory_experiment: function(code, d, noise, shots, decoder=..., seed=...)
+cosmiq.qec.noise_from_device: function(device)
+cosmiq.qec.register_code: function(name, factory)
+cosmiq.qec.register_decoder: function(name, factory)
+cosmiq.qec.sample: function(circuit, erasures, shots, seed=...)
 cosmiq.qiskit.EstimatorV2: class
 cosmiq.qiskit.EstimatorV2.__init__: method(*, device, register, noise=..., seed=..., trajectories=..., default_precision=..., max_memory=...)
 cosmiq.qiskit.SamplerV2: class

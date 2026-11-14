@@ -33,6 +33,7 @@ from cosmiq.emulator import (
 )
 from cosmiq.emulator._contracts import EngineOptions
 from cosmiq.emulator._report import UNVERIFIED_NOTE
+from emulator.test_density import EXIT_M_HEAVY
 
 REF = get("cosmiq-ref-1")
 F64 = torch.float64
@@ -158,6 +159,7 @@ def finite(tensor: torch.Tensor | None) -> bool:
 # --- exit 2a: each code bypassed (or held), and strict as at 99acc36 ------------------------
 
 
+@EXIT_M_HEAVY
 def test_dm_size_runs_every_observable_and_shots() -> None:
     """N = 13 under density_matrix, one rho row (trajectories=1, audit M3), on exit M's 2-cell
     program (the lead's amendment): density, correlation, probabilities and 100 shots."""

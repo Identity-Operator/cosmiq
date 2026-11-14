@@ -15,6 +15,7 @@ from cosmiq._errors import (
     EXIT_M,
     REFUSALS,
     STRICT,
+    TENSOR_HELD,
     Accepted,
     CapabilityRefusal,
     Checks,
@@ -34,6 +35,10 @@ FULL = {"DM_SIZE", "TRAJ_C64", "ENG_CPU"}
 """6c-2: the full space's codes the hatch opens, and nothing else there."""
 HELD = {"DM_GRAD_SIZE", "TRAJ_SIZE"}
 """6c-2: UNTESTED, but held hard by its exit M (the memory estimate below the measured peak)."""
+TENSOR = {"TN_SIZE", "TN_GRAD", "TN_BOND", "TN_DT"}
+"""8.2: UNTESTED, but held hard: no escape hatch for space='tensor' in v0.1 (the lead's ruling)."""
+HELD_TEXT = {EXIT_M: "no (exit M)", TENSOR_HELD: "no (v0.1)"}
+"""The docs table's Bypassable cell of a held code, by its reason."""
 BLOCKADE = {
     "BLK_SIZE",
     "BLK_CELL",
@@ -108,6 +113,21 @@ KINDS = {
     "API_NO_CUDA": "LIMIT",
     "DENSE_SIZE": "LIMIT",
     "PROBS_LARGE": "LIMIT",
+    "TN_REGISTER": "NOT_IMPLEMENTED",
+    "TN_SIZE": "UNTESTED",
+    "TN_PROGRAM": "NOT_IMPLEMENTED",
+    "TN_DRIVE": "NOT_IMPLEMENTED",
+    "TN_LEVEL": "NOT_IMPLEMENTED",
+    "TN_GRAD": "UNTESTED",
+    "TN_BOND": "UNTESTED",
+    "TN_DT": "UNTESTED",
+    "TN_DEVICE": "NOT_IMPLEMENTED",
+    "TN_PRECISION": "NOT_IMPLEMENTED",
+    "TN_NOISE": "NOT_IMPLEMENTED",
+    "TN_OPTIONS": "NOT_IMPLEMENTED",
+    "TN_PATH": "NOT_IMPLEMENTED",
+    "TN_LANCZOS": "INVALID",
+    "TN_TRUNCATION": "INVALID",
     "PL_UNVERIFIED": "MISUSE",
     "GE_UNVERIFIED": "MISUSE",
     "DIGITAL_SIZE": "LIMIT",
@@ -119,6 +139,9 @@ KINDS = {
     "LIB_MARGIN": "INVALID",
     "LIB_SIZE": "LIMIT",
     "LIB_CZ_GRAPH": "NOT_IMPLEMENTED",
+    "QEC_CODE": "NOT_IMPLEMENTED",
+    "QEC_DISTANCE": "LIMIT",
+    "QEC_CALIBRATION": "NOT_IMPLEMENTED",
 }
 """contracts C3's table, written out by hand: every code and its kind."""
 ALTERNATIVES = {
@@ -151,6 +174,13 @@ ALTERNATIVES = {
     "API_NO_CUDA": "device='cpu'",
     "DENSE_SIZE": "method='split'",
     "PROBS_LARGE": "allow_large=True",
+    "QEC_CODE": "qec.register_code",
+    "QEC_DISTANCE": "d=3 or d=5",
+    "QEC_CALIBRATION": "qec.Noise",
+    "TN_REGISTER": "space='full'",
+    "TN_DEVICE": "device='cpu'",
+    "TN_PRECISION": "precision='auto'",
+    "TN_PATH": "Emulator(space='tensor') here",
 }
 """contracts C3's alternative per hard code, as the fix names it."""
 DOCS = Path(__file__).resolve().parent.parent / "docs" / "emulator.md"
@@ -182,11 +212,11 @@ def test_failed_iff_measured_and_rule() -> None:
 
 
 def test_the_full_space_opens_three_untested_codes_and_holds_two() -> None:
-    for code in FULL | HELD:
+    for code in FULL | HELD | TENSOR:
         assert REFUSALS[code].kind == "UNTESTED"
-    assert {code for code, r in REFUSALS.items() if r.held} == HELD
-    for code in HELD:
-        assert REFUSALS[code].held == EXIT_M
+    assert {code for code, r in REFUSALS.items() if r.held} == HELD | TENSOR
+    for code in HELD | TENSOR:
+        assert REFUSALS[code].held == (EXIT_M if code in HELD else TENSOR_HELD)
         assert not REFUSALS[code].bypassable
     assert not hasattr(REFUSALS["DM_SIZE"], "deferred")  # no code is deferred after 6c-2
 
@@ -233,7 +263,7 @@ def test_the_docs_table_is_the_registry() -> None:
         refusal = REFUSALS[code]
         assert kind == refusal.kind, code
         if refusal.held:
-            assert bypassable == "no (exit M)", code
+            assert bypassable == HELD_TEXT[refusal.held], code
         else:
             assert bypassable == ("yes" if refusal.bypassable else "no"), code
 
@@ -453,6 +483,16 @@ def test_accepted_lets_through_only_its_codes() -> None:
         accepted.hit("TRAJ_C64")
     assert info.value.codes == ("TRAJ_C64",)
     assert STRICT == Accepted() == Accepted.of(())
+    # 6c-2 audit m1: a held or hard code in the set still raises (the set is trusted only for
+    # bypassable codes), so an `Accepted` built by hand can't open TRAJ_SIZE or DENSE_SIZE.
+    held = {"limit": 6, "what": "schedule", "atoms": 7}
+    opened = Accepted(frozenset({"TRAJ_SIZE", "DENSE_SIZE"}))
+    with pytest.raises(FormatRefusal) as shut:
+        opened.hit("TRAJ_SIZE", **held)
+    assert shut.value.codes == ("TRAJ_SIZE",)
+    with pytest.raises(FormatRefusal) as hard:
+        opened.hit("DENSE_SIZE", size=8192, limit=12, atoms=13)
+    assert hard.value.codes == ("DENSE_SIZE",)
     with pytest.raises(FormatRefusal) as strict:
         STRICT.hit("DM_SIZE", **DM_SIZE)
     assert str(strict.value) == DM_SIZE_TEXT

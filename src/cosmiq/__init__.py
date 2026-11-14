@@ -35,6 +35,7 @@ _LAZY = (
     "digital",
     "qiskit",
     "library",
+    "qec",
 )
 """Subpackages loaded on first use (`cq.formats.dumps(...)`), so `import cosmiq` stays cheap."""
 
@@ -50,6 +51,7 @@ if TYPE_CHECKING:  # so type checkers see the real modules behind `cq.formats` a
     from cosmiq import formats as formats
     from cosmiq import gradients as gradients
     from cosmiq import library as library
+    from cosmiq import qec as qec
     from cosmiq import qiskit as qiskit
     from cosmiq import remote as remote
     from cosmiq import results as results

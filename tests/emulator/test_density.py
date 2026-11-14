@@ -45,6 +45,13 @@ from reference import _lindblad
 F64, C128 = torch.float64, torch.complex128
 REF = get("cosmiq-ref-1")
 C6 = REF.species.c6
+EXIT_M_HEAVY = pytest.mark.skipif(
+    os.environ.get("COSMIQ_EXIT_M") != "1",
+    reason="exit M's N = 13 cell (6c-2; about 6.4 GB): opt in with COSMIQ_EXIT_M=1, which the "
+    "gate box sets (6c-2 audit m2)",
+)
+"""The two N = 13 cells (this file's exit M probe and test_unverified_full's 2a DM_SIZE row) run
+only when COSMIQ_EXIT_M=1: the gate box sets it, so every gate still runs them."""
 DT = REF.timing.clock_period
 OMEGA = 2 * math.pi
 T2 = {"coherence.t1_rydberg": 1.5, "coherence.dephasing_rate": 0.5}
@@ -775,6 +782,17 @@ def test_the_density_term() -> None:
         _engine.evolve(leaf, options(max_memory=budget, n_sub=40, order=2))
 
 
+class EstimateBelowPeakError(AssertionError):
+    """Exit M's known failure (6c-2): the measured peak above the engine's estimate. Its xfails
+    expect this exception only (audit m3), so any other failed rule fails the test."""
+
+
+def below(result: dict[str, Any], cfg: object) -> None:
+    """Raises `EstimateBelowPeakError` when the measured peak is above the engine's estimate."""
+    if result["measured"] > result["engine"]:
+        raise EstimateBelowPeakError((cfg, result))
+
+
 PROBE = r"""
 import json, os, sys, tempfile
 import torch
@@ -804,7 +822,13 @@ p = Problem(
     ),
 )
 options = EngineOptions(method="density_matrix", backend=cfg["backend"])
-gate = Accepted(frozenset(cfg.get("accepted", [])))  # exit M (6c-2): the bypassed sizes
+class Opened(Accepted):
+    # Exit M's probe only (6c-2): opens the codes it holds, held ones included, which
+    # `Accepted.hit` itself never does (audit m1), to measure past the held sizes.
+    def hit(self, code, **detail):
+        if code not in self.codes:
+            super().hit(code, **detail)
+gate = Opened(frozenset(cfg.get("accepted", [])))  # exit M (6c-2): the bypassed sizes
 def run():
     e = _engine.evolve(p, options, gate)
     loss = (_density.populations(e.state) * torch.arange(1 << atoms)).sum()
@@ -860,16 +884,19 @@ print(json.dumps({
         {"atoms": 6, "cells": 6, "batch": 2, "grad": True, "shared": True, "backend": "torch-kron"},
         {"atoms": 5, "cells": 6, "batch": 2, "grad": True, "shared": False, "backend": "torch-ref"},
         # Exit M (6c-2): at the bypassed sizes, the engine called with the code accepted.
-        {
-            "atoms": 13,
-            "cells": 2,
-            "batch": 1,
-            "grad": False,
-            "shared": True,
-            "backend": "torch-kron",
-            "accepted": ["DM_SIZE"],
-            "timeout": 1200,
-        },
+        pytest.param(
+            {
+                "atoms": 13,
+                "cells": 2,
+                "batch": 1,
+                "grad": False,
+                "shared": True,
+                "backend": "torch-kron",
+                "accepted": ["DM_SIZE"],
+                "timeout": 1200,
+            },
+            marks=EXIT_M_HEAVY,
+        ),
         pytest.param(
             {
                 "atoms": 11,
@@ -882,7 +909,7 @@ print(json.dumps({
             },
             marks=pytest.mark.xfail(
                 strict=True,
-                raises=AssertionError,
+                raises=EstimateBelowPeakError,
                 reason="exit M (6c-2) failed here: measured 1677800536 > engine 1610833088 "
                 "(n_sub 3; about one rho row, 67108864 B, missing), so DM_GRAD_SIZE is held "
                 "hard; the estimate's fix is a follow-up outside 6c-2",
@@ -893,9 +920,10 @@ print(json.dumps({
 def test_the_estimate_bounds_the_measured_peak(cfg: dict[str, Any]) -> None:
     """The torch allocator's peak (the profiler's memory events, OMP 1, not RSS) against the
     engine's estimate and the front end's. The last two cells are exit M of 6c-2: N = 13 forward
-    (DM_SIZE, passed) and N = 11 with a gradient (DM_GRAD_SIZE, failed: a strict xfail, so a fix
-    of the estimate shows), 2 cells, batch 1; the N = 13 cell may take twice its 10-minute
-    estimate before it's stopped."""
+    (DM_SIZE, passed) and N = 11 with a gradient (DM_GRAD_SIZE, failed: a strict xfail on
+    `EstimateBelowPeakError` alone, so a fix of the estimate shows and any other miss fails),
+    2 cells, batch 1; the N = 13 cell may take twice its 10-minute estimate before it's stopped,
+    and runs only with COSMIQ_EXIT_M=1 (6c-2 audit m2: the gate box sets it)."""
     out = subprocess.run(  # noqa: S603 (our own interpreter and code)
         [sys.executable, "-c", PROBE, json.dumps(cfg)],
         capture_output=True,
@@ -906,9 +934,9 @@ def test_the_estimate_bounds_the_measured_peak(cfg: dict[str, Any]) -> None:
     )
     result = json.loads(out.stdout.strip().splitlines()[-1])
     exit_m(cfg, result)
-    assert result["measured"] <= result["engine"], (cfg, result)
     if not cfg["grad"] or result["n_sub"] <= _memory.DENSITY_SUBSTEPS:
         assert result["engine"] <= result["front"], (cfg, result)
+    below(result, cfg)
 
 
 def exit_m(cfg: dict[str, Any], result: dict[str, Any]) -> None:

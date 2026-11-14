@@ -678,6 +678,8 @@ def _emulator(emulator: object) -> Emulator:
         raise TypeError(f"emulator must be a cq.Emulator, not {type(emulator).__name__}")
     if emulator.unverified is not None:  # its results would carry no provenance (6c-1, C6)
         refuse("PL_UNVERIFIED")
+    if emulator.space == "tensor":  # Stage 8.2: in this process, through Emulator.run only
+        refuse("TN_PATH", where="the PennyLane device")
     if emulator.samples_only:
         raise FormatError(
             "a samples-only Emulator starts every atom in g and returns no state, so it can't "

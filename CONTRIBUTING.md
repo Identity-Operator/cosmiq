@@ -23,6 +23,8 @@ tools/check_all.sh    # everything CI runs: format, lint, types, tests, coverage
 
 - **Tests** never use the network (`pytest-socket`), and every warning is an error.
 - **Coverage** must be 100% for every file, lines and branches (`tools/check_coverage.py`).
+- **Heavy cells:** the two N = 13 memory cells of 6c-2's exit M (about 6.4 GB each) run only with
+  `COSMIQ_EXIT_M=1`. The merge gate's box sets it, so every gate still runs them.
 - **Types**: `mypy --strict`.
 - **Style**: `ruff format` and `ruff check`.
 

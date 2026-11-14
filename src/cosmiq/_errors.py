@@ -6,7 +6,8 @@ and a kind (`Kind`). UNTESTED and FAILED refusals are *bypassable*: an
 `Emulator(..., unverified="reason")` warns and runs past them (the blockade codes of contracts
 C3.1 since 6c-1, and the full space's DM_SIZE, TRAJ_C64 and ENG_CPU since 6c-2), but for the
 ones `held` hard (DM_GRAD_SIZE and TRAJ_SIZE: 6c-2's exit M found the memory estimate below the
-measured peak above their tested sizes). Every other kind stays hard. A refusal is raised
+measured peak above their tested sizes; space="tensor"'s TN_SIZE, TN_GRAD, TN_BOND and TN_DT:
+no escape hatch in v0.1, Stage 8.2). Every other kind stays hard. A refusal is raised
 through one of three helpers:
 
 - `Checks`, one per call, collects the pre-run checks of either space: `hit` records a
@@ -15,7 +16,8 @@ through one of three helpers:
   unverified, when it returns them. An eager strict `Checks` (the full space's, 6c-2) raises a
   bypassable hit at once instead, as `refuse` would.
 - `Accepted`, the engine's gate (6c-2): the codes one call bypassed, from `Checks.close`; its
-  `hit` returns for those and raises any other, as `refuse` does. `STRICT` holds none.
+  `hit` returns for those that are bypassable and raises any other, as `refuse` does. `STRICT`
+  holds none.
 - `refuse` raises a hard code anywhere else: at construction, in the engines, in a backward
   pass.
 
@@ -123,6 +125,9 @@ EXIT_M = "exit M (6c-2): the memory estimate isn't a proven bound above the test
 torch allocator's peak was above the engine's estimate at density N = 11 with a gradient and at
 the trajectory gradient's N = 10 (notes/stage-6c2-build-report.md), so above their tested sizes
 nothing would stand between a call and the system's out-of-memory kill (D75(4))."""
+TENSOR_HELD = "no escape hatch for space='tensor' in v0.1"
+"""Why space="tensor"'s untested codes (TN_SIZE, TN_GRAD, TN_BOND, TN_DT) are held hard
+(Stage 8.2, contracts B2; the lead's ruling, 14 Nov)."""
 
 
 @dataclass(frozen=True)
@@ -146,8 +151,8 @@ class Refusal:
     record: str | None = None
     """The note or record behind it."""
     held: str | None = None
-    """Why an UNTESTED or FAILED code is held hard anyway (6c-2: `EXIT_M`); through an
-    unverified emulator its line ends with it."""
+    """Why an UNTESTED or FAILED code is held hard anyway (6c-2: `EXIT_M`; 8.2:
+    `TENSOR_HELD`); through an unverified emulator its line ends with it."""
 
     @property
     def bypassable(self) -> bool:
@@ -535,6 +540,99 @@ _TABLE: tuple[Refusal, ...] = (
         alternative="pass allow_large=True, or ask for density(), correlation() or "
         "projector(...) instead",
     ),
+    # --- space="tensor" (Stage 8.2, contracts B2): every code hard in v0.1 ---------------
+    Refusal(
+        "TN_REGISTER",
+        "NOT_IMPLEMENTED",
+        "space='tensor' runs a chain of atoms 4.8 µm apart (each within 0.01 µm of "
+        "Register.chain(n, 4.8)'s place, after a translation) with C6 = 5420158.53: {why}",
+        CapabilityError,
+        alternative="space='full'",
+    ),
+    Refusal(
+        "TN_SIZE",
+        "UNTESTED",
+        "space='tensor' runs only the chain lengths its exits tested ({tested}); this chain has "
+        "{n} atoms",
+        CapabilityError,
+        held=TENSOR_HELD,
+        record="the cells table (_tensor_cells.py)",
+    ),
+    Refusal("TN_PROGRAM", "NOT_IMPLEMENTED", "{where}{why}", CapabilityError),
+    Refusal(
+        "TN_DRIVE",
+        "NOT_IMPLEMENTED",
+        "{where}space='tensor' runs a global drive with φ = 0: {why}",
+        CapabilityError,
+        alternative="space='full'",
+    ),
+    Refusal(
+        "TN_LEVEL",
+        "NOT_IMPLEMENTED",
+        "space='tensor' returns density() and correlation() in expectation only, not {what}",
+        FormatError,
+        alternative="space='full'",
+    ),
+    Refusal("TN_GRAD", "UNTESTED", "{why}", CapabilityError, held=TENSOR_HELD),
+    Refusal(
+        "TN_BOND",
+        "UNTESTED",
+        "space='tensor' was tested at bond_dim {tested}, not {bond_dim!r}",
+        FormatError,
+        held=TENSOR_HELD,
+    ),
+    Refusal(
+        "TN_DT",
+        "UNTESTED",
+        "space='tensor' runs on 20 ns cells, as tested; dt must be None or 0.02, not {dt!r}",
+        FormatError,
+        held=TENSOR_HELD,
+    ),
+    Refusal(
+        "TN_DEVICE",
+        "NOT_IMPLEMENTED",
+        "space='tensor' runs on the CPU only, not on {device}",
+        CapabilityError,
+        alternative="device='cpu'",
+    ),
+    Refusal(
+        "TN_PRECISION",
+        "NOT_IMPLEMENTED",
+        "space='tensor' runs in complex128 only, so not precision='single'",
+        FormatError,
+        alternative="precision='auto' or 'double'",
+    ),
+    Refusal(
+        "TN_NOISE",
+        "NOT_IMPLEMENTED",
+        "space='tensor' runs noiseless, so not {what}",
+        FormatError,
+        alternative="space='full'",
+    ),
+    Refusal("TN_OPTIONS", "NOT_IMPLEMENTED", "space='tensor' {why}", FormatError),
+    Refusal(
+        "TN_PATH",
+        "NOT_IMPLEMENTED",
+        "space='tensor' runs only in this process, through Emulator.run, not through {where}",
+        FormatError,
+        alternative="run Emulator(space='tensor') here, or use space='full'",
+    ),
+    Refusal(
+        "TN_LANCZOS",
+        "INVALID",
+        "space='tensor' stopped a Lanczos exponential at m = 40 with its residual estimate "
+        "{residual!r}, above {limit!r} (about 20 times the worst recorded passing stop, 4.38e-11)",
+        RuntimeError,
+        alternative="space='full'",
+    ),
+    Refusal(
+        "TN_TRUNCATION",
+        "INVALID",
+        "space='tensor' dropped a summed weight of {weight!r} in its truncations, above w_max = "
+        "{limit!r} (a diagnostic, not an error bound or estimate)",
+        RuntimeError,
+        alternative="space='full'",
+    ),
     # --- MISUSE, registered so that the refusal names itself (contracts C2, C6) ------------
     Refusal(
         "PL_UNVERIFIED",
@@ -619,6 +717,30 @@ _TABLE: tuple[Refusal, ...] = (
         "{pairs}); the library builds maps on the CZ graph only, with no SWAPs",
         CapabilityError,
         alternative="interactions on the register's CZ pairs only",
+    ),
+    # --- QEC (Stage 8.4, notes/stage-8-contracts-a.md) ----------------------------------
+    Refusal(
+        "QEC_CODE",
+        "NOT_IMPLEMENTED",
+        "code {name} isn't built in or registered (codes: {available})",
+        CapabilityError,
+        alternative="code='surface' or 'repetition', or qec.register_code(name, factory)",
+    ),
+    Refusal(
+        "QEC_DISTANCE",
+        "LIMIT",
+        "{name} at d={d}, rounds={rounds}: the built-in codes are tested at d = 3 and 5 with "
+        "rounds = d only (exits Q1-Q4)",
+        CapabilityError,
+        alternative="d=3 or d=5, with rounds = d",
+    ),
+    Refusal(
+        "QEC_CALIBRATION",
+        "NOT_IMPLEMENTED",
+        "device {device} has no calibration value {key}, which qec.noise_from_device maps "
+        "(qec.DEVICE_MAPPING); a missing value is never taken as 0",
+        CapabilityError,
+        alternative="build qec.Noise(...) yourself",
     ),
 )
 
@@ -796,8 +918,10 @@ class Accepted:
         return cls(frozenset(hit.code for hit in hits))
 
     def hit(self, code: str, **detail: object) -> None:
-        """Returns for a code this call bypassed; raises any other as `refuse` would."""
-        if code in self.codes:
+        """Returns for a code this call bypassed; raises any other as `refuse` would. A held or
+        hard code raises even when the set holds it (6c-2 audit m1): the set is trusted only
+        for codes `unverified=` can open."""
+        if code in self.codes and REFUSALS[code].bypassable:
             return
         raise _error([_hit(code, detail)], False)
 

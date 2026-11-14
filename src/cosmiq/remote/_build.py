@@ -17,7 +17,7 @@ import numpy as np
 import numpy.typing as npt
 import torch
 
-from cosmiq._errors import FormatError
+from cosmiq._errors import FormatError, refuse
 from cosmiq._schedule import Schedule
 from cosmiq._version import __version__
 from cosmiq._wire import ScheduleData
@@ -216,7 +216,10 @@ BLOCKADE_LOCAL_ONLY = "blockade_local_only"
 
 def refuse_blockade(emulator: Emulator) -> None:
     """A job carries no `space` or `blockade`, so a session (remote or `local()`) would run the
-    full space without a word: `space="blockade"` is refused on every session path."""
+    full space without a word: `space="blockade"` is refused on every session path, and
+    `space="tensor"` by its code, TN_PATH (Stage 8.2)."""
+    if emulator.space == "tensor":
+        refuse("TN_PATH", where="a session's job (remote, local() or the virtual QPU)")
     if emulator.space != "full" or emulator.blockade is not None:
         raise RemoteError(
             f"space={emulator.space!r} runs only in this process, through Emulator.run: a "

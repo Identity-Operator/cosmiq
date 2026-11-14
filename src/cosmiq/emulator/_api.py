@@ -41,6 +41,7 @@ from cosmiq.emulator import (
     _noise,
     _provenance,
     _sampling,
+    _tensor_api,
     _trajectory,
 )
 from cosmiq.emulator._contracts import (
@@ -75,7 +76,7 @@ _METHODS = ("auto", "split", "krylov", "dense", "density_matrix")
 _BACKENDS = ("auto", "torch-ref", "torch-kron", "triton")
 _PRECISIONS = ("auto", "single", "double")
 _GRADIENTS = ("auto", "adjoint", "checkpoint", "none", "trajectory")
-_SPACES = ("full", "blockade")
+_SPACES = ("full", "blockade", "tensor")
 
 Noise = Literal["device", "hardware"] | NoiseModel | None
 
@@ -159,7 +160,10 @@ class Emulator(torch.nn.Module):
     - `observable`: what `forward` returns, so `nn.Sequential(program, emulator)` works;
     - `space`: "full" (the 2^N state space) or "blockade", the blockade fast mode: allowed
       only on the registers, programs and observables round 5 tested (docs/emulator.md),
-      everything else refused; `blockade="kings"` blockades the diagonals of a square lattice.
+      everything else refused; `blockade="kings"` blockades the diagonals of a square lattice;
+      or "tensor" (Stage 8.2), an MPS run by two-site TDVP, allowed only on the chains,
+      programs and sizes its exits tested (docs/emulator.md), everything else refused.
+    - `bond_dim`: space="tensor"'s bond dimension, None or 32 (the only tested value).
     - `unverified`: None, or the reason you run past refusals for lack of evidence (Stages 6c-1
       and 6c-2, docs/emulator.md "Unverified mode"): an untested or failed cell then warns
       (`cq.UnverifiedWarning`) and runs, and its report says `verified=False`. In
@@ -187,9 +191,10 @@ class Emulator(torch.nn.Module):
         samples_only: bool = False,
         observable: Observable | None = None,
         max_memory: int | None = None,
-        space: Literal["full", "blockade"] = "full",
+        space: Literal["full", "blockade", "tensor"] = "full",
         blockade: Literal["kings"] | None = None,
         unverified: str | None = None,
+        bond_dim: int | None = None,
     ) -> None:
         super().__init__()
         reason = _reason(unverified)
@@ -245,8 +250,13 @@ class Emulator(torch.nn.Module):
                 )
             elif blockade is not None:
                 raise FormatError("blockade= is for space='blockade'")
+            if space == "tensor":
+                _tensor_api.check_options(self.options, samples_only, bond_dim)
+            elif bond_dim is not None:
+                raise FormatError("bond_dim= is for space='tensor'")
         self.space = space
         self.blockade = blockade
+        self.bond_dim = bond_dim
         self.samples_only = samples_only
         self.observable = observable
         _provenance.built(self)
@@ -277,6 +287,7 @@ class Emulator(torch.nn.Module):
         self.__dict__.setdefault("_unverified", None)
         self.__dict__.setdefault("_unverified_site", None)
         self.__dict__.setdefault("_built_hits", ())  # an old pickle holds no unverified TRAJ_C64
+        self.__dict__.setdefault("bond_dim", None)  # a pickle from before space="tensor"
         self._last_report = None
         _provenance.built(self, "unpickled")
 
@@ -373,6 +384,21 @@ class Emulator(torch.nn.Module):
         """`run`'s and `vjp`'s call (6c-2 §1.3): the construction's stored hits first (§1.4),
         then the space's run, all with the call's `checks`."""
         checks.replay(self._built_hits)
+        if self.space == "tensor":
+            return _tensor_api.run(
+                self,
+                schedule,
+                observables=observables,
+                shots=shots,
+                noise=noise,
+                trajectories=trajectories,
+                seed=seed,
+                spec=spec,
+                dt=dt,
+                keep_state=keep_state,
+                initial=initial,
+                checks=checks,
+            )
         if self.space == "blockade":
             return _blockade_api.run(
                 self,
@@ -496,6 +522,8 @@ class Emulator(torch.nn.Module):
         Through an `Emulator(..., unverified=...)`, a call that bypasses a refusal warns
         (`cq.UnverifiedWarning`) and reports `verified=False` in `last_report`."""
         self._last_report = None
+        if self.space == "tensor":
+            refuse("TN_PATH", where="Emulator.vjp (the server side of a remote gradient)")
         if self.samples_only:
             raise FormatError("samples-only mode exposes no gradient, so no vjp")
         if self.options.gradient == "none":
@@ -582,6 +610,8 @@ class Emulator(torch.nn.Module):
             parts.append(f"space={self.space!r}")
         if self.blockade is not None:
             parts.append(f"blockade={self.blockade!r}")
+        if self.bond_dim is not None:
+            parts.append(f"bond_dim={self.bond_dim!r}")
         if self._unverified is not None:
             parts.append(f"unverified={self._unverified!r}")
         return ", ".join(parts)

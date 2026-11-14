@@ -1,0 +1,32 @@
+---
+features:
+  - |
+    QEC with atom loss in decoding (``cosmiq.qec``, docs/qec.md; the ``qec``
+    extra: Stim and networkx). ``qec.memory_experiment("surface", d=5,
+    noise=qec.Noise(p=1e-3, p_loss=0.01), shots=..., decoder="loss_aware")``
+    runs Stim's generated surface or repetition memory circuit at d = 3 or 5
+    with rounds = d. Circuit-level depolarising noise, readout and reset flips,
+    and atom loss as a heralded erasure on every qubit in every round. Decoding
+    is our own minimum-weight perfect matching (networkx's Dijkstra and blossom
+    algorithm): loss-blind, or loss-aware, where an erased location's edges
+    weigh 0 in that shot.
+  - |
+    Plug-in seams for later codes and decoders: the ``qec.Code`` and
+    ``qec.Decoder`` protocols, ``qec.register_code`` and
+    ``qec.register_decoder``. A decoder gets a neutral ``qec.Problem``: the
+    circuit, its undecomposed detector error model and an erasure map keyed by
+    error mechanism, so a code whose model isn't graphlike runs through it.
+    ``qec.noise_from_device`` maps cosmiq-ref-1's loss and preparation
+    calibration and its digital profile's gate and readout rates onto the noise
+    model. That mapping is a modelling choice, listed in
+    ``qec.DEVICE_MAPPING``, and not the device's QEC performance.
+  - |
+    New refusals, each by name: ``QEC_CODE`` (a code that isn't built in or
+    registered), ``QEC_DISTANCE`` (a built-in code at d other than 3 or 5, or
+    rounds other than d) and ``QEC_CALIBRATION`` (a device missing a calibration
+    value that ``noise_from_device`` maps; never taken as 0).
+other:
+  - |
+    Not built: persistent loss, leakage, qLDPC codes, BP or OSD decoders, a fast
+    decoder (ours is pure Python), QEC on the virtual
+    QPU. No novelty claim.

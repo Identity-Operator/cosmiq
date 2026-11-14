@@ -16,7 +16,7 @@ import os
 from fractions import Fraction
 from typing import Any
 
-import networkx as nx  # type: ignore[import-untyped]
+import networkx as nx  # type: ignore[import-untyped,unused-ignore]
 import numpy as np
 import pytest
 
