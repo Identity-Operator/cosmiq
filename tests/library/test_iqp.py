@@ -69,7 +69,7 @@ def test_the_cz_graph_is_the_profiles() -> None:
 
 
 def test_l7a_ten_maps_transpile_with_no_swaps() -> None:
-    rows = []
+    rows: list[dict[str, Any]] = []
     for name, fm in ten_maps():
         native = fm.transpiled
         n = len(fm.register)
@@ -104,7 +104,7 @@ def test_l7a_ten_maps_transpile_with_no_swaps() -> None:
 
 def test_l7b_the_exact_kernel_is_a_kernel() -> None:
     rng = np.random.default_rng(83072)
-    rows = []
+    rows: list[dict[str, Any]] = []
     for name, fm in ten_maps()[:4]:
         x = rng.uniform(0.0, 2 * math.pi, size=(8, fm.num_features))
         k = iqp.kernel(x, feature_map=fm).numpy()
@@ -125,7 +125,7 @@ def test_l7b_the_exact_kernel_is_a_kernel() -> None:
 
 def test_l7c_probabilities_equal_qiskits_statevector() -> None:
     rng = np.random.default_rng(83073)
-    rows = []
+    rows: list[dict[str, Any]] = []
     for name, fm in ten_maps():
         values: Any = None
         circuit = fm.circuit

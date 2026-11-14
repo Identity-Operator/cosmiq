@@ -42,7 +42,8 @@ def by_hand(reg: cq.Register, windows: npt.NDArray[np.float64], omega: float) ->
             detuning=cq.pwl(times, delta[:, columns]),
         ),
     ).to_target("cosmiq-ref-1")
-    return program()
+    schedule: cq.Schedule = program()
+    return schedule
 
 
 def test_l5_the_features_are_the_emulators_expectations() -> None:

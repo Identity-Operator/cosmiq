@@ -7,7 +7,7 @@ import math
 from fractions import Fraction
 from typing import Any
 
-import networkx as nx
+import networkx as nx  # type: ignore[import-untyped]
 import numpy as np
 import pytest
 
@@ -72,7 +72,7 @@ def test_postprocess_repairs_then_fills() -> None:
 def test_l2_postprocess_gives_maximal_independent_sets() -> None:
     """Exit L2: 10⁴ uniform random bitstrings on each of 20 seeded graphs."""
     rng = np.random.default_rng(83002)
-    rows = []
+    rows: list[dict[str, Any]] = []
     for k in range(20):
         if k < 10:
             n = int(rng.integers(8, 17))
@@ -114,7 +114,7 @@ def test_exact_size_and_counts_on_small_graphs() -> None:
 def test_l4_exact_mis_against_networkx() -> None:
     """Exit L4: 50 seeded graphs, n = 1-24, against networkx on the complement (test only)."""
     rng = np.random.default_rng(83004)
-    rows = []
+    rows: list[dict[str, Any]] = []
     for k in range(50):
         n = 24 if k < 10 else int(rng.integers(1, 25))
         g = random_graph(rng, n, float(rng.uniform(0.05, 0.7)))

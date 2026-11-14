@@ -15,7 +15,7 @@ import os
 from fractions import Fraction
 from typing import Any
 
-import networkx as nx
+import networkx as nx  # type: ignore[import-untyped]
 import numpy as np
 import pytest
 
@@ -47,7 +47,7 @@ def l3_graphs() -> list[tuple[cq.Register, Graph]]:
 def run_l3(noise: Any) -> list[dict[str, Any]]:
     emulator = cq.Emulator(gradient="none")
     control_rng = np.random.default_rng(SEED + 1)
-    rows = []
+    rows: list[dict[str, Any]] = []
     for k, (reg, g) in enumerate(l3_graphs()):
         result = emulator.run(mis.program(reg)(), shots=SHOTS, seed=SEED + 10 + k, noise=noise)
         assert result.shots is not None

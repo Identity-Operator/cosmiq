@@ -210,7 +210,7 @@ def report(bits: object, graph: Graph) -> Report:
     return Report(
         shots=int(x.shape[0]),
         mis_size=mis,
-        best_size=int(size[independent].max(initial=0)),
+        best_size=int(max(size[independent].tolist(), default=0)),
         independent=float(independent.mean()),
         maximal=float(maximal.mean()),
         maximum=float((independent & (size == mis)).mean()),

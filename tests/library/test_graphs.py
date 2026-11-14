@@ -50,7 +50,8 @@ def intended(family: str, rows: int, cols: int, mask: npt.NDArray[Any]) -> set[t
 
 
 def test_a_graph_holds_its_edges_once() -> None:
-    g = Graph(4, [(0, 1), (2, 1), (1, 0), (np.int64(3), 2)])
+    edges: list[Any] = [(0, 1), (2, 1), (1, 0), (np.int64(3), 2)]  # numpy ints too
+    g = Graph(4, edges)
     assert g.n == len(g) == 4
     assert g.edges == ((0, 1), (1, 2), (2, 3))
     assert g.adjacency.tolist() == [
@@ -187,7 +188,7 @@ def test_lattice_arguments_are_checked() -> None:
 def test_l1_lattices() -> None:
     """Exit L1: 30 seeded fillings (10 per family) of 4 x 4 lattices, N <= 16."""
     rng = np.random.default_rng(20261114)
-    rows = []
+    rows: list[dict[str, Any]] = []
     for family in ("kings", "square", "triangular"):
         for k in range(10):
             mask = rng.random((4, 4)) < rng.uniform(0.5, 1.0)
