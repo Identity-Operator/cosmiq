@@ -57,8 +57,10 @@ class EstimatorV2(BaseEstimatorV2):
         if session is not None:  # Stage 8.1b: the remote estimator
             from cosmiq.qiskit._remote import RemoteEstimatorV2
 
-            return super().__new__(RemoteEstimatorV2)
-        return super().__new__(cls)
+            remote: EstimatorV2 = super().__new__(RemoteEstimatorV2)
+            return remote
+        instance: EstimatorV2 = super().__new__(cls)
+        return instance
 
     def __init__(
         self,

@@ -24,7 +24,7 @@ there), and its result's `digital` block.
   here. The box uses that one seed as the simulator's root.
 - **The result** (`DigitalOutputs`): `outputs.digital.bits`, a `u1` ndarray [rows, shots,
   len(measured)] of read bits, and `vqpu.profile_version`. The shot clock is unchanged: the
-  site counts `shots_total = shots × rows` (`shots_total`).
+  site counts `shots_total = shots x rows` (`shots_total`).
 
 `rows(job)` and `shots_total(job)` read a job document (a dict) of either payload, for 7a-2's
 rehearsal and 8.5's caps.
@@ -118,7 +118,10 @@ class DigitalPayload(BaseModel):
 
     model_config = _JOB
     profile_version: str = Field(min_length=1, max_length=64)
-    register: list[list[float]] = Field(min_length=1, max_length=MAX_QUBITS)
+    atoms: list[list[float]] = Field(
+        alias="register", title="Register", min_length=1, max_length=MAX_QUBITS
+    )
+    """`register` on the wire (a field named so would shadow pydantic's `register`)."""
     qubits: int = Field(ge=1, le=MAX_QUBITS)
     parameters: int = Field(ge=0, le=MAX_PARAMETERS)
     ops: list[DigitalOp] = Field(max_length=MAX_OPS)
@@ -128,12 +131,12 @@ class DigitalPayload(BaseModel):
 
     @model_validator(mode="after")
     def _shape(self) -> "DigitalPayload":
-        if any(len(atom) != 2 for atom in self.register):
+        if any(len(atom) != 2 for atom in self.atoms):
             raise ValueError("register: each atom is [x, y], in µm")
-        if self.qubits > len(self.register):
+        if self.qubits > len(self.atoms):
             raise ValueError(
                 f"qubits: the circuit's {self.qubits} qubits are atoms of the register, which "
-                f"has {len(self.register)}"
+                f"has {len(self.atoms)}"
             )
         for k, op in enumerate(self.ops):
             if any(q >= self.qubits for q in op.qubits):
@@ -182,7 +185,7 @@ def check_job(job: Any) -> None:
     if job.shots * rows > MAX_SHOTS_TOTAL:
         raise ValueError(
             f"shots: {job.shots} shots on each of {rows} rows is above the {MAX_SHOTS_TOTAL} "
-            "shots a digital job may take in all (shots × rows)"
+            "shots a digital job may take in all (shots x rows)"
         )
     emulator = job.emulator.model_dump()
     if emulator != _jobs.VQPU_EMULATOR:
@@ -226,7 +229,7 @@ def rows(job: Mapping[str, Any]) -> int:
 
 
 def shots_total(job: Mapping[str, Any]) -> int:
-    """The shots the site's shot clock counts for a vQPU job: shots × rows, either payload."""
+    """The shots the site's shot clock counts for a vQPU job: shots x rows, either payload."""
     return int(job["shots"]) * rows(job)
 
 

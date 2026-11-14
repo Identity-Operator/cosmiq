@@ -30,8 +30,11 @@ from qiskit.quantum_info import SparsePauliOp  # noqa: E402
 import cosmiq as cq  # noqa: E402
 import cosmiq.remote._digital as box  # noqa: E402
 from cosmiq._errors import CapabilityRefusal, FormatError  # noqa: E402
+from cosmiq.digital._ir import Angle  # noqa: E402
+from cosmiq.emulator._noise import child_seed  # noqa: E402
 from cosmiq.formats import _canonical, _digital, _jobs, _ndarray  # noqa: E402
 from cosmiq.qiskit import EstimatorV2, SamplerV2, _remote  # noqa: E402
+from cosmiq.qiskit._convert import prepare  # noqa: E402
 from cosmiq.remote import RemoteError, _http, execute, local, session, verify  # noqa: E402
 from cosmiq.runtime import RefusedError, _env, _rehearse  # noqa: E402
 from qiskit_tests._circuits import PI, chain, h, random_native  # noqa: E402
@@ -50,7 +53,8 @@ def site(monkeypatch: pytest.MonkeyPatch) -> Iterator[DigitalSite]:
     monkeypatch.setenv("COSMIQ_INSECURE_HTTP_FOR_TESTS", "1")
     monkeypatch.delenv("COSMIQ_API_KEY", raising=False)
     monkeypatch.delenv("COSMIQ_URL", raising=False)
-    with DigitalSite() as fake:
+    fake = DigitalSite()
+    with fake:
         yield fake
 
 
@@ -75,7 +79,7 @@ def digital_job(**changes: Any) -> dict[str, Any]:
     reg = chain(2)
     qc, _ = circuit_8()
     r = _remote.remote(local(), reg, "cosmiq-ref-1", None, {})
-    program = _remote.prepare(qc, r.profile, r.positions, False).program
+    program = prepare(qc, r.profile, r.positions, False).program
     points = np.linspace(-1.0, 1.0, 16).reshape(2, 8)
     built = _remote.jobs(program, [0, 1], r, points, 10, None, 0)[0]
     for key, value in changes.items():
@@ -96,9 +100,11 @@ def test_the_payload_round_trips_and_its_rules_name_the_field() -> None:
     job = digital_job()
     text = cq.formats.dumps(job)
     assert json.loads(text) == job
-    assert _digital.rows(job) == 2 and _digital.shots_total(job) == 20
+    assert _digital.rows(job) == 2
+    assert _digital.shots_total(job) == 20
     payload = job["payload"]["digital"]
-    assert payload["seed"] is None and payload["parameters"] == 8
+    assert payload["seed"] is None
+    assert payload["parameters"] == 8
     angles = [a for op in payload["ops"] for a in op["angles"]]
     assert all(isinstance(a, dict) for a in angles)  # unbound: affine in the rows
 
@@ -148,9 +154,12 @@ def test_the_payload_round_trips_and_its_rules_name_the_field() -> None:
 
 def test_the_helpers_count_either_payload_and_chunk_by_the_cap() -> None:
     analog = {"shots": 7, "payload": {"schedule": {"rows": [[1.0]] * 3}}}
-    assert _digital.rows(analog) == 3 and _digital.shots_total(analog) == 21
-    assert _digital.chunk_rows(100) == 256 and _digital.chunk_rows(390) == 256
-    assert _digital.chunk_rows(391) == 255 and _digital.chunk_rows(1000) == 100
+    assert _digital.rows(analog) == 3
+    assert _digital.shots_total(analog) == 21
+    assert _digital.chunk_rows(100) == 256
+    assert _digital.chunk_rows(390) == 256
+    assert _digital.chunk_rows(391) == 255
+    assert _digital.chunk_rows(1000) == 100
     assert _digital.chunks(5, 1000) == [(0, 5)]
     assert _digital.chunks(250, 1000) == [(0, 100), (100, 200), (200, 250)]
 
@@ -158,10 +167,13 @@ def test_the_helpers_count_either_payload_and_chunk_by_the_cap() -> None:
 def test_a_digital_result_is_a_result_document() -> None:
     answer = execute(digital_job(), lease=LEASE)
     model = _jobs.result(answer)
-    assert model.outputs.digital is not None and model.reports == []
-    assert model.vqpu is not None and model.vqpu.profile_version == "1.0.0"
+    assert model.outputs.digital is not None
+    assert model.reports == []
+    assert model.vqpu is not None
+    assert model.vqpu.profile_version == "1.0.0"
     assert model.outputs.digital.bits.shape == [2, 10, 2]
-    assert answer["vqpu"]["shots_total"] == 20 and answer["warnings"] == []
+    assert answer["vqpu"]["shots_total"] == 20
+    assert answer["warnings"] == []
     assert answer["box"] == {"cosmiq": cq.__version__, "capabilities_version": "2.0.0"}
     assert "seed" not in json.dumps(answer["outputs"])
     broken = copy.deepcopy(answer)
@@ -232,10 +244,11 @@ def test_the_programs_angles_are_the_clients_dense_affine_ones() -> None:
         }
     )
     program = box.program(payload)
-    assert program.ops[0].angles[0] == _remote.Angle((0.0, 0.0, 2.0), 0.5)
+    assert program.ops[0].angles[0] == Angle((0.0, 0.0, 2.0), 0.5)
     zero = (0.0,) * 3
-    assert program.ops[1].angles == (_remote.Angle(zero, 1.0), _remote.Angle(zero, 0.25))
-    assert program.measures == {0: 0} and program.parameters == ("p0", "p1", "p2")
+    assert program.ops[1].angles == (Angle(zero, 1.0), Angle(zero, 0.25))
+    assert program.measures == {0: 0}
+    assert program.parameters == ("p0", "p1", "p2")
 
 
 # --- B1: unbound on the wire -----------------------------------------------------------------
@@ -250,7 +263,7 @@ def test_b1_a_binding_is_sent_unbound_the_circuit_once_per_job(
         raise AssertionError("assign_parameters was called: the binding left the client bound")
 
     monkeypatch.setattr(QuantumCircuit, "assign_parameters", unbound)
-    qc, theta = circuit_8()
+    qc, _ = circuit_8()
     values = np.random.default_rng(81).uniform(-PI, PI, size=(1000, 8))
     reg = chain(2)
     with qpu(site) as handle:
@@ -265,11 +278,15 @@ def test_b1_a_binding_is_sent_unbound_the_circuit_once_per_job(
         start = 256 * k
         rows = np.asarray(job["payload"]["digital"]["rows"])
         assert np.array_equal(rows, values[start : start + rows.shape[0]])  # as bound, exactly
-        assert job["payload"]["digital"]["seed"] is None and job["shots"] == 100
+        assert job["payload"]["digital"]["seed"] is None
+        assert job["shots"] == 100
     pub = result[0]
-    assert pub.data.meas.shape == (1000,) and pub.data.meas.num_shots == 100
-    assert pub.metadata["jobs"] == 4 and pub.metadata["seed"] is None
-    assert pub.metadata["profile_version"] == "1.0.0" and pub.metadata["target"] == REF
+    assert pub.data.meas.shape == (1000,)
+    assert pub.data.meas.num_shots == 100
+    assert pub.metadata["jobs"] == 4
+    assert pub.metadata["seed"] is None
+    assert pub.metadata["profile_version"] == "1.0.0"
+    assert pub.metadata["target"] == REF
 
 
 @pytest.mark.enable_socket
@@ -370,7 +387,8 @@ def test_b2_the_box_the_vqpu_local_and_the_local_sampler_agree_bitwise(site: Dig
         expected = counts(mine.run([pub], shots=shots).result()[0])
         here = SamplerV2(session=local(), device=device, register=reg, seed=seed)
         in_process = here.run([pub], shots=shots).result()[0]
-        assert in_process.metadata["jobs"] == 1 and in_process.metadata["seed"] == seed
+        assert in_process.metadata["jobs"] == 1
+        assert in_process.metadata["seed"] == seed
         site.lease_seed = seed  # the site's lease for the next job
         with qpu(site, f"vqpu:{device}") as handle:
             remote = SamplerV2(session=handle, register=reg).run([pub], shots=shots).result()[0]
@@ -395,11 +413,12 @@ def test_a_pub_of_several_jobs_seeds_job_k_from_its_root() -> None:
     whole = sampler.run([(qc, values)], shots=500).result()[0]  # 200 rows a job: 1 job
     assert whole.metadata["jobs"] == 1
     r = _remote.remote(local(), reg, "cosmiq-ref-1", 99, {})
-    program = _remote.prepare(qc, r.profile, r.positions, False).program
+    program = prepare(qc, r.profile, r.positions, False).program
     built = _remote.jobs(program, [0, 1], r, np.repeat(values, 50, axis=0), 1000, 99, 0)
     seeds = [job["payload"]["digital"]["seed"] for job in built]
-    assert seeds[0] == "99" and len(set(seeds)) == len(seeds) == 3
-    assert seeds[1] == str(_remote.child_seed(99, "digital-job", 1))
+    assert seeds[0] == "99"
+    assert len(set(seeds)) == len(seeds) == 3
+    assert seeds[1] == str(child_seed(99, "digital-job", 1))
     fresh = SamplerV2(session=local(), device="cosmiq-ref-1", register=reg)
     assert isinstance(fresh.run([(qc, values)], shots=10).result()[0].metadata["seed"], int)
 
@@ -411,7 +430,7 @@ def test_a_pub_of_several_jobs_seeds_job_k_from_its_root() -> None:
 @pytest.mark.allow_hosts(["127.0.0.1"])
 def test_b7_an_emu_session_is_refused_as_digital_target(site: DigitalSite) -> None:
     for target in ("emu:cpu", "emu:gpu"):
-        with session(target, max_minutes=5, api_key=KEY, url=site.url) as box_session:  # type: ignore[arg-type]
+        with session(target, max_minutes=5, api_key=KEY, url=site.url) as box_session:
             for kind in (SamplerV2, EstimatorV2):
                 with pytest.raises(CapabilityRefusal, match="DIGITAL_TARGET") as caught:
                     kind(session=box_session, register=chain(2))
@@ -423,7 +442,7 @@ def test_b7_an_emu_session_is_refused_as_digital_target(site: DigitalSite) -> No
 @pytest.mark.allow_hosts(["127.0.0.1"])
 def test_the_remote_primitives_check_their_arguments(site: DigitalSite) -> None:
     reg = chain(2)
-    with pytest.raises(TypeError, match="cq.remote session"):
+    with pytest.raises(TypeError, match=r"cq\.remote session"):
         SamplerV2(session=object(), register=reg)
     with pytest.raises(FormatError, match="noise= isn't taken"):
         SamplerV2(session=local(), device="cosmiq-ref-1", register=reg, noise=False)
@@ -461,11 +480,12 @@ def test_the_remote_primitives_check_their_arguments(site: DigitalSite) -> None:
         bad.h(0)
         with pytest.raises(CapabilityRefusal, match="DIGITAL_GATE"):
             sampler.run([bad])
-    with qpu(site, "vqpu:cosmiq-ref-1-future") as future:
-        with pytest.raises(CapabilityRefusal, match="DIGITAL_DEVICE"):
-            SamplerV2(session=future, register=reg)
+    future = qpu(site, "vqpu:cosmiq-ref-1-future")  # a vqpu:* session sends nothing yet
+    with pytest.raises(CapabilityRefusal, match="DIGITAL_DEVICE"):
+        SamplerV2(session=future, register=reg)
     direct = _remote.RemoteSamplerV2(session=local(), device="cosmiq-ref-1", register=reg)
-    assert isinstance(direct, SamplerV2) and site.posted() == []
+    assert isinstance(direct, SamplerV2)
+    assert site.posted() == []
 
 
 @pytest.mark.enable_socket
@@ -489,7 +509,7 @@ def test_a_result_that_isnt_a_digital_ones_is_refused() -> None:
     analog = copy.deepcopy(answer)
     del analog["outputs"]["digital"]
     analog["reports"] = [{"device": "cosmiq-ref-1", "dt": 0.004, "n_cells": 1, "wall_seconds": 0.0}]
-    with pytest.raises(FormatError, match="no outputs.digital"):
+    with pytest.raises(FormatError, match=r"no outputs\.digital"):
         _remote.bits([analog], 10, 2)
 
 
@@ -498,7 +518,8 @@ def test_a_circuit_without_measurements_returns_no_registers() -> None:
     qc.cz(0, 1)
     sampler = SamplerV2(session=local(), device="cosmiq-ref-1", register=chain(2), seed=1)
     pub = sampler.run([qc], shots=4).result()[0]
-    assert list(pub.data.keys()) == [] and pub.metadata["shots"] == 4
+    assert list(pub.data.keys()) == []
+    assert pub.metadata["shots"] == 4
 
 
 # --- the remote estimator ------------------------------------------------------------------
@@ -527,10 +548,14 @@ def test_the_remote_estimator_measures_qubit_wise_commuting_groups() -> None:
     exact = EstimatorV2(device="cosmiq-ref-1-ideal", register=reg)
     want = exact.run([(ghz(), observables)]).result()[0].data.evs
     evs, stds = pub.data.evs, pub.data.stds
-    assert pub.metadata["shots"] == 400 and pub.metadata["profile_version"] == "1.0.0"
-    assert evs[0] == 1.5 and stds[0] == 0.0  # eigenvalues: every shot agrees
-    assert evs[1] == 1.0 and stds[1] == 0.0
-    assert abs(evs[2] - want[2]) <= 5 * 0.05 and stds[2] > 0
+    assert pub.metadata["shots"] == 400
+    assert pub.metadata["profile_version"] == "1.0.0"
+    assert evs[0] == 1.5
+    assert stds[0] == 0.0  # eigenvalues: every shot agrees
+    assert evs[1] == 1.0
+    assert stds[1] == 0.0
+    assert abs(evs[2] - want[2]) <= 5 * 0.05
+    assert stds[2] > 0
     assert abs(evs[3] - want[3]) <= 5 * 0.05
     assert pub.metadata["jobs"] == len(_remote.groups(["ZZI", "IZZ", "XXX", "ZII", "YYX"])) == 3
 
@@ -542,11 +567,15 @@ def test_the_remote_estimator_runs_only_the_rows_a_group_needs() -> None:
     obs = [SparsePauliOp("Z"), SparsePauliOp("X")]
     estimator = EstimatorV2(session=local(), device="cosmiq-ref-1-ideal", register=chain(1))
     pub = estimator.run([(qc, obs, [[0.0], [PI / 2]])], precision=0.1).result()[0]
-    assert pub.data.evs.tolist() == [1.0, 1.0] and pub.data.stds.tolist() == [0.0, 0.0]
-    assert pub.metadata["jobs"] == 2 and pub.metadata["shots"] == 100
+    assert pub.data.evs.tolist() == [1.0, 1.0]
+    assert pub.data.stds.tolist() == [0.0, 0.0]
+    assert pub.metadata["jobs"] == 2
+    assert pub.metadata["shots"] == 100
     ident = estimator.run([(qc, SparsePauliOp.from_list([("I", 3.0)]), [0.0])]).result()[0]
-    assert ident.data.evs == 3.0 and ident.metadata["jobs"] == 0
-    assert ident.metadata["profile_version"] is None and ident.metadata["shots"] == 400
+    assert ident.data.evs == 3.0
+    assert ident.metadata["jobs"] == 0
+    assert ident.metadata["profile_version"] is None
+    assert ident.metadata["shots"] == 400
 
 
 @pytest.mark.enable_socket
@@ -559,7 +588,8 @@ def test_the_remote_estimators_precision_sets_its_shots(site: DigitalSite) -> No
         with pytest.raises(FormatError, match="above 0"):
             estimator.run([(QuantumCircuit(1), SparsePauliOp("Z"))], precision=0.0)
         pub = estimator.run([(QuantumCircuit(1), SparsePauliOp("Z"))]).result()[0]
-    assert pub.metadata["shots"] == 400 and pub.metadata["seed"] is None
+    assert pub.metadata["shots"] == 400
+    assert pub.metadata["seed"] is None
     assert site.posted()[0]["shots"] == 400
     assert abs(pub.data.evs - 1.0) <= 5 * math.sqrt(0.01 / 400) + 0.05  # readout errors enter
 
@@ -672,7 +702,8 @@ def test_b6_a_digital_job_in_a_rehearsal_is_refused_before_booking(
             job.result()
         assert caught.value.code == "REHEARSAL_DIGITAL"
         child = _rehearse.active()
-        assert child is not None and child.jobs == 0  # k unchanged
+        assert child is not None
+        assert child.jobs == 0  # k unchanged
         log = tmp_path / _rehearse.JOBS_FILE
         assert not log.exists() or _rehearse.read_log(log) == []  # no booking, no log line
     finally:

@@ -71,7 +71,7 @@ def run(job: JobDocument, digest: str, lease: object) -> dict[str, Any]:
             f"cosmiq that has profile {payload.profile_version}",
             {"device": device, "job": payload.profile_version, "box": profile.profile_version},
         )
-    atoms = len(payload.register)
+    atoms = len(payload.atoms)
     if max_atoms is not None and atoms > max_atoms:
         raise refused(
             "invalid_job",
@@ -79,7 +79,7 @@ def run(job: JobDocument, digest: str, lease: object) -> dict[str, Any]:
             "atoms the site allows); fix: fewer atoms",
             {"atoms": atoms, "max_atoms": max_atoms},
         )
-    positions = np.asarray(payload.register, dtype=np.float64)
+    positions = np.asarray(payload.atoms, dtype=np.float64)
     try:
         compiled = compile_program(program(payload), profile, positions, True)
     except CosmiqError as failure:

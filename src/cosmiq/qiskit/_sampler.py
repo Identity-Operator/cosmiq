@@ -98,8 +98,10 @@ class SamplerV2(BaseSamplerV2):
         if session is not None:  # Stage 8.1b: the remote sampler
             from cosmiq.qiskit._remote import RemoteSamplerV2
 
-            return super().__new__(RemoteSamplerV2)
-        return super().__new__(cls)
+            remote: SamplerV2 = super().__new__(RemoteSamplerV2)
+            return remote
+        instance: SamplerV2 = super().__new__(cls)
+        return instance
 
     def __init__(
         self,

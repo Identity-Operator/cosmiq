@@ -439,7 +439,7 @@ class RemoteEstimatorV2(EstimatorV2):
             column = {q: i for i, q in enumerate(measured)}
             for label in group.labels:
                 support = [column[q] for q, c in enumerate(reversed(label)) if c != "I"]
-                parity = np.bitwise_xor.reduce(got[:, :, support], axis=2)
+                parity = got[:, :, support].sum(axis=2) % 2
                 values = 1.0 - 2.0 * parity.mean(axis=1)
                 for i, row in enumerate(group.rows):
                     means[(row, label)] = float(values[i])
