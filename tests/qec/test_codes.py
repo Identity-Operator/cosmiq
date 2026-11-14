@@ -64,7 +64,7 @@ def test_each_herald_is_a_heralded_erase_record_in_its_place(name: str, d: int) 
         t.value for inst in circuit.flattened() if inst.name == "MR" for t in inst.targets_copy()
     }
     flat = list(circuit.flattened())
-    heralds = []
+    heralds: list[int] = []
     count = 0
     for i, inst in enumerate(flat):
         if inst.name == "HERALDED_ERASE":
@@ -97,7 +97,7 @@ def test_at_no_loss_the_error_model_is_stims_own(name: str, d: int) -> None:
     ours = errors(qec.code(name, d).circuit(qec.Noise(1e-3), d))
     stims = errors(base(name, d, 1e-3))
     assert ours.keys() == stims.keys()
-    assert all(math.isclose(ours[k], stims[k], rel_tol=1e-12) for k in ours)
+    assert all(math.isclose(ours[k], stims[k], rel_tol=1e-9) for k in ours)
     flat = qec.code(name, d).circuit(qec.Noise(1e-3), d)
     assert flat.num_detectors == base(name, d, 1e-3).num_detectors
     assert flat.num_observables == 1

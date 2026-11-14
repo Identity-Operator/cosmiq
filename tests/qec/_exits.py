@@ -313,7 +313,7 @@ def pilot(
     graded_shots: dict[tuple[str, int, float], int],
     pool_size: int | None = None,
 ) -> dict[str, Any]:
-    rows = []
+    rows: list[dict[str, Any]] = []
     for job in run([("pilot", c) for c in cells], pool_size):
         cell: Cell = job["cell"]
         ler = float(np.mean(job["loss_blind/prediction"] != job["samples"].observables[:, 0]))

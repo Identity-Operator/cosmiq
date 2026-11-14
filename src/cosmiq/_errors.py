@@ -624,14 +624,14 @@ _TABLE: tuple[Refusal, ...] = (
     Refusal(
         "QEC_CODE",
         "NOT_IMPLEMENTED",
-        "code {code} isn't built in or registered (codes: {available})",
+        "code {name} isn't built in or registered (codes: {available})",
         CapabilityError,
         alternative="code='surface' or 'repetition', or qec.register_code(name, factory)",
     ),
     Refusal(
         "QEC_DISTANCE",
         "LIMIT",
-        "{code} at d={d}, rounds={rounds}: the built-in codes are tested at d = 3 and 5 with "
+        "{name} at d={d}, rounds={rounds}: the built-in codes are tested at d = 3 and 5 with "
         "rounds = d only (exits Q1-Q4)",
         CapabilityError,
         alternative="d=3 or d=5, with rounds = d",

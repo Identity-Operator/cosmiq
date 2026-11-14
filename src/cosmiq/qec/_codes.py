@@ -24,7 +24,7 @@ class StimCode:
 
     def __init__(self, name: str, distance: int) -> None:
         if type(distance) is not int or distance not in DISTANCES:
-            refuse("QEC_DISTANCE", code=name, d=repr(distance), rounds="d")
+            refuse("QEC_DISTANCE", name=name, d=repr(distance), rounds="d")
         self.name = name
         self._distance = distance
 
@@ -37,7 +37,7 @@ class StimCode:
         """Stim's generated circuit at `noise`, with a heralded erasure on every qubit in every
         round. Only rounds = d is tested; any other is refused (`QEC_DISTANCE`)."""
         if type(rounds) is not int or rounds != self._distance:
-            refuse("QEC_DISTANCE", code=self.name, d=self._distance, rounds=repr(rounds))
+            refuse("QEC_DISTANCE", name=self.name, d=self._distance, rounds=repr(rounds))
         return self._build(noise)[0]
 
     def erasure_locations(self) -> tuple[Erasure, ...]:
@@ -78,5 +78,5 @@ def code(name: str, d: int) -> Code:
     """A code by name at distance d: "surface" or "repetition" (d = 3 or 5), or a registered
     one. Any other name is refused (`QEC_CODE`)."""
     if not isinstance(name, str) or name not in _CODES:
-        refuse("QEC_CODE", code=repr(name), available=", ".join(sorted(_CODES)))
+        refuse("QEC_CODE", name=repr(name), available=", ".join(sorted(_CODES)))
     return _CODES[name](d)

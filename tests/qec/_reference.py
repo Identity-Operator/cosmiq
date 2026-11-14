@@ -136,8 +136,9 @@ class RefGraph:
         pair, boundary = self.distances(zero)
 
         def group(d0: float, d1: float) -> tuple[float, int, float]:
-            best = min(d0, d1)
-            return best, int(d1 < d0), abs(d1 - d0)
+            d0, d1 = float(d0), float(d1)
+            gap = abs(d1 - d0) if math.isfinite(d0) and math.isfinite(d1) else math.inf
+            return min(d0, d1), int(d1 < d0), gap
 
         to_b = {i: group(*boundary[i]) for i in defects}
         to_p = {(i, j): group(*pair[i, j]) for i in defects for j in defects if i < j}
@@ -215,7 +216,9 @@ class RefGraph:
             raise RuntimeError("milp's edge set doesn't have the syndrome as its boundary")
         picked = np.flatnonzero(chosen)
         weight = float(sum(float(w[e]) for e in picked))
-        parity = int(np.bitwise_xor.reduce(self.mask[picked])) if picked.size else 0
+        parity = 0
+        for e in picked:
+            parity ^= int(self.mask[e])
         return weight, parity
 
 

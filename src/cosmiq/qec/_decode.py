@@ -26,9 +26,10 @@ SCALE = 2.0**40
 
 MODEL = {"decompose_errors": True, "approximate_disjoint_errors": True}
 """The error model's options. Stim asks for `approximate_disjoint_errors` to analyse
-`HERALDED_ERASE`: the erasure's I, X, Y, Z (1/4 each) are disjoint, and enter the model as
-independent X, Y and Z of probability p/4 each, the averaged erasure that sets the loss-blind
-weights."""
+`HERALDED_ERASE`, whose I, X, Y, Z (1/4 each) are disjoint cases: it enters the model averaged
+over the herald, as independent mechanisms under which a measurement flips with probability p/2
+(as on the box: HERALDED_ERASE(0.1) before M gives error(0.05)). That average sets the
+loss-blind weights."""
 
 Key = tuple[int, ...]
 """An edge's detectors, sorted: (u, v), or (u,) for an edge to the boundary."""
@@ -257,7 +258,7 @@ class MatchingDecoder:
             zero = graph.erased_edges(erased[shot]) if self.loss_aware else ()
             columns = [*(int(d) for d in defects), graph.boundary]
             if zero:
-                lengths, masks = graph.shortest(defects, zero, columns)
+                lengths, masks = graph.shortest(columns[:-1], zero, columns)
             else:
                 lengths, masks = graph.all_pairs()
                 lengths, masks = lengths[defects], masks[defects]
