@@ -82,7 +82,8 @@ class SamplerV2(BaseSamplerV2):
     - `noise`: the profile's Pauli trajectories and readout errors, or none.
     - `seed`: the root of every draw (None: a fresh one per pub, in its metadata).
     - `trajectories`: None for one per shot, else at most that many per parameter point.
-    - `max_memory`: the budget, in bytes, for the states that run together (default 2 GiB).
+    - `max_memory`: a planning budget in bytes for the states that run together, from a memory
+      model; not a bound on the process (default 2 GiB).
 
     Circuits must be native (`cosmiq.qiskit.target`), measured at the end only."""
 

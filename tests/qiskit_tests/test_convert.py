@@ -101,6 +101,22 @@ def test_a_clbit_written_twice_keeps_its_last_write_as_statevector_sampler() -> 
     assert a == b == {"00": 64}
 
 
+def _gate_after_overwrite(qc: QuantumCircuit) -> None:
+    """The audit's M1 circuit: clbit 0's overwrite must not make qubit 0 unread."""
+    qc.r(math.pi / 2, math.pi / 2, 0)
+    qc.measure(0, 0)
+    qc.measure(1, 0)
+    qc.r(-math.pi / 2, math.pi / 2, 0)
+    qc.measure(0, 1)
+
+
+def _measure_after_overwrite(qc: QuantumCircuit) -> None:
+    qc.r(math.pi / 2, math.pi / 2, 0)
+    qc.measure(0, 0)
+    qc.measure(1, 0)
+    qc.measure(0, 1)
+
+
 def _flow(qc: QuantumCircuit) -> None:
     qc.measure(0, 0)
     with qc.if_test((qc.clbits[0], 1)):
@@ -114,6 +130,8 @@ def _flow(qc: QuantumCircuit) -> None:
         (lambda qc: (qc.measure(0, 0), qc.measure(0, 1)), "a second measurement"),
         (lambda qc: qc.reset(0), "a reset"),
         (_flow, "control flow"),
+        (_gate_after_overwrite, "a gate after qubit 0's readout"),
+        (_measure_after_overwrite, "a second measurement after qubit 0's readout"),
     ],
 )
 def test_mid_circuit_measurement_reset_and_control_flow_are_refused(

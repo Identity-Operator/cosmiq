@@ -11,7 +11,8 @@ qiskit = pytest.importorskip("qiskit")
 pytestmark = pytest.mark.qiskit
 
 from qiskit import QuantumCircuit  # noqa: E402
-from qiskit.circuit import Parameter  # noqa: E402
+from qiskit.circuit import ClassicalRegister, Parameter  # noqa: E402
+from qiskit.primitives import StatevectorSampler  # noqa: E402
 from qiskit.quantum_info import SparsePauliOp  # noqa: E402
 
 import cosmiq as cq  # noqa: E402
@@ -80,6 +81,27 @@ def test_sampler_metadata_and_default_shots() -> None:
     assert capped.run([measured(bell())], shots=5).result()[0].metadata["trajectories"] == 5
     capped = SamplerV2(device="cosmiq-ref-1", register=REG, trajectories=3, seed=1)
     assert capped.run([measured(bell())], shots=5).result()[0].metadata["trajectories"] == 3
+
+
+def test_counts_strings_decode_as_statevector_samplers_on_asymmetric_outcomes() -> None:
+    """m1: X on qubit 0 of a 3-bit register reads "001"; two registers keep their own order."""
+    one = QuantumCircuit(3, 3)
+    one.r(math.pi, 0.0, 0)
+    one.measure([0, 1, 2], [0, 1, 2])
+    two = QuantumCircuit(3)
+    two.add_register(ClassicalRegister(2, "low"))
+    two.add_register(ClassicalRegister(1, "high"))
+    two.r(math.pi, 0.0, 0)
+    two.r(math.pi, 0.0, 2)
+    two.measure(0, 0)  # low[0] = 1
+    two.measure(1, 1)  # low[1] = 0
+    two.measure(2, 2)  # high[0] = 1
+    ours = SamplerV2(device="cosmiq-ref-1", register=chain(3), noise=False, seed=5)
+    theirs = StatevectorSampler(seed=5)
+    mine, ref = ours.run([one, two], shots=32).result(), theirs.run([one, two], shots=32).result()
+    assert mine[0].data.c.get_counts() == ref[0].data.c.get_counts() == {"001": 32}
+    assert mine[1].data.low.get_counts() == ref[1].data.low.get_counts() == {"01": 32}
+    assert mine[1].data.high.get_counts() == ref[1].data.high.get_counts() == {"1": 32}
 
 
 def test_sampler_parameter_shapes() -> None:

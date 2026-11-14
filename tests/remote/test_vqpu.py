@@ -81,6 +81,19 @@ def labels(answer: dict[str, Any], row: int = 0) -> np.ndarray[Any, Any]:
 # --- execute ---------------------------------------------------------------------------------
 
 
+def _leaves(node: Any) -> Iterator[tuple[str, Any]]:
+    """Every key and every leaf value of a JSON document, as ("key", k) and ("value", v)."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            yield "key", key
+            yield from _leaves(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _leaves(value)
+    else:
+        yield "value", node
+
+
 def test_a_vqpu_job_returns_shots_only_with_the_whitelist() -> None:
     answer = execute(vjob(shots=30), lease=LEASE)
     assert "error" not in answer, answer
@@ -105,9 +118,12 @@ def test_a_vqpu_job_returns_shots_only_with_the_whitelist() -> None:
         "shots_total": 30,
         "run_seconds": answer["run_seconds"],
     }
-    text = json.dumps(answer)
-    for internal in ("seed", "notes", "engines", "noise_used", "backend", "n_sub", "4242"):
-        assert internal not in text, internal
+    # Structurally, not as a substring: a float such as run_seconds may hold the digits 4242.
+    found = list(_leaves(answer))
+    keys = {item for kind, item in found if kind == "key"}
+    assert not keys & {"seed", "notes", "engines", "noise_used", "backend", "n_sub"}, keys
+    values = [item for kind, item in found if kind == "value" and not isinstance(item, float)]
+    assert not [v for v in values if v == 4242 or (isinstance(v, str) and "4242" in v)], "seed"
     parsed = _jobs.result(answer)  # a valid cosmiq.result/1
     assert parsed.vqpu is not None
     assert parsed.vqpu.shots_total == 30

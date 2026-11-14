@@ -53,6 +53,8 @@ SamplerV2(
   parameter point, shot j using trajectory j mod T. `noise=False`: the ideal state.
 - `seed`: every draw's root; the same seed gives the same counts whatever the chunking (exit A7).
   `None` draws a fresh root per pub, recorded in its metadata (`"seed"`).
+- `max_memory`: a planning budget for the states that run together, from a model of their
+  memory, not a bound on the process (see [digital.md](digital.md#sizes-memory-and-the-simulator)).
 - The metadata also records the device, `profile_version`, `noise`, the trajectories and the
   number of chunks.
 

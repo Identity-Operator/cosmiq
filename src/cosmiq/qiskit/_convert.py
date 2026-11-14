@@ -4,7 +4,8 @@
   anything else is refused (`DIGITAL_GATE`): transpile with `cosmiq.qiskit.target` first.
 - **Terminal measurement only:** a gate on a measured qubit, a second measurement of a qubit
   (readout is destructive), a reset or control flow is refused (`DIGITAL_MIDCIRCUIT`). A clbit
-  written twice keeps its last write, as Qiskit's `StatevectorSampler` does.
+  written twice keeps its last write, as Qiskit's `StatevectorSampler` does; its first qubit
+  still counts as read.
 - **Parameters stay unbound** until the simulator, each angle as Σₖ aₖθₖ + b over
   `circuit.parameters`. Anything else is refused (`DIGITAL_PARAM_EXPR`): an angle is affine when
   its derivative by every parameter is a real constant.
@@ -40,6 +41,7 @@ def convert(circuit: QuantumCircuit) -> Program:
     index = {parameter: k for k, parameter in enumerate(parameters)}
     ops: list[Op] = []
     measures: dict[int, int] = {}
+    measured: set[int] = set()  # every qubit read so far: a clbit's overwrite doesn't unread it
     for k, instruction in enumerate(circuit.data):
         operation: Any = instruction.operation
         name = operation.name
@@ -51,12 +53,13 @@ def convert(circuit: QuantumCircuit) -> Program:
         if isinstance(operation, Barrier):
             ops.append(Op("barrier", on))
             continue
-        read = set(measures.values()).intersection(on)
+        read = measured.intersection(on)
         if read:
             what = "a second measurement" if isinstance(operation, Measure) else "a gate"
             refuse("DIGITAL_MIDCIRCUIT", why=f"{where}: {what} after qubit {min(read)}'s readout")
         if isinstance(operation, Measure):
             measures[clbits[instruction.clbits[0]]] = on[0]
+            measured.add(on[0])
             continue
         kind = GATES.get(name)
         if kind is None or not isinstance(operation, kind):
