@@ -35,7 +35,7 @@ from cosmiq.digital._simulate import (
     sample_outcomes,
 )
 from cosmiq.formats import _jobs, _ndarray
-from cosmiq.formats._digital import AngleModel, DigitalPayload
+from cosmiq.formats._digital import DigitalAngle, DigitalPayload
 from cosmiq.formats._jobs import JobDocument
 
 
@@ -84,7 +84,8 @@ def run(job: JobDocument, digest: str, lease: object) -> dict[str, Any]:
         compiled = compile_program(program(payload), profile, positions, True)
     except CosmiqError as failure:
         raise refused("invalid_job", first_line(failure)) from None
-    points = np.asarray(payload.rows, dtype=np.float64).reshape(len(payload.rows), payload.parameters)
+    shape = (len(payload.rows), payload.parameters)
+    points = np.asarray(payload.rows, dtype=np.float64).reshape(shape)
     shots = int(job.shots or 1)  # 1..1000: the job's rules
     bits = sample(compiled, points, shots, root)
     spec = cached(device)
@@ -144,9 +145,9 @@ def program(payload: DigitalPayload) -> Program:
     return Program(payload.qubits, names, ops, measures)
 
 
-def _angle(angle: float | AngleModel, count: int) -> Angle:
+def _angle(angle: float | DigitalAngle, count: int) -> Angle:
     coeffs = [0.0] * count
-    if isinstance(angle, AngleModel):
+    if isinstance(angle, DigitalAngle):
         for k, a in zip(angle.index, angle.coeff, strict=True):
             coeffs[k] = a
         return Angle(tuple(coeffs), angle.const)

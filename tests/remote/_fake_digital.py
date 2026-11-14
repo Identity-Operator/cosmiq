@@ -14,7 +14,8 @@ from typing import Any
 
 from cosmiq.formats import _canonical
 
-from ._fake import FakeSite, _error
+from . import _fake
+from ._fake import FakeSite
 
 DISABLED = "Digital jobs on the virtual QPU are switched off on this site."
 
@@ -24,20 +25,24 @@ def is_digital(body: object) -> bool:
     return isinstance(payload, dict) and "digital" in payload
 
 
+class _DigitalHandler(_fake._Handler):
+    def _create_job(self, raw: bytes) -> tuple[int, dict[str, Any], dict[str, Any] | None]:
+        site = self.fake
+        off = isinstance(site, DigitalSite) and not site.digital_enabled
+        if off and is_digital(json.loads(raw)):
+            found = _fake._error("VQPU_DIGITAL_DISABLED", DISABLED, {"field": "payload.digital"})
+            return 400, found, None
+        return super()._create_job(raw)
+
+
 class DigitalSite(FakeSite):
     def __init__(self, **options: Any) -> None:
         super().__init__(**options)
         self.digital_enabled = True
         site = self
-        base: Any = self.server.RequestHandlerClass
 
-        class Handler(base):  # type: ignore[misc, valid-type]
-            def _create_job(self, raw: bytes) -> tuple[int, dict[str, Any], Any]:
-                if not site.digital_enabled and is_digital(json.loads(raw)):
-                    found = _error("VQPU_DIGITAL_DISABLED", DISABLED, {"field": "payload.digital"})
-                    return 400, found, None
-                created: tuple[int, dict[str, Any], Any] = super()._create_job(raw)
-                return created
+        class Handler(_DigitalHandler):
+            fake = site
 
         self.server.RequestHandlerClass = Handler
 

@@ -15,7 +15,7 @@ import json
 import math
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import numpy as np
 import pytest
@@ -28,19 +28,18 @@ from qiskit.circuit import ClassicalRegister, Parameter, QuantumRegister  # noqa
 from qiskit.quantum_info import SparsePauliOp  # noqa: E402
 
 import cosmiq as cq  # noqa: E402
+import cosmiq.remote._digital as box  # noqa: E402
 from cosmiq._errors import CapabilityRefusal, FormatError  # noqa: E402
 from cosmiq.formats import _canonical, _digital, _jobs, _ndarray  # noqa: E402
-from cosmiq.remote import RemoteError, _digital as box, _http, execute, local, session, verify  # noqa: E402
+from cosmiq.qiskit import EstimatorV2, SamplerV2, _remote  # noqa: E402
+from cosmiq.remote import RemoteError, _http, execute, local, session, verify  # noqa: E402
 from cosmiq.runtime import RefusedError, _env, _rehearse  # noqa: E402
-from cosmiq.qiskit import EstimatorV2, SamplerV2  # noqa: E402
-from cosmiq.qiskit import _remote  # noqa: E402
 from qiskit_tests._circuits import PI, chain, h, random_native  # noqa: E402
 
 from ._fake import KEY, PUBLIC, SIGNING  # noqa: E402
 from ._fake_digital import DigitalSite  # noqa: E402
 
-REF = "vqpu:cosmiq-ref-1"
-IDEAL = "vqpu:cosmiq-ref-1-ideal"
+REF: Final = "vqpu:cosmiq-ref-1"
 LEASE = {"seed": "4242", "max_atoms": 20}
 GOLDEN = Path(__file__).parent / "data" / "vqpu-receipt-golden.json"
 
@@ -217,6 +216,7 @@ def test_the_box_refuses_what_its_profile_and_lease_dont_allow() -> None:
 
 
 def test_the_programs_angles_are_the_clients_dense_affine_ones() -> None:
+    affine = {"const": 0.5, "index": [2], "coeff": [2.0]}
     payload = _digital.DigitalPayload.model_validate(
         {
             "profile_version": "1.0.0",
@@ -224,7 +224,7 @@ def test_the_programs_angles_are_the_clients_dense_affine_ones() -> None:
             "qubits": 1,
             "parameters": 3,
             "ops": [
-                {"gate": "rz", "qubits": [0], "angles": [{"const": 0.5, "index": [2], "coeff": [2.0]}]},
+                {"gate": "rz", "qubits": [0], "angles": [affine]},
                 {"gate": "r", "qubits": [0], "angles": [1, 0.25]},
             ],
             "measured": [0],
@@ -233,7 +233,8 @@ def test_the_programs_angles_are_the_clients_dense_affine_ones() -> None:
     )
     program = box.program(payload)
     assert program.ops[0].angles[0] == _remote.Angle((0.0, 0.0, 2.0), 0.5)
-    assert program.ops[1].angles == (_remote.Angle((0.0,) * 3, 1.0), _remote.Angle((0.0,) * 3, 0.25))
+    zero = (0.0,) * 3
+    assert program.ops[1].angles == (_remote.Angle(zero, 1.0), _remote.Angle(zero, 0.25))
     assert program.measures == {0: 0} and program.parameters == ("p0", "p1", "p2")
 
 
@@ -295,12 +296,13 @@ def test_b1_at_1000_shots_1000_rows_are_10_jobs_of_100(
 def b2_pubs() -> list[tuple[str, str, cq.Register, Any, int, int]]:
     """10 pubs: (name, device, register, pub, shots, seed); each fits one job."""
     rng = np.random.default_rng(8102)
-    out = []
+    out: list[tuple[str, str, cq.Register, Any, int, int]] = []
     t = Parameter("t")
     one = QuantumCircuit(1)
     one.r(t, 0.3, 0)
     one.measure_all()
-    out.append(("1q rows", "cosmiq-ref-1", chain(1), (one, np.linspace(0, PI, 5)), 200, 11))
+    angles = np.linspace(0, PI, 5).reshape(5, 1)
+    out.append(("1q rows", "cosmiq-ref-1", chain(1), (one, angles), 200, 11))
     bell = QuantumCircuit(2)
     h(bell, 0)
     h(bell, 1)
@@ -436,7 +438,7 @@ def test_the_remote_primitives_check_their_arguments(site: DigitalSite) -> None:
     with pytest.raises(CapabilityRefusal, match="DIGITAL_DEVICE"):
         SamplerV2(session=local(), device="cosmiq-ref-1-future", register=reg)
     with pytest.raises(TypeError, match="cosmiq Register"):
-        SamplerV2(session=local(), device="cosmiq-ref-1", register=[1, 2])
+        SamplerV2(session=local(), device="cosmiq-ref-1", register=[1, 2])  # type: ignore[arg-type]
     with pytest.raises(CapabilityRefusal, match="DIGITAL_SIZE"):
         SamplerV2(session=local(), device="cosmiq-ref-1", register=chain(17))
     with pytest.raises(ValueError, match="default_shots"):
@@ -486,9 +488,7 @@ def test_a_result_that_isnt_a_digital_ones_is_refused() -> None:
         _remote.bits([answer], 11, 2)
     analog = copy.deepcopy(answer)
     del analog["outputs"]["digital"]
-    analog["reports"] = [
-        {"device": "cosmiq-ref-1", "dt": 0.004, "n_cells": 1, "wall_seconds": 0.0}
-    ]
+    analog["reports"] = [{"device": "cosmiq-ref-1", "dt": 0.004, "n_cells": 1, "wall_seconds": 0.0}]
     with pytest.raises(FormatError, match="no outputs.digital"):
         _remote.bits([analog], 10, 2)
 
@@ -635,8 +635,6 @@ def test_verify_wants_a_digital_receipt_to_name_its_results_profile() -> None:
 
 @pytest.mark.enable_socket
 @pytest.mark.allow_hosts(["127.0.0.1"])
-@pytest.mark.enable_socket
-@pytest.mark.allow_hosts(["127.0.0.1"])
 def test_the_fake_sites_digital_receipt_verifies(site: DigitalSite) -> None:
     qc, _ = circuit_8()
     with qpu(site) as handle:
@@ -654,7 +652,8 @@ def test_the_fake_sites_digital_receipt_verifies(site: DigitalSite) -> None:
 def test_b6_a_digital_job_in_a_rehearsal_is_refused_before_booking(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    status = cq.remote.TargetStatus(REF, "online", 0, None, "c/1", 2.0, 2.0, 20, ())
+    calibration = "cosmiq-ref-1/2026-11-14T00:00Z"
+    status = cq.remote.TargetStatus(REF, "online", 0, None, calibration, 2.0, 2.0, 20, ())
     found = _rehearse.snapshot_of(status, REF)
     (tmp_path / _env.SNAPSHOT_FILE).write_bytes(_rehearse._json(found.document()))
     monkeypatch.setenv(_env.RUNTIME, "local")

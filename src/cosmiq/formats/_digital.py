@@ -67,7 +67,7 @@ Qubit = Annotated[int, Field(ge=0, lt=MAX_QUBITS)]
 Seed = Annotated[str, StringConstraints(pattern=r"^(0|[1-9][0-9]{0,18})$")]
 
 
-class AngleModel(BaseModel):
+class DigitalAngle(BaseModel):
     """b + Σ coeff[i]·row[index[i]]: indices increasing, coefficients non-zero."""
 
     model_config = _JOB
@@ -76,7 +76,7 @@ class AngleModel(BaseModel):
     coeff: list[float] = Field(max_length=MAX_PARAMETERS)
 
     @model_validator(mode="after")
-    def _terms(self) -> "AngleModel":
+    def _terms(self) -> "DigitalAngle":
         if len(self.index) != len(self.coeff):
             raise ValueError("an angle's index and coeff have one entry each per term")
         if any(a >= b for a, b in zip(self.index, self.index[1:], strict=False)):
@@ -91,13 +91,13 @@ def _angle_kind(value: Any) -> str:
 
 
 Angle = Annotated[
-    Annotated[float, Tag("number")] | Annotated[AngleModel, Tag("affine")],
+    Annotated[float, Tag("number")] | Annotated[DigitalAngle, Tag("affine")],
     Discriminator(_angle_kind),
 ]
 """A number, or an affine form: only the one it looks like is checked, so its error is named."""
 
 
-class OpModel(BaseModel):
+class DigitalOp(BaseModel):
     """One native op: its gate, its qubits and its angles."""
 
     model_config = _JOB
@@ -106,11 +106,8 @@ class OpModel(BaseModel):
     angles: list[Angle] = Field(default_factory=list, max_length=2)
 
     @model_validator(mode="after")
-    def _arity(self) -> "OpModel":
-        if self.gate == "barrier":
-            want = (len(self.qubits), 0)
-        else:
-            want = ARITY[self.gate]
+    def _arity(self) -> "DigitalOp":
+        want = (len(self.qubits), 0) if self.gate == "barrier" else ARITY[self.gate]
         if (len(self.qubits), len(self.angles)) != want:
             raise ValueError(f"a {self.gate} op takes {want[0]} qubit(s) and {want[1]} angle(s)")
         return self
@@ -124,7 +121,7 @@ class DigitalPayload(BaseModel):
     register: list[list[float]] = Field(min_length=1, max_length=MAX_QUBITS)
     qubits: int = Field(ge=1, le=MAX_QUBITS)
     parameters: int = Field(ge=0, le=MAX_PARAMETERS)
-    ops: list[OpModel] = Field(max_length=MAX_OPS)
+    ops: list[DigitalOp] = Field(max_length=MAX_OPS)
     measured: list[Qubit] = Field(max_length=MAX_QUBITS)
     rows: list[list[float]] = Field(min_length=1, max_length=MAX_ROWS)
     seed: Seed | None = None
@@ -141,14 +138,13 @@ class DigitalPayload(BaseModel):
         for k, op in enumerate(self.ops):
             if any(q >= self.qubits for q in op.qubits):
                 raise ValueError(f"ops[{k}]: a qubit is outside the circuit's {self.qubits}")
-            for angle in op.angles:
-                if isinstance(angle, AngleModel) and any(i >= self.parameters for i in angle.index):
-                    raise ValueError(
-                        f"ops[{k}]: an angle names a parameter outside the rows' {self.parameters}"
-                    )
-        if any(q >= self.qubits for q in self.measured) or len(set(self.measured)) != len(
-            self.measured
-        ):
+            named = [i for a in op.angles if isinstance(a, DigitalAngle) for i in a.index]
+            if any(i >= self.parameters for i in named):
+                raise ValueError(
+                    f"ops[{k}]: an angle names a parameter outside the rows' {self.parameters}"
+                )
+        distinct = len(set(self.measured)) == len(self.measured)
+        if not distinct or any(q >= self.qubits for q in self.measured):
             raise ValueError(f"measured: distinct qubits of the circuit's {self.qubits}")
         bad = next((i for i, row in enumerate(self.rows) if len(row) != self.parameters), None)
         if bad is not None:
@@ -200,7 +196,7 @@ def check_job(job: Any) -> None:
         )
 
 
-class BitsModel(BaseModel):
+class DigitalBits(BaseModel):
     """A `u1` ndarray of read bits, [rows, shots, measured qubits]."""
 
     model_config = _RESULT
@@ -209,7 +205,7 @@ class BitsModel(BaseModel):
     b64: str
 
     @model_validator(mode="after")
-    def _fits(self) -> "BitsModel":
+    def _fits(self) -> "DigitalBits":
         _ndarray.raw({"dtype": self.dtype, "shape": self.shape, "b64": self.b64})
         return self
 
@@ -218,7 +214,7 @@ class DigitalOutputs(BaseModel):
     """A digital result's `outputs.digital`."""
 
     model_config = _RESULT
-    bits: BitsModel
+    bits: DigitalBits
 
 
 def rows(job: Mapping[str, Any]) -> int:

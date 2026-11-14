@@ -63,8 +63,9 @@ class EstimatorV2(BaseEstimatorV2):
     def __init__(
         self,
         *,
-        device: str,
+        device: str | None = None,
         register: Register,
+        session: object = None,
         noise: bool = False,
         seed: int | None = None,
         trajectories: int = 4096,

@@ -169,7 +169,7 @@ def jobs(
     """The jobs of these rows, each with the circuit once and one chunk of rows. `first` is the
     pub's number of the first job: `local()`'s job k runs on `seed` for k = 0, else on
     `child_seed(seed, "digital-job", k)`."""
-    out = []
+    out: list[dict[str, Any]] = []
     for k, (start, stop) in enumerate(_digital.chunks(points.shape[0], shots), start=first):
         own = None if seed is None else (seed if k == 0 else child_seed(seed, "digital-job", k))
         out.append(
@@ -196,7 +196,11 @@ def jobs(
 
 def vqpu_shots(shots: object) -> int:
     """Shots a row, 1 to 1,000: FormatError otherwise."""
-    if isinstance(shots, bool) or not isinstance(shots, int) or not 1 <= shots <= _digital.MAX_SHOTS:
+    if (
+        isinstance(shots, bool)
+        or not isinstance(shots, int)
+        or not 1 <= shots <= _digital.MAX_SHOTS
+    ):
         raise FormatError(
             f"a remote digital run takes 1 to {_digital.MAX_SHOTS} shots per row (each shot its "
             f"own trajectory), not {shots!r}"
@@ -207,7 +211,7 @@ def vqpu_shots(shots: object) -> int:
 def bits(results: Sequence[dict[str, Any]], shots: int, columns: int) -> npt.NDArray[np.bool_]:
     """The read bits of a pub's jobs, rows in order: [rows, shots, columns]. FormatError when a
     result isn't a digital one of this shape."""
-    parts = []
+    parts: list[npt.NDArray[np.bool_]] = []
     for doc in results:
         model = _jobs.result(doc)
         block = model.outputs.digital
@@ -248,7 +252,7 @@ class RemoteSamplerV2(SamplerV2):
         """Converts and checks every pub and builds its jobs now (refusals raise here); the job
         sends them and reads the bits."""
         r = self._remote
-        work = []
+        work: list[tuple[SamplerPub, Program, list[int], list[dict[str, Any]], int | None]] = []
         for pub in pubs:
             coerced = SamplerPub.coerce(pub, self._default_shots if shots is None else shots)
             count = vqpu_shots(int(coerced.shots))
@@ -256,9 +260,8 @@ class RemoteSamplerV2(SamplerV2):
             clbits = sorted(program.measures)
             measured = [program.measures[c] for c in clbits]
             rows = math.prod(coerced.shape)
-            points = np.asarray(
-                coerced.parameter_values.as_array(coerced.circuit.parameters), np.float64
-            ).reshape(rows, len(program.parameters))
+            values = coerced.parameter_values.as_array(coerced.circuit.parameters)
+            points = np.asarray(values, np.float64).reshape(rows, len(program.parameters))
             seed = seed_or_random(r.seed) if r.local else None
             built = jobs(program, measured, r, points, count, seed, 0)
             work.append((coerced, program, clbits, built, seed))
@@ -285,7 +288,7 @@ class RemoteSamplerV2(SamplerV2):
         got = bits(results, shots, len(clbits))
         rows = got.shape[0]
         column = {clbit: i for i, clbit in enumerate(clbits)}
-        data = {}
+        data: dict[str, BitArray] = {}
         for name, members in program.registers:
             out = np.zeros((rows, shots, len(members)), dtype=bool)
             for i, clbit in enumerate(members):
@@ -426,7 +429,7 @@ class RemoteEstimatorV2(EstimatorV2):
     ) -> PubResult:
         r = self._remote
         means: dict[tuple[int, str], float] = {}
-        profile = None
+        profile: str | None = None
         count = 0
         for group, built, measured in plan:
             results = r.session._send_all(built)

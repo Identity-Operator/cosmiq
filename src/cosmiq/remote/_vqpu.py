@@ -303,7 +303,8 @@ def _verify(
         dict(result), signed=True
     ) != receipt.get("result_digest"):
         raise _bad("the receipt's result_digest isn't the digest of the view's result")
-    digital = sent is not None and isinstance(sent.get("payload"), Mapping) and "digital" in sent["payload"]
+    payload = None if sent is None else sent.get("payload")
+    digital = isinstance(payload, Mapping) and "digital" in payload
     if digital or "profile_version" in receipt:  # Stage 8.1b (B5): a digital job's profile
         block = result.get("vqpu")
         ran = block.get("profile_version") if isinstance(block, Mapping) else None

@@ -54,9 +54,11 @@ class Setup:
     max_memory: int
 
 
-def setup(device: str, register: Register, noise: bool, seed: int | None, max_memory: int) -> Setup:
-    """Checks a primitive's arguments: the device's profile (`DIGITAL_DEVICE`), the register
-    (`DIGITAL_SIZE` above 16 atoms), and the types and ranges of the rest."""
+def setup(
+    device: str | None, register: Register, noise: bool, seed: int | None, max_memory: int
+) -> Setup:
+    """Checks a primitive's arguments: the device's profile (`DIGITAL_DEVICE`, None included),
+    the register (`DIGITAL_SIZE` above 16 atoms), and the types and ranges of the rest."""
     profile = load(device)
     if not isinstance(register, Register):
         raise TypeError(f"register must be a cosmiq Register, not {type(register).__name__}")
@@ -66,7 +68,7 @@ def setup(device: str, register: Register, noise: bool, seed: int | None, max_me
     if seed is not None:
         whole(seed, "seed", 0)
     whole(max_memory, "max_memory", 1)
-    return Setup(device, profile, register.positions, noise, seed, max_memory)
+    return Setup(profile.device, profile, register.positions, noise, seed, max_memory)
 
 
 def whole(value: object, name: str, low: int) -> None:
@@ -102,8 +104,9 @@ class SamplerV2(BaseSamplerV2):
     def __init__(
         self,
         *,
-        device: str,
+        device: str | None = None,
         register: Register,
+        session: object = None,
         noise: bool = True,
         seed: int | None = None,
         trajectories: int | None = None,
