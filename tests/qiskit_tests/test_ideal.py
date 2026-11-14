@@ -150,7 +150,7 @@ def a3_pubs() -> tuple[list[Any], list[Any]]:
     fixed = random_native(3, 6, np.random.default_rng(303), chain(3))
     rng = np.random.default_rng(30)
     shapes = [(), (1,), (3,), (2, 3), (4, 1), (2, 1, 2), (5,), (1, 1)]
-    samplers = []
+    samplers: list[Any] = []
     for i, shape in enumerate(shapes):
         values = rng.uniform(-3, 3, size=(*shape, 2))
         samplers.append((measured(qc, [2, 0, 1]), values, 10 + i))
@@ -164,7 +164,7 @@ def a3_pubs() -> tuple[list[Any], list[Any]]:
     # observables of shape (), (2,) and (2, 1), each with binding shapes it broadcasts with
     pairs = [(0, ()), (1, (1,)), (2, (3,)), (0, (2, 3)), (1, (4, 1)), (2, (2, 1, 2)), (0, (5,))]
     pairs.append((1, (1, 1)))
-    estimators = []
+    estimators: list[Any] = []
     for k, shape in pairs:
         estimators.append((qc, observables[k], rng.uniform(-3, 3, size=(*shape, 2))))
     for i in range(7):

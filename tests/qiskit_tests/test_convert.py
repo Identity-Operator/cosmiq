@@ -2,6 +2,7 @@
 table raised by its case, through the public primitives."""
 
 import math
+from typing import Any
 
 import pytest
 
@@ -21,11 +22,11 @@ from cosmiq.qiskit._convert import convert  # noqa: E402
 REG = cq.Register.chain(3, 5.0)
 
 
-def refused(qc: QuantumCircuit, register: cq.Register = REG) -> str:
-    """The single code a sampler run refuses `qc` with."""
+def refused(pub: Any, register: cq.Register = REG) -> str:
+    """The single code a sampler run refuses `pub` (a circuit, or a pub) with."""
     sampler = SamplerV2(device="cosmiq-ref-1", register=register, noise=False, seed=1)
     with pytest.raises(CapabilityRefusal) as caught:
-        sampler.run([qc])
+        sampler.run([pub])
     (code,) = caught.value.codes
     return code
 
@@ -169,7 +170,7 @@ def test_a8_every_code_is_raised_by_its_case() -> None:
     raised.add(refused(far))
     expr = QuantumCircuit(3)
     expr.rz(Parameter("t") ** 2, 0)
-    raised.add(refused(expr))
+    raised.add(refused((expr, [0.5])))
     with pytest.raises(CapabilityRefusal) as caught:
         EstimatorV2(device="cosmiq-ref-1-future", register=REG)
     raised |= set(caught.value.codes)

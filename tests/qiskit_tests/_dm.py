@@ -120,7 +120,7 @@ def unitary(gate: Gate) -> Matrix:
 
 def embed(ops: dict[int, Matrix], n: int) -> Matrix:
     """One-qubit matrices on their qubits, the identity elsewhere (qubit 0 the lowest bit)."""
-    out = np.ones((1, 1), dtype=np.complex128)
+    out: Matrix = np.ones((1, 1), dtype=np.complex128)
     for q in reversed(range(n)):
         out = np.kron(out, ops.get(q, I2))
     return out

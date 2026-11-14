@@ -175,4 +175,4 @@ def clbit_ints(data: Any, qc: Any) -> npt.NDArray[np.int64]:
 def tvd(samples: npt.NDArray[np.int64], probs: dict[int, float]) -> float:
     keys, counts = np.unique(samples, return_counts=True)
     seen = dict(zip(keys.tolist(), (counts / samples.size).tolist(), strict=True))
-    return 0.5 * sum(abs(seen.get(k, 0.0) - probs.get(k, 0.0)) for k in set(seen) | set(probs))
+    return float(0.5 * sum(abs(seen.get(k, 0.0) - probs.get(k, 0.0)) for k in set(seen) | set(probs)))

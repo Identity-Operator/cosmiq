@@ -254,7 +254,9 @@ def z_score(a: npt.NDArray[np.bool_], b: npt.NDArray[np.bool_]) -> float:
 @on_the_box
 def test_a5b_exit() -> None:
     pytest.importorskip("stim")
-    shots, rows, misses = 100_000, [], []
+    shots = 100_000
+    rows: list[dict[str, Any]] = []
+    misses: list[str] = []
     for i, (label, qc, register) in enumerate(stim_circuits()):
         n = qc.num_qubits
         ours_int = sample(qc, register, scaled(), shots, 7000 + i)

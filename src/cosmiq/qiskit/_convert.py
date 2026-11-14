@@ -41,7 +41,7 @@ def convert(circuit: QuantumCircuit) -> Program:
     ops: list[Op] = []
     measures: dict[int, int] = {}
     for k, instruction in enumerate(circuit.data):
-        operation = instruction.operation
+        operation: Any = instruction.operation
         name = operation.name
         on = tuple(qubits[bit] for bit in instruction.qubits)
         where = f"instruction {k} ({name} on qubits {list(on)})"
