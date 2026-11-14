@@ -232,8 +232,7 @@ class Sweep:
 
     def _fail(self, error: BaseException) -> None:
         with self._cond:
-            if self._error is None:
-                self._error = error
+            self._error = error if self._error is None else self._error  # the first one stays
             self._halted = True
             self._cond.notify_all()
 
