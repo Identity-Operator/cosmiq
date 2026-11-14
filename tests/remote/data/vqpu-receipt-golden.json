@@ -1,0 +1,145 @@
+{
+  "about": "Stage 8.1b exit B5: vQPU receipts as the site builds and signs them (receipt.ts), with cosmiq's fake site's fixed test key (bytes 0..31; never a real key). cosmiq's tests/remote/test_digital.py verifies them.",
+  "keys": [
+    {
+      "key_id": "site-golden-1",
+      "public_key": "A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=",
+      "valid_from": "2026-11-01T00:00:00Z",
+      "valid_until": null
+    }
+  ],
+  "digital": {
+    "job": "{\"client\":{\"cosmiq\":\"0.1.0\",\"frontend\":\"qiskit/2.6.2\"},\"emulator\":{\"backend\":\"torch-kron\",\"gradient\":\"none\",\"max_memory\":null,\"method\":\"split\",\"n_sub\":null,\"order\":null,\"precision\":\"double\",\"samples_only\":true,\"tol\":null},\"format\":\"cosmiq.job/1\",\"gradient\":null,\"groups\":[],\"limits\":{\"max_seconds\":3600},\"metadata\":{},\"observables\":[],\"payload\":{\"digital\":{\"measured\":[0,1],\"ops\":[{\"angles\":[0.5],\"gate\":\"rz\",\"qubits\":[0]},{\"angles\":[],\"gate\":\"cz\",\"qubits\":[0,1]}],\"parameters\":0,\"profile_version\":\"1.0.0\",\"qubits\":2,\"register\":[[0,0],[5,0]],\"rows\":[[],[]],\"seed\":null}},\"run\":{\"dt\":null,\"noise\":\"hardware\",\"trajectories\":null},\"session_id\":null,\"shots\":2,\"spec\":null,\"target\":\"vqpu:cosmiq-ref-1\",\"vqpu\":{\"clock\":\"fast\"}}",
+    "view": {
+      "id": "5c1f8b2e-0000-4000-8000-000000000001",
+      "receipt": {
+        "domain": "cosmiq.vqpu-receipt/1",
+        "key_id": "site-golden-1",
+        "job_id": "5c1f8b2e-0000-4000-8000-000000000001",
+        "target": "vqpu:cosmiq-ref-1",
+        "device_id": "cosmiq-ref-1",
+        "capabilities_version": "2.0.0",
+        "calibration_id": "cosmiq-ref-1/2026-10-31T00:00Z",
+        "emulator": "cosmiq 0.1.0",
+        "job_digest": "sha256:0b615e377c540c98ec2224286b3d45c311f4bb30d86c4e735ba4152aca60e6dc",
+        "result_digest": "sha256:b97eff191f47340c010615fe82e05fd66730d801d2e7276c2bb4f4c5590f9839",
+        "queued_at": "2026-11-14T10:00:00.000Z",
+        "started_at": "2026-11-14T10:00:01.000Z",
+        "released_at": "2026-11-14T10:00:30.000Z",
+        "projected_seconds": 4,
+        "clock": "fast",
+        "profile_version": "1.0.0"
+      },
+      "signature": "jty5A377uBrfGOUyCZ6zQyoYMBu61DmCkSoBzdl61Nl11vkOavDkoHJosyQyIcLF8rM+t9WfNp3BJ0vfrRHCAA==",
+      "result": {
+        "format": "cosmiq.result/1",
+        "job_digest": "sha256:0b615e377c540c98ec2224286b3d45c311f4bb30d86c4e735ba4152aca60e6dc",
+        "box": {
+          "cosmiq": "0.1.0",
+          "capabilities_version": "2.0.0"
+        },
+        "outputs": {
+          "expectations": {},
+          "standard_error": {},
+          "digital": {
+            "bits": {
+              "dtype": "u1",
+              "shape": [
+                2,
+                2,
+                2
+              ],
+              "b64": "AAEBAAEBAAA="
+            }
+          }
+        },
+        "derivatives": null,
+        "reports": [],
+        "run_seconds": 0.5,
+        "warnings": [],
+        "vqpu": {
+          "device_id": "cosmiq-ref-1",
+          "capabilities_version": "2.0.0",
+          "calibration_id": "cosmiq-ref-1/2026-10-31T00:00Z",
+          "emulator": "cosmiq 0.1.0",
+          "shots_total": 4,
+          "run_seconds": 0.5,
+          "profile_version": "1.0.0"
+        }
+      }
+    }
+  },
+  "analog": {
+    "job": "{\"client\":{\"cosmiq\":\"0.1.0.dev5\",\"frontend\":\"cosmiq\"},\"emulator\":{\"backend\":\"torch-kron\",\"gradient\":\"none\",\"max_memory\":null,\"method\":\"split\",\"n_sub\":null,\"order\":null,\"precision\":\"double\",\"samples_only\":true,\"tol\":null},\"format\":\"cosmiq.job/1\",\"gradient\":null,\"groups\":[{\"seed\":null,\"start\":0,\"stop\":1}],\"limits\":{\"max_seconds\":3600},\"metadata\":{},\"observables\":[],\"payload\":{\"schedule\":{\"format\":\"cosmiq.schedule/1\",\"rows\":[[9.5,4]],\"skeleton\":{\"device\":{\"capabilities_version\":\"2.0.0\",\"id\":\"cosmiq-ref-1\"},\"register\":{\"labels\":[\"q0\",\"q1\"],\"positions\":[[0,0],[6,0]]},\"slots\":[\"amplitude.v[1]\",\"detuning.v[0]\"]}}},\"run\":{\"dt\":null,\"noise\":\"hardware\",\"trajectories\":null},\"session_id\":null,\"shots\":10,\"spec\":null,\"target\":\"vqpu:cosmiq-ref-1\",\"vqpu\":{\"clock\":\"fast\"}}",
+    "view": {
+      "id": "5c1f8b2e-0000-4000-8000-000000000002",
+      "receipt": {
+        "domain": "cosmiq.vqpu-receipt/1",
+        "key_id": "site-golden-1",
+        "job_id": "5c1f8b2e-0000-4000-8000-000000000002",
+        "target": "vqpu:cosmiq-ref-1",
+        "device_id": "cosmiq-ref-1",
+        "capabilities_version": "2.0.0",
+        "calibration_id": "cosmiq-ref-1/2026-10-31T00:00Z",
+        "emulator": "cosmiq 0.1.0.dev5",
+        "job_digest": "sha256:b5a0b61f02b6f6ea5fff8ca553ad9f29b5e6d1cf5515ffea83b15b34bda4960e",
+        "result_digest": "sha256:7fe1ea087ea84a2fd15b659b988125ed410d01b77a7e1ab8f387f3bb9450f435",
+        "queued_at": "2026-11-14T10:00:00.000Z",
+        "started_at": "2026-11-14T10:00:01.000Z",
+        "released_at": "2026-11-14T10:00:30.000Z",
+        "projected_seconds": 7,
+        "clock": "fast"
+      },
+      "signature": "WK7ndguatGRJcsdTI1tQPp0pKXQG4rePODiiUPZXOuW4AqPJxhfGfBoQ0uJROu/fsjk+pgOLph1dJPH54LNuBA==",
+      "result": {
+        "format": "cosmiq.result/1",
+        "job_digest": "sha256:b5a0b61f02b6f6ea5fff8ca553ad9f29b5e6d1cf5515ffea83b15b34bda4960e",
+        "box": {
+          "cosmiq": "0.1.0.dev5",
+          "capabilities_version": "2.0.0"
+        },
+        "outputs": {
+          "expectations": {},
+          "standard_error": {},
+          "shots": [
+            {
+              "labels": {
+                "dtype": "u1",
+                "shape": [
+                  2,
+                  2
+                ],
+                "b64": "AAEBAA=="
+              },
+              "pre": null,
+              "post": null,
+              "device": "cosmiq-ref-1",
+              "conventions_version": "1"
+            }
+          ]
+        },
+        "derivatives": null,
+        "reports": [
+          {
+            "device": "cosmiq-ref-1",
+            "dt": 0.004,
+            "n_cells": 50,
+            "shots": 2,
+            "calibration_id": "cosmiq-ref-1/2026-10-31T00:00Z",
+            "wall_seconds": 0.25
+          }
+        ],
+        "run_seconds": 0.5,
+        "warnings": [],
+        "vqpu": {
+          "device_id": "cosmiq-ref-1",
+          "capabilities_version": "2.0.0",
+          "calibration_id": "cosmiq-ref-1/2026-10-31T00:00Z",
+          "emulator": "cosmiq 0.1.0.dev5",
+          "shots_total": 10,
+          "run_seconds": 0.5
+        }
+      }
+    }
+  }
+}

@@ -43,7 +43,6 @@ REF = "vqpu:cosmiq-ref-1"
 IDEAL = "vqpu:cosmiq-ref-1-ideal"
 LEASE = {"seed": "4242", "max_atoms": 20}
 GOLDEN = Path(__file__).parent / "data" / "vqpu-receipt-golden.json"
-SOCKET = [pytest.mark.enable_socket, pytest.mark.allow_hosts(["127.0.0.1"])]
 
 
 @pytest.fixture
@@ -87,7 +86,8 @@ def digital_job(**changes: Any) -> dict[str, Any]:
 
 def counts(result: Any) -> dict[str, Any]:
     """Every register's bits, as arrays."""
-    return {name: np.asarray(getattr(result.data, name).array) for name in result.data}
+    names = list(result.data.keys())  # DataBin is mapping-like, not a dict
+    return {name: np.asarray(result.data[name].array) for name in names}
 
 
 # --- the wire format -----------------------------------------------------------------------
@@ -398,9 +398,8 @@ def test_a_pub_of_several_jobs_seeds_job_k_from_its_root() -> None:
     seeds = [job["payload"]["digital"]["seed"] for job in built]
     assert seeds[0] == "99" and len(set(seeds)) == len(seeds) == 3
     assert seeds[1] == str(_remote.child_seed(99, "digital-job", 1))
-    random = SamplerV2(session=local(), device="cosmiq-ref-1", register=reg)
-    random = random.run([(qc, values)], shots=10)
-    assert isinstance(random.result()[0].metadata["seed"], int)
+    fresh = SamplerV2(session=local(), device="cosmiq-ref-1", register=reg)
+    assert isinstance(fresh.run([(qc, values)], shots=10).result()[0].metadata["seed"], int)
 
 
 # --- the client's checks -----------------------------------------------------------------------
@@ -499,7 +498,7 @@ def test_a_circuit_without_measurements_returns_no_registers() -> None:
     qc.cz(0, 1)
     sampler = SamplerV2(session=local(), device="cosmiq-ref-1", register=chain(2), seed=1)
     pub = sampler.run([qc], shots=4).result()[0]
-    assert list(pub.data) == [] and pub.metadata["shots"] == 4
+    assert list(pub.data.keys()) == [] and pub.metadata["shots"] == 4
 
 
 # --- the remote estimator ------------------------------------------------------------------
@@ -634,6 +633,8 @@ def test_verify_wants_a_digital_receipt_to_name_its_results_profile() -> None:
         verify(resigned(analog), keys)
 
 
+@pytest.mark.enable_socket
+@pytest.mark.allow_hosts(["127.0.0.1"])
 @pytest.mark.enable_socket
 @pytest.mark.allow_hosts(["127.0.0.1"])
 def test_the_fake_sites_digital_receipt_verifies(site: DigitalSite) -> None:
