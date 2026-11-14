@@ -16,7 +16,7 @@ import stim
 
 from cosmiq.qec._codes import code as _code
 from cosmiq.qec._decode import decoder as _decoder
-from cosmiq.qec._decode import decoding_graph
+from cosmiq.qec._decode import Problem
 from cosmiq.qec._noise import Noise
 from cosmiq.qec._protocols import Erasure
 
@@ -96,8 +96,7 @@ def memory_experiment(
     erasures = made.erasure_locations()
     samples = sample(circuit, erasures, shots, seed)
     predictions = np.asarray(
-        solver.decode(decoding_graph(circuit, erasures), samples.detectors, samples.erased),
-        dtype=bool,
+        solver.decode(Problem(circuit, erasures), samples.detectors, samples.erased), dtype=bool
     )
     rate = float(np.mean(np.any(predictions != samples.observables, axis=1)))
     return Result(

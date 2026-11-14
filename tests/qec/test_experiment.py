@@ -1,17 +1,20 @@
 """The memory experiment, exit Q6 (reproducibility) and exit Q7 (the plug-ins) (Stage 8.4)."""
 
 import math
+from typing import Any, ClassVar
 
 import numpy as np
+import numpy.typing as npt
 import pytest
 
-pytest.importorskip("stim")
+stim = pytest.importorskip("stim")
 pytest.importorskip("networkx")
 pytestmark = pytest.mark.qec
 
 import cosmiq as cq  # noqa: E402
 from cosmiq import qec  # noqa: E402
 from cosmiq.qec import _codes, _decode  # noqa: E402
+from cosmiq.qec._erasure import with_erasure  # noqa: E402
 from qec._hand import HandRepetition  # noqa: E402
 from qec._reference import ExhaustiveDecoder  # noqa: E402
 
@@ -96,8 +99,7 @@ def test_q7_plug_ins_run_as_when_called_directly(code: str, decoder: str) -> Non
     erasures = made.erasure_locations()
     samples = qec.sample(circuit, erasures, 400, seed=84_700)
     direct = ExhaustiveDecoder() if decoder == "exhaustive" else qec.MatchingDecoder(True)
-    graph = qec.decoding_graph(circuit, erasures)
-    predictions = direct.decode(graph, samples.detectors, samples.erased)
+    predictions = direct.decode(qec.Problem(circuit, erasures), samples.detectors, samples.erased)
     assert np.array_equal(r.samples.detectors, samples.detectors)
     assert np.array_equal(r.samples.erased, samples.erased)
     assert np.array_equal(r.predictions, predictions)
@@ -121,3 +123,67 @@ def test_q7_the_hand_built_code_matches_stims_repetition_code() -> None:
     assert all(edges for edges in hand_graph.erasure_edges)
     r = qec.memory_experiment("hand-repetition", 3, qec.Noise(1e-3, 0.01), 200, seed=1)
     assert r.distance == 3
+
+
+class ColorCode:
+    """Stim's `color_code:memory_xyz` at d = 3, with our erasures: an error model that isn't
+    graphlike (audit M1), so no matching graph can be built for it."""
+
+    distance = 3
+
+    def circuit(self, noise: qec.Noise, rounds: int) -> Any:
+        base = stim.Circuit.generated(
+            "color_code:memory_xyz",
+            distance=3,
+            rounds=rounds,
+            after_clifford_depolarization=noise.p,
+            before_measure_flip_probability=noise.p_measure or 0.0,
+        )
+        return with_erasure(base, noise.p_loss, rounds)[0]
+
+    def erasure_locations(self) -> tuple[qec.Erasure, ...]:
+        base = stim.Circuit.generated("color_code:memory_xyz", distance=3, rounds=3)
+        return with_erasure(base, 0.0, 3)[1]
+
+
+class Zero:
+    """A trivial decoder: it predicts no flip, after reading the problem's undecomposed model
+    and its erasure map (the neutral seam)."""
+
+    seen: ClassVar[list[int]] = []
+
+    def decode(
+        self, problem: qec.Problem, detectors: npt.NDArray[np.bool_], erased: npt.NDArray[np.bool_]
+    ) -> npt.NDArray[np.bool_]:
+        assert problem.dem.num_detectors == detectors.shape[1]
+        assert len(problem.erasure_map) == erased.shape[1]
+        Zero.seen.append(sum(len(problem.erased_mechanisms(row)) for row in erased))
+        return np.zeros((detectors.shape[0], problem.num_observables), dtype=bool)
+
+    def weight(
+        self, problem: qec.Problem, detectors: npt.NDArray[np.bool_], erased: npt.NDArray[np.bool_]
+    ) -> npt.NDArray[np.float64]:
+        return np.zeros(detectors.shape[0])
+
+
+@pytest.mark.usefixtures("registries")
+def test_q7_a_code_that_isnt_graphlike_runs_through_the_seam() -> None:
+    qec.register_code("color", lambda d: ColorCode())
+    qec.register_decoder("zero", Zero)
+    Zero.seen.clear()
+    noise = qec.Noise(1e-3, 0.02)
+    r = qec.memory_experiment("color", 3, noise, 300, decoder="zero", seed=84_701)
+    code = ColorCode()
+    circuit = code.circuit(noise, 3)
+    erasures = code.erasure_locations()
+    samples = qec.sample(circuit, erasures, 300, seed=84_701)
+    problem = qec.Problem(circuit, erasures)
+    predictions = Zero().decode(problem, samples.detectors, samples.erased)
+    assert np.array_equal(r.samples.detectors, samples.detectors)
+    assert np.array_equal(r.predictions, predictions)
+    assert r.logical_error_rate == float(np.any(samples.observables, axis=1).mean())
+    assert erasures
+    assert Zero.seen[0] == Zero.seen[1] > 0
+    # Every erasure location's mechanisms are known; some flip three or more detectors.
+    assert all(problem.erasure_map)
+    assert any(len(dets) > 2 for mechanisms in problem.erasure_map for dets, _ in mechanisms)

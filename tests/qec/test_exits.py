@@ -49,7 +49,8 @@ def test_q2_exit() -> None:
     result["pilot"] = decided
     _exits.write("q2", result)
     assert result["pass"], [c for c in result["cells"] if c["graded"] and not c["pass"]]
-    assert result["graded_cells"] == 8, decided  # fewer: the d = 5 claim is withheld
+    # The pre-registered outcomes: 8 graded cells, or 6 with the d = 5 repetition claim withheld.
+    assert result["graded_cells"] == (6 if decided["repetition_d5_withheld"] else 8), decided
 
 
 def test_q3_exit() -> None:

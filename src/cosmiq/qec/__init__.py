@@ -16,6 +16,7 @@ from cosmiq.qec._codes import StimCode, code, register_code
 from cosmiq.qec._decode import (
     DecodingGraph,
     MatchingDecoder,
+    Problem,
     decoder,
     decoding_graph,
     register_decoder,
@@ -32,6 +33,7 @@ __all__ = [
     "Erasure",
     "MatchingDecoder",
     "Noise",
+    "Problem",
     "Result",
     "Samples",
     "StimCode",

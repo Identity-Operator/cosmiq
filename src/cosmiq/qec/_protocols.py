@@ -9,7 +9,7 @@ import numpy as np
 import numpy.typing as npt
 
 if TYPE_CHECKING:
-    from cosmiq.qec._decode import DecodingGraph
+    from cosmiq.qec._decode import Problem
     from cosmiq.qec._noise import Noise
 
 
@@ -47,12 +47,14 @@ class Code(Protocol):
 class Decoder(Protocol):
     """A decoder: observable flips predicted from detection events and heralds.
 
-    Both methods take the decoding graph, `detectors` (shots x detectors, bool) and `erased`
-    (shots x erasure locations, bool: which heralds fired)."""
+    Both methods take the `Problem` (the circuit, its erasure locations, its undecomposed
+    detector error model and the erasure map keyed by error mechanism), `detectors` (shots x
+    detectors, bool) and `erased` (shots x erasure locations, bool: which heralds fired). Nothing
+    asks for a graphlike error model: a decoder that needs a matching graph builds it."""
 
     def decode(
         self,
-        graph: "DecodingGraph",
+        problem: "Problem",
         detectors: npt.NDArray[np.bool_],
         erased: npt.NDArray[np.bool_],
     ) -> npt.NDArray[np.bool_]:
@@ -60,7 +62,7 @@ class Decoder(Protocol):
 
     def weight(
         self,
-        graph: "DecodingGraph",
+        problem: "Problem",
         detectors: npt.NDArray[np.bool_],
         erased: npt.NDArray[np.bool_],
     ) -> npt.NDArray[np.float64]:

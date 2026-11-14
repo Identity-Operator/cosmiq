@@ -22,7 +22,7 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 
-from cosmiq.qec import DecodingGraph
+from cosmiq.qec import DecodingGraph, Problem, decoding_graph
 
 LINE = re.compile(r"^error\(([^)]*)\)\s+(.*)$")
 RELATIVE = 1e-9
@@ -242,9 +242,17 @@ class ExhaustiveDecoder:
         return [frozenset(k) for k in graph.keys(graph.erased_edges(erased_row))]
 
     def solve(
-        self, graph: DecodingGraph, detectors: npt.NDArray[np.bool_], erased: npt.NDArray[np.bool_]
+        self,
+        problem: Problem | DecodingGraph,
+        detectors: npt.NDArray[np.bool_],
+        erased: npt.NDArray[np.bool_],
     ) -> tuple[npt.NDArray[np.bool_], npt.NDArray[np.float64], npt.NDArray[np.bool_], int]:
-        """Predictions (shots x 1), weights, unique flags, and how many shots went to the MILP."""
+        """Predictions (shots x 1), weights, unique flags, and how many shots went to the MILP.
+        Given a `Problem`, it reads the decomposed error model of its circuit."""
+        graph = problem
+        if isinstance(problem, Problem):
+            graph = decoding_graph(problem.circuit, problem.erasures)
+        assert isinstance(graph, DecodingGraph)
         ref = self.reference(graph)
         shots = detectors.shape[0]
         predictions = np.zeros((shots, 1), dtype=bool)
@@ -263,11 +271,11 @@ class ExhaustiveDecoder:
         return predictions, weights, unique, to_milp
 
     def decode(
-        self, graph: DecodingGraph, detectors: npt.NDArray[np.bool_], erased: npt.NDArray[np.bool_]
+        self, problem: Problem, detectors: npt.NDArray[np.bool_], erased: npt.NDArray[np.bool_]
     ) -> npt.NDArray[np.bool_]:
-        return self.solve(graph, detectors, erased)[0]
+        return self.solve(problem, detectors, erased)[0]
 
     def weight(
-        self, graph: DecodingGraph, detectors: npt.NDArray[np.bool_], erased: npt.NDArray[np.bool_]
+        self, problem: Problem, detectors: npt.NDArray[np.bool_], erased: npt.NDArray[np.bool_]
     ) -> npt.NDArray[np.float64]:
-        return self.solve(graph, detectors, erased)[1]
+        return self.solve(problem, detectors, erased)[1]

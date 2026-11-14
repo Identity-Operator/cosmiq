@@ -1,6 +1,7 @@
 """Our matching decoder: its graph, its matching, and exits Q1 and Q3 in miniature (Stage 8.4;
 the full exits run on the box, tests/qec/test_exits.py)."""
 
+import itertools
 import math
 from typing import Any
 
@@ -14,6 +15,7 @@ pytestmark = pytest.mark.qec
 from cosmiq import qec  # noqa: E402
 from cosmiq.qec import _decode  # noqa: E402
 from cosmiq.qec._decode import DecodingGraph, _match  # noqa: E402
+from cosmiq.qec._erasure import records  # noqa: E402
 from qec import _exits  # noqa: E402
 from qec._reference import RefGraph, close  # noqa: E402
 
@@ -168,6 +170,76 @@ def test_register_decoder_checks_its_arguments(monkeypatch: pytest.MonkeyPatch) 
     qec.register_decoder("mine", lambda: qec.MatchingDecoder(False))
     assert isinstance(qec.decoder("mine"), qec.MatchingDecoder)
     assert qec.decoder("loss_aware").loss_aware  # type: ignore[attr-defined]
+
+
+# --- the erasure map, at circuit level (audit M2) ----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "d"), [(name, d) for name in ("surface", "repetition") for d in (3, 5)]
+)
+def test_each_erasures_paulis_land_on_its_edges(name: str, d: int) -> None:
+    """Each Pauli, injected through Stim at each erasure location (data and ancillas, every
+    round), flips exactly a mod-2 sum of some of that location's edges (detectors and
+    observable), and every edge of the location is used by some Pauli."""
+    code = qec.code(name, d)
+    erasures = code.erasure_locations()
+    graph = qec.decoding_graph(code.circuit(qec.Noise(1e-3, 0.01), d), erasures)
+    silent = list(code.circuit(qec.Noise(0.0), d).flattened())
+    owner: dict[int, int] = {}  # herald record -> the instruction that writes it
+    count = 0
+    for position, inst in enumerate(silent):
+        if inst.name == "HERALDED_ERASE":
+            for _ in inst.targets_copy():
+                owner[count] = position
+                count += 1
+        else:
+            count += records(inst)
+    for index, erasure in enumerate(erasures):
+        edges = graph.erasure_edges[index]
+        effect = {}
+        for e in edges:
+            u, v = graph.edges[e]
+            effect[e] = (frozenset({u} if v == graph.boundary else {u, v}), graph.observables[e])
+        reached: set[int] = set()
+        for pauli in "XYZ":
+            one = stim.Circuit()
+            for position, inst in enumerate(silent):
+                one.append(inst)
+                if position == owner[erasure.record]:
+                    one.append(f"{pauli}_ERROR", [erasure.qubit], 1.0)
+            shot = qec.sample(one, erasures, 1, seed=0)
+            flipped = (frozenset(np.flatnonzero(shot.detectors[0]).tolist()), int(shot.observables[0, 0]))
+            found = False
+            for size in range(len(edges) + 1):
+                for subset in itertools.combinations(edges, size):
+                    detectors: frozenset[int] = frozenset()
+                    mask = 0
+                    for e in subset:
+                        detectors ^= effect[e][0]
+                        mask ^= effect[e][1]
+                    if (detectors, mask) == flipped:
+                        found = True
+                        reached.update(subset)
+            assert found, (name, d, erasure, pauli, flipped, [effect[e] for e in edges])
+        assert reached == set(edges), (name, d, erasure)
+
+
+def test_the_problem_holds_the_undecomposed_model_and_the_erasure_map() -> None:
+    code = qec.code("surface", 3)
+    circuit = code.circuit(qec.Noise(1e-3, 0.01), 3)
+    problem = qec.Problem(circuit, code.erasure_locations())
+    assert "^" not in str(problem.dem)
+    assert (problem.num_detectors, problem.num_observables) == (circuit.num_detectors, 1)
+    assert len(problem.erasure_map) == len(problem.erasures) == 51
+    # A data erasure's Y flips the X and Z checks at once: a mechanism of up to 4 detectors.
+    assert max(len(dets) for mechanisms in problem.erasure_map for dets, _ in mechanisms) > 2
+    row = np.zeros(51, dtype=bool)
+    assert problem.erased_mechanisms(row) == frozenset()
+    row[[0, 50]] = True
+    assert problem.erased_mechanisms(row) == problem.erasure_map[0] | problem.erasure_map[50]
+    graph = qec.MatchingDecoder.graph(problem)
+    assert graph is qec.decoding_graph(circuit, problem.erasures)  # built once, cached
 
 
 # --- exit Q1 in miniature: the same harness as the box's ----------------------------------------

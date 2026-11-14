@@ -70,13 +70,17 @@ onto the noise (`qec.DEVICE_MAPPING` lists each mapping):
 | --- | --- | --- |
 | `p` | digital profile `rates.depol_cz`: Stim's depolarising after every Clifford | 0.005 |
 | `p_idle` | digital profile `rates.depol_1q_local` | 0.001 |
-| `p_measure` | the mean of calibration `spam.false_positive` and `spam.false_negative` | 0.04 |
+| `p_measure` | the mean of digital profile `rates.spam_false_01` and `rates.spam_false_10` | 0.0075 |
 | `p_reset` | calibration `spam.preparation_error` | 0.005 |
 | `p_loss` | calibration `loss.sequence_probability`, a per-sequence analog rate, used as a per-qubit, per-round erasure rate | 0.005 |
 
-This is a **modelling choice, not cosmiq-ref-1's QEC performance.** A calibration key the device
-doesn't carry counts as 0, as for cosmiq-ref-1-ideal, which maps to no noise. A device with no
-digital profile is refused (`DIGITAL_DEVICE`).
+This is a **modelling choice, not cosmiq-ref-1's QEC performance.** A QEC circuit is digital, so
+its readout comes from 8.1a's digital profile (the same rates `cosmiq.qiskit` samples with), not
+from the analog calibration's fluorescence SPAM (`spam.false_positive` and
+`spam.false_negative`, mean 0.04), which describes the analog path's readout. A calibration key
+the mapping reads but the device doesn't carry is refused by name (`QEC_CALIBRATION`), never
+taken as 0: cosmiq-ref-1-ideal carries no calibration, so build `qec.Noise(0)` for no noise. A
+device with no digital profile is refused (`DIGITAL_DEVICE`).
 
 ## Decoders
 
@@ -84,15 +88,19 @@ digital profile is refused (`DIGITAL_DEVICE`).
   weighs log((1 - p)/p), with p the independent combination of every error component on it.
 - **`"loss_aware"`:** the same, except that in each shot the edges of every erased location weigh
   0. Each location's edges are found once per code, from the error model of the circuit with only
-  that erasure left.
+  that erasure left, and checked at circuit level: each Pauli injected through Stim at each
+  location (data and ancillas, every round) flips a mod-2 sum of that location's edges.
+- The decoder never changes its cached graph (an erased edge's 0 comes from a weight function),
+  so it can decode from several threads.
 - Shortest paths are networkx's Dijkstra. The matching is networkx's blossom algorithm, with
   every fired detector matched to another or to the boundary. The matching runs on integer
   weights, the path lengths times 2^40, rounded, where the blossom algorithm is exact. The
   reported weight is the float sum of the matched paths.
 - **Pure Python, one core.** On the gate box (AMD EPYC 7713, one process per core), in exit Q2's
-  cells at p = 1e-3, the mean CPU time a shot was 0.011-0.32 ms for the repetition code and
-  0.050-3.0 ms for the surface code, the loss-aware decoder the slower. A shot costs more as its
-  detection events grow; these are means over the cells' shots, not a bound.
+  cells at p = 1e-3, the **mean** CPU time a shot was 0.011-0.32 ms for the repetition code and
+  0.050-3.0 ms for the surface code, the loss-aware decoder the slower. These means count every
+  shot, most with few or no detection events; a shot costs more as its detection events grow, so
+  they are not a per-shot bound.
 - The basis: Dennis et al., J. Math. Phys. 43, 4452 (2002); Delfosse and Zémor, Phys. Rev.
   Research 2, 033042 (2020); Wu, Kolkowitz, Puri and Thompson, Nat. Commun. 13, 4657 (2022),
   erasure conversion in neutral atoms.
@@ -100,8 +108,12 @@ digital profile is refused (`DIGITAL_DEVICE`).
 ## Plug-ins
 
 A code is any object with `distance`, `circuit(noise, rounds)` and `erasure_locations()`
-(`qec.Code`). A decoder is any object with `decode(graph, detectors, erased)` and
-`weight(graph, detectors, erased)` (`qec.Decoder`):
+(`qec.Code`). A decoder is any object with `decode(problem, detectors, erased)` and
+`weight(problem, detectors, erased)` (`qec.Decoder`). The `qec.Problem` is neutral: the circuit,
+its erasure locations, its detector error model **without decomposition** (`problem.dem`), and
+`problem.erasure_map`, each location's error mechanisms keyed by their (detectors,
+observables). Nothing in the seam asks for a graphlike model: our matching decoder builds and
+caches its own graph from the problem.
 
 ```python
 qec.register_code("mine", lambda d: MyCode(d))  # memory_experiment("mine", d=...)
@@ -109,9 +121,9 @@ qec.register_decoder("mine", MyDecoder)  # memory_experiment(..., decoder="mine"
 ```
 
 `memory_experiment` builds `circuit(noise, rounds=distance)`, reads it as above, builds the
-decoding graph with `qec.decoding_graph(circuit, erasure_locations)`, and calls `decode`. A name
-that's taken is refused. This seam exists so that qLDPC codes and decoders can come in later.
-None is used now: a cleared path to them is post-v0.1.
+`Problem` and calls `decode`. A name that's taken is refused. This seam exists so that qLDPC
+codes and decoders can come in later; a code whose error model isn't graphlike already runs
+through it (exit Q7). None is used now: a cleared path to them is post-v0.1.
 
 ## What was tested
 
@@ -125,7 +137,8 @@ The claims are exactly these exits' cells. Outside them, no accuracy or advantag
   on the same syndromes, each against the reference with its own weights. **Result:** our total
   matching weight equals the reference's within 1e-9 relative on every shot of all 24 cells.
   At d = 3, our predicted observable flips equal the reference's on every shot where it proves
-  the minimum unique. At d = 5, both LERs agree within 3σ in every cell.
+  the minimum unique. At d = 5, both LERs agree within 3σ in every cell; most of those LERs are
+  0, so the per-shot weight equality is what carries Q1 there.
 - **Q2, loss-aware beats loss-blind,** at p = 1e-3, both decoders on the same samples, by a
   one-sided exact McNemar test at 99%. **Result:** 8 of 8 graded cells pass: surface d = 3 and
   d = 5 at p_loss 0.01 and 0.02 (2×10⁴ shots each), repetition d = 3 at 0.01 and 0.02 (10⁵),
@@ -137,12 +150,14 @@ The claims are exactly these exits' cells. Outside them, no accuracy or advantag
   the repetition code (61 and 2,101 cases). **Result:** all decoded right.
 - **Q4, heralds.** The herald count is within 4σ of p_loss × the qubit-rounds, in each code at
   d = 3 and 5, at p_loss 0.01 and 0.02 (4,000 shots each).
-- **Q5, the device map.** Each mapped field equals its source, for cosmiq-ref-1 and
-  cosmiq-ref-1-ideal.
+- **Q5, the device map.** Each mapped field equals its source, for cosmiq-ref-1;
+  cosmiq-ref-1-ideal's missing calibration is refused (`QEC_CALIBRATION`).
 - **Q6, reproducibility.** Below.
 - **Q7, the plug-ins.** The exhaustive reference, registered as a decoder, and a repetition code
   built by hand, registered as a code, give through `memory_experiment` exactly the shots and
-  predictions of calling them directly.
+  predictions of calling them directly. So does Stim's `color_code:memory_xyz` at d = 3, whose
+  error model isn't graphlike, with a trivial registered decoder that reads the problem's
+  undecomposed model and erasure map.
 
 ## Reproducibility
 

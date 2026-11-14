@@ -89,6 +89,7 @@ REFUSES = {
     "LIB_CZ_GRAPH": "an IQP interaction outside the register's CZ pairs",
     "QEC_CODE": "a QEC code that isn't built in or registered",
     "QEC_DISTANCE": "a built-in QEC code at d other than 3 or 5, or rounds other than d",
+    "QEC_CALIBRATION": "noise_from_device on a device missing a calibration key it maps",
 }
 """What each code refuses, in a few words (contracts C3's "Refuses" column)."""
 

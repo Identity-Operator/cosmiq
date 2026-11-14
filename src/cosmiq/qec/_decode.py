@@ -3,9 +3,13 @@ loss-blind, with the error model's fixed weights, and loss-aware, where the edge
 erased location weigh 0 in that shot (Delfosse & Zémor 2020; Wu et al. 2022).
 
 Shortest paths are networkx's Dijkstra and the matching is networkx's blossom algorithm, both
-pure Python: about 10-100 ms a shot (docs/qec.md has the measured throughput). The matching runs
-on integer weights (the path lengths times 2**40, rounded), where networkx's blossom algorithm
-is exact; the reported weight is the float sum of the matched paths."""
+pure Python (docs/qec.md has the measured mean throughput, not a per-shot bound). The matching
+runs on integer weights (the path lengths times 2**40, rounded), where networkx's blossom
+algorithm is exact; the reported weight is the float sum of the matched paths.
+
+Decoders are given a `Problem` (D88's neutral seam): the circuit, its erasure locations, its
+detector error model *without* decomposition and an erasure map keyed by error mechanism. The
+matching decoder builds and caches its own matching graph from it (`decoding_graph`)."""
 
 import functools
 import itertools
@@ -33,6 +37,56 @@ loss-blind weights."""
 
 Key = tuple[int, ...]
 """An edge's detectors, sorted: (u, v), or (u,) for an edge to the boundary."""
+Mechanism = tuple[frozenset[int], frozenset[int]]
+"""An error mechanism of an undecomposed error model: (its detectors, its observables)."""
+
+
+class Problem:
+    """What a decoder is given (D88's neutral seam, so qLDPC codes and decoders fit later):
+
+    - `circuit` and `erasures`: the memory circuit and its erasure locations;
+    - `dem`: its detector error model *without* decomposition (`approximate_disjoint_errors`,
+      as Stim needs for `HERALDED_ERASE`), so hyperedges stay whole;
+    - `erasure_map[i]`: the error mechanisms erasure location i's Paulis cause, each keyed by
+      its (detectors, observables), from the error model of the circuit with only that erasure
+      left. Computed on first use."""
+
+    def __init__(self, circuit: stim.Circuit, erasures: Sequence[Erasure]) -> None:
+        self.circuit = circuit
+        self.erasures = tuple(erasures)
+        self.dem = circuit.detector_error_model(approximate_disjoint_errors=True)
+        self.num_detectors = int(self.dem.num_detectors)
+        self.num_observables = int(self.dem.num_observables)
+
+    @property
+    def erasure_map(self) -> tuple[frozenset[Mechanism], ...]:
+        """Per erasure location, the mechanisms its X, Y and Z cause."""
+        return _mechanisms(str(self.circuit), self.erasures)
+
+    def erased_mechanisms(self, erased: npt.NDArray[np.bool_]) -> frozenset[Mechanism]:
+        """The mechanisms of the erased locations in one shot (one bool per location)."""
+        found: set[Mechanism] = set()
+        for location in np.flatnonzero(erased):
+            found |= self.erasure_map[location]
+        return frozenset(found)
+
+
+@functools.lru_cache(maxsize=32)
+def _mechanisms(text: str, erasures: tuple[Erasure, ...]) -> tuple[frozenset[Mechanism], ...]:
+    out = []
+    for alone in isolated(stim.Circuit(text), erasures):
+        model = alone.detector_error_model(approximate_disjoint_errors=True)
+        found = set()
+        for inst in model.flattened():
+            if inst.type == "error":
+                targets = inst.targets_copy()
+                detectors = frozenset(int(t.val) for t in targets if t.is_relative_detector_id())
+                observables = frozenset(
+                    int(t.val) for t in targets if t.is_logical_observable_id()
+                )
+                found.add((detectors, observables))
+        out.append(frozenset(found))
+    return tuple(out)
 
 
 def _components(dem: stim.DetectorErrorModel) -> Iterable[tuple[float, list[int], int]]:
@@ -126,28 +180,28 @@ class DecodingGraph:
     ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.int64]]:
         """Dijkstra from each source, with the edges `zero` at weight 0: the lengths and the
         observable masks of the paths, len(sources) x (num_detectors + 1), filled for `targets`
-        (every node when empty; unreachable ones stay inf)."""
+        (every node when empty; unreachable ones stay inf). The shared graph is never changed:
+        the zeroed weights come from a weight function, so decoding is safe across threads."""
         graph = self.network()
-        for e in zero:
-            u, v = self.edges[e]
-            graph[u][v]["w"] = 0.0
-        try:
-            lengths = np.full((len(sources), self.num_detectors + 1), math.inf)
-            masks = np.zeros((len(sources), self.num_detectors + 1), dtype=np.int64)
-            for row, source in enumerate(sources):
-                dist, paths = nx.single_source_dijkstra(graph, int(source), weight="w")
-                for node in targets or list(dist):
-                    if node not in dist:
-                        continue
-                    lengths[row, node] = dist[node]
-                    mask = 0
-                    for a, b in itertools.pairwise(paths[node]):
-                        mask ^= graph[a][b]["obs"]
-                    masks[row, node] = mask
-        finally:
-            for e in zero:
-                u, v = self.edges[e]
-                graph[u][v]["w"] = self.weights[e]
+        zeroed = frozenset(zero)
+
+        def weight(u: int, v: int, data: dict[str, float]) -> float:
+            return 0.0 if data["i"] in zeroed else data["w"]
+
+        lengths = np.full((len(sources), self.num_detectors + 1), math.inf)
+        masks = np.zeros((len(sources), self.num_detectors + 1), dtype=np.int64)
+        for row, source in enumerate(sources):
+            dist, paths = nx.single_source_dijkstra(
+                graph, int(source), weight=weight if zeroed else "w"
+            )
+            for node in targets or list(dist):
+                if node not in dist:
+                    continue
+                lengths[row, node] = dist[node]
+                mask = 0
+                for a, b in itertools.pairwise(paths[node]):
+                    mask ^= graph[a][b]["obs"]
+                masks[row, node] = mask
         return lengths, masks
 
     def all_pairs(self) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.int64]]:
@@ -235,12 +289,14 @@ class MatchingDecoder:
 
     def solve(
         self,
-        graph: DecodingGraph,
+        problem: Problem | DecodingGraph,
         detectors: npt.NDArray[np.bool_],
         erased: npt.NDArray[np.bool_],
     ) -> tuple[npt.NDArray[np.bool_], npt.NDArray[np.float64]]:
         """The predicted observable flips (shots x observables) and each shot's matching
-        weight."""
+        weight. Given a `Problem`, it builds (and caches) its matching graph from the circuit;
+        a `DecodingGraph` is used as it is."""
+        graph = problem if isinstance(problem, DecodingGraph) else self.graph(problem)
         detectors = np.asarray(detectors, dtype=bool)
         erased = np.asarray(erased, dtype=bool)
         shots = detectors.shape[0]
@@ -266,23 +322,28 @@ class MatchingDecoder:
             predictions[shot] = (mask >> bits) & 1
         return predictions, weights
 
+    @staticmethod
+    def graph(problem: Problem) -> DecodingGraph:
+        """The matching graph of a problem's circuit (`decoding_graph`, cached)."""
+        return decoding_graph(problem.circuit, problem.erasures)
+
     def decode(
         self,
-        graph: DecodingGraph,
+        problem: Problem | DecodingGraph,
         detectors: npt.NDArray[np.bool_],
         erased: npt.NDArray[np.bool_],
     ) -> npt.NDArray[np.bool_]:
         """The predicted observable flips, shots x observables."""
-        return self.solve(graph, detectors, erased)[0]
+        return self.solve(problem, detectors, erased)[0]
 
     def weight(
         self,
-        graph: DecodingGraph,
+        problem: Problem | DecodingGraph,
         detectors: npt.NDArray[np.bool_],
         erased: npt.NDArray[np.bool_],
     ) -> npt.NDArray[np.float64]:
         """Each shot's matching weight: the sum of its matched shortest paths."""
-        return self.solve(graph, detectors, erased)[1]
+        return self.solve(problem, detectors, erased)[1]
 
 
 _DECODERS: dict[str, Callable[[], Decoder]] = {

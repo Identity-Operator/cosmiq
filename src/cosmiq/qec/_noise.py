@@ -6,8 +6,11 @@ mapping is a modelling choice, listed in `DEVICE_MAPPING`; it is not the device'
 performance (audit m3)."""
 
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
 
+from cosmiq._errors import refuse
 from cosmiq.devices import get as _device
 from cosmiq.digital._profile import load as _profile
 
@@ -28,8 +31,9 @@ DEVICE_MAPPING: tuple[tuple[str, str, str], ...] = (
     ),
     (
         "p_measure",
-        "device calibration spam.false_positive and spam.false_negative",
-        "their mean, as a symmetric flip before each measurement",
+        "digital profile rates.spam_false_01 and rates.spam_false_10",
+        "their mean, as a symmetric flip before each measurement: a QEC circuit is digital, so "
+        "its readout is the digital profile's, not the analog calibration's fluorescence SPAM",
     ),
     (
         "p_reset",
@@ -44,7 +48,7 @@ DEVICE_MAPPING: tuple[tuple[str, str, str], ...] = (
     ),
 )
 """(Noise field, source, how it's used) for each field `noise_from_device` sets. A calibration
-key the device doesn't carry (cosmiq-ref-1-ideal carries none) counts as 0."""
+key the device doesn't carry is refused by name (`QEC_CALIBRATION`), never taken as 0."""
 
 
 @dataclass(frozen=True)
@@ -81,20 +85,23 @@ class Noise:
 
 def noise_from_device(device: str) -> Noise:
     """The noise a device's calibration and digital profile map to (`DEVICE_MAPPING`): a
-    modelling choice, not the device's QEC performance. Devices with a digital profile only
-    ("cosmiq-ref-1", "cosmiq-ref-1-ideal"); any other is refused (`DIGITAL_DEVICE`)."""
+    modelling choice, not the device's QEC performance. A device needs a digital profile
+    (otherwise `DIGITAL_DEVICE`) and the calibration keys the mapping reads (otherwise
+    `QEC_CALIBRATION`): cosmiq-ref-1 has both; cosmiq-ref-1-ideal carries no calibration."""
     profile = _profile(device)
     values = _device(device).calibration.values
-
-    def calibration(key: str) -> float:
-        entry = values.get(key)
-        return 0.0 if entry is None else float(entry.value)
-
     return Noise(
         p=profile.depol_cz,
         p_idle=profile.depol_1q_local,
-        p_measure=(calibration("spam.false_positive") + calibration("spam.false_negative")) / 2,
-        p_reset=calibration("spam.preparation_error"),
-        p_loss=calibration("loss.sequence_probability"),
+        p_measure=(profile.spam_false_01 + profile.spam_false_10) / 2,
+        p_reset=_calibration(values, device, "spam.preparation_error"),
+        p_loss=_calibration(values, device, "loss.sequence_probability"),
         sources=tuple((name, source) for name, source, _ in DEVICE_MAPPING),
     )
+
+
+def _calibration(values: Mapping[str, Any], device: str, key: str) -> float:
+    """A calibration value the mapping reads; a missing key is refused by name."""
+    if key not in values:
+        refuse("QEC_CALIBRATION", device=device, key=key)
+    return float(values[key].value)

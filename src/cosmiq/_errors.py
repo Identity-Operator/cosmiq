@@ -636,6 +636,14 @@ _TABLE: tuple[Refusal, ...] = (
         CapabilityError,
         alternative="d=3 or d=5, with rounds = d",
     ),
+    Refusal(
+        "QEC_CALIBRATION",
+        "NOT_IMPLEMENTED",
+        "device {device} has no calibration value {key}, which qec.noise_from_device maps "
+        "(qec.DEVICE_MAPPING); a missing value is never taken as 0",
+        CapabilityError,
+        alternative="build qec.Noise(...) yourself",
+    ),
 )
 
 REFUSALS: Mapping[str, Refusal] = MappingProxyType({r.code: r for r in _TABLE})

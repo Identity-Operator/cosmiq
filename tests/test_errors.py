@@ -121,6 +121,7 @@ KINDS = {
     "LIB_CZ_GRAPH": "NOT_IMPLEMENTED",
     "QEC_CODE": "NOT_IMPLEMENTED",
     "QEC_DISTANCE": "LIMIT",
+    "QEC_CALIBRATION": "NOT_IMPLEMENTED",
 }
 """contracts C3's table, written out by hand: every code and its kind."""
 ALTERNATIVES = {
@@ -155,6 +156,7 @@ ALTERNATIVES = {
     "PROBS_LARGE": "allow_large=True",
     "QEC_CODE": "qec.register_code",
     "QEC_DISTANCE": "d=3 or d=5",
+    "QEC_CALIBRATION": "qec.Noise",
 }
 """contracts C3's alternative per hard code, as the fix names it."""
 DOCS = Path(__file__).resolve().parent.parent / "docs" / "emulator.md"
