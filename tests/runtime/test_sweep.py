@@ -167,6 +167,7 @@ def test_s2_the_plans_jobs_at_once(
     site: FakeRuntimeSite, worker: Worker, capsys: pytest.CaptureFixture[str]
 ) -> None:
     site.jobs_at_once = 1
+    worker.hold = 0.5  # each run outlasts the next start, which the plan refuses
     sw = sweep(toy.train, cfgs(4), boxes=3)
     assert sw.results() == [{"echo": cfg} for cfg in cfgs(4)]
     assert max(site.timeline) == 1
