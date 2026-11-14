@@ -73,6 +73,12 @@ def test_a_device_with_no_profile_is_refused(device: Any) -> None:
     assert "fix: device='cosmiq-ref-1'" in str(caught.value)
 
 
+def test_the_digital_path_is_a_lazy_subpackage() -> None:
+    assert "digital" in cq._LAZY
+    assert "qiskit" in cq._LAZY
+    assert cq.__getattr__("digital") is cq.digital
+
+
 def test_the_files_parse_back_to_the_profile() -> None:
     assert parse(document()) == profile("cosmiq-ref-1")
 
