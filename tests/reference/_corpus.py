@@ -74,9 +74,7 @@ def _chain(n: int, spacing: float) -> list[tuple[float, float]]:
 def _ramsey_amplitude() -> cq.Waveform:
     """Two pulses, at 0 and 0.596 µs: 64 ns up to Ω = 12 rad/µs (187.5 rad/µs²), 68 ns flat,
     64 ns down, an area of 1.584 rad (close to π/2), with 400 ns of free evolution between."""
-    return cq.pwl(
-        [0.0, 0.064, 0.132, 0.196, 0.596, 0.66, 0.728, 0.792], [0.0, 12.0, 12.0, 0.0] * 2
-    )
+    return cq.pwl([0.0, 0.064, 0.132, 0.196, 0.596, 0.66, 0.728, 0.792], [0.0, 12.0, 12.0, 0.0] * 2)
 
 
 def programs() -> list[Program]:
