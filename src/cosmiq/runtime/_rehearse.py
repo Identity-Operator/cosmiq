@@ -1,18 +1,20 @@
 """Rehearsal (7a-2 contracts; docs/runtime.md, "Rehearsal"): `train.local(cfg, rehearse=target)`
 runs the function as a local runtime in which `cq.remote.session(target)` is a
-`RehearsalSession`. Each of its jobs is checked as the site checks it (the job's rules and the
-target's atom cap), booked with the site's projected seconds, and run at once on this machine
-along the pool box's own path (`execute` with a lease). No job leaves the machine, and nothing
-is priced.
+`RehearsalSession`. Each of its jobs is checked against the site's modelled rules (the job's
+own rules, the site's caps of 256 rows and 100,000 shots x rows, and the target's atom cap),
+booked with the site's projected seconds, and run at once on this machine along the pool box's
+own path (`execute` with a lease). No job leaves the machine, and nothing is priced.
 
 - **The parent** checks the arguments, builds the snapshot (one `GET /v1/targets`, a supplied
   `TargetStatus`, or a snapshot file, each checked) and the root seed (given, or drawn), writes
   `rehearsal-snapshot.json`, and, after the child ends, `rehearsal.json` from the job log.
 - **The child** opens `RehearsalSession`s through `cq.remote.session`'s hook (`_env`). Each
-  booked job is one line of `rehearsal-jobs.jsonl`, written with a single `os.write`.
+  booked job is a booking line of `rehearsal-jobs.jsonl` when it's booked, then its outcome
+  line, each written with a single `os.write`.
 
-Only the job's rules (`dump_document`) and the target's atom cap are the site's rules modelled:
-no queue, window, credential, plan limit, wall-time limit, cancellation or money figure."""
+The site's rules modelled are exactly these: the job's own rules (`dump_document`), the site's
+request caps on a vQPU job (at most 256 rows, at most 100,000 shots x rows) and the target's atom
+cap. No queue, window, credential, plan limit, wall-time limit, cancellation or money figure."""
 
 import dataclasses
 import json
@@ -56,6 +58,12 @@ MAX_ATOMS = 64
 MAX_SEED = 2**63
 SEED = re.compile(r"0|[1-9][0-9]{0,18}")
 NOTICE = "no job leaves this machine, and nothing is priced"
+BOOKED = "booked"
+"""A job's outcome in its booking line, and after, if it was cut short while it ran."""
+MAX_ROWS = 256
+"""The site's cap on a vQPU job's rows (`validate.ts`, `MAX_VQPU_ROWS`)."""
+MAX_SHOTS_TOTAL = 100_000
+"""The site's cap on a vQPU job's shots x rows (`validate.ts`, `MAX_VQPU_SHOTS_TOTAL`)."""
 
 
 # --- the snapshot (H2) -------------------------------------------------------------------------
@@ -203,7 +211,7 @@ def read_file(path: Path, target: str) -> tuple[dict[str, Any], dict[str, Any]]:
             f"{', '.join(SOURCES)}, and fetched_at and url strings or null"
         )
     found = checked(values, target)
-    if doc["snapshot_id"] != _canonical.sha256(values):
+    if doc["snapshot_id"] != _canonical.sha256(found):  # the values as the run uses them
         raise _refused(
             f"{path}: its snapshot_id isn't the digest of its values, so it doesn't name the "
             "numbers in it (were they edited?)"
@@ -281,7 +289,8 @@ class Rehearsal:
       `seed_source`, "given" or "drawn";
     - `status`: "complete" (the run completed), "partial" (stopped, failed or lost), or
       "refused" (an emulator call bypassed a refusal: REHEARSAL_UNVERIFIED, its `code`);
-    - `jobs`, `jobs_completed`, `jobs_failed`, `shots` (shots * rows, summed) and
+    - `jobs`, `jobs_completed`, `jobs_failed` (every other outcome, a job cut short while it ran
+      included), `shots` (shots * rows, summed) and
       `projected_seconds` (the site's formula, summed with `math.fsum`): over the jobs booked,
       up to the end or the refusal, always numbers;
     - `executed_calibration_ids`: the calibrations the jobs ran under (shown, not checked
@@ -309,8 +318,10 @@ class Rehearsal:
 
 
 def read_log(path: Path) -> list[dict[str, Any]]:
-    """The job log's records. A last line that doesn't parse (a SIGKILL mid-write) is dropped;
-    any other is a ValueError, since each line is written whole."""
+    """The booked jobs, in order, each its booking line updated by its outcome line (the same `k`
+    and `job_digest`). A job cut short while it ran keeps the outcome "booked". A last line that
+    doesn't parse (a SIGKILL mid-write) is dropped; any other is a ValueError, since each line is
+    written whole."""
     try:
         text = path.read_bytes().decode("utf-8", errors="replace")
     except FileNotFoundError:
@@ -327,7 +338,17 @@ def read_log(path: Path) -> list[dict[str, Any]]:
                 break
             raise ValueError(f"{path}: line {number} isn't a job record")
         records.append(record)
-    return records
+    jobs: list[dict[str, Any]] = []
+    for record in records:
+        if "rows" in record:  # a booking
+            jobs.append(dict(record))
+            continue
+        key = (record.get("k"), record.get("job_digest"))
+        for job in jobs:  # its booking: the first of that k and digest still open
+            if job["outcome"] == BOOKED and (job["k"], job["job_digest"]) == key:
+                job.update(record)
+                break
+    return jobs
 
 
 def finish(
@@ -521,9 +542,18 @@ class RehearsalSession(RemoteSession):
             count = _env.bypass_count()
             if count > 0:
                 raise unverified(count)
-            text = dump_document(job)  # checked as the site and the box would
+            text = dump_document(job)  # the job's own rules, as the client and the box check them
             doc = json.loads(text)
             schedule = doc["payload"]["schedule"]
+            rows = len(schedule["rows"])
+            shots = int(doc["shots"])
+            total = shots * rows
+            if rows > MAX_ROWS:  # the site's request caps (validate.ts), with its text
+                message = f"A job has at most {MAX_ROWS} rows; this one has {rows}."
+                raise RemoteError(message, code="invalid_job")
+            if total > MAX_SHOTS_TOTAL:
+                message = "A vQPU job takes at most 100,000 shots in all (shots \u00d7 rows)."
+                raise RemoteError(message, code="invalid_job")
             atoms = len(schedule["skeleton"]["register"]["labels"])
             if atoms > snapshot.max_atoms:
                 cap = snapshot.max_atoms
@@ -535,37 +565,40 @@ class RehearsalSession(RemoteSession):
             rng = _checkpoint.capture_rng()
             k = child.jobs
             child.jobs += 1
-            rows = len(schedule["rows"])
-            shots = int(doc["shots"])
-            total = shots * rows
             projected = snapshot.job_overhead_s + float(total) / snapshot.shot_rate_hz
             lease = child_seed(child.seed, "rehearsal", k)
+            digest = digest_of(text)
+            booking = {
+                "k": k,
+                "session": self._number,
+                "target": self.target,
+                "clock": doc["vqpu"]["clock"],
+                "rows": rows,
+                "shots": shots,
+                "shots_total": total,
+                "projected_seconds": projected,
+                "lease_seed": str(lease),
+                "job_digest": digest,
+                "outcome": BOOKED,
+                "result_shots_total": None,
+                "calibration_id": None,
+            }
+            _log(child.run_dir, booking)  # booked at submission, as the site books it
             try:  # synchronously, whatever the clock: a realistic clock is recorded, not waited
                 answer = execute(doc, lease={"seed": str(lease), "max_atoms": snapshot.max_atoms})
             finally:  # the user's generators, as a real remote job leaves them
                 _checkpoint.restore_rng(rng)
             answer = json.loads(_canonical.encode(answer))
-            digest = digest_of(text)
             failed = answer.get("error")
             block = None if failed is not None else answer["vqpu"]
-            _log(
-                child.run_dir,
-                {
-                    "k": k,
-                    "session": self._number,
-                    "target": self.target,
-                    "clock": doc["vqpu"]["clock"],
-                    "rows": rows,
-                    "shots": shots,
-                    "shots_total": total,
-                    "projected_seconds": projected,
-                    "lease_seed": str(lease),
-                    "job_digest": digest,
-                    "outcome": "completed" if failed is None else failed["code"],
-                    "result_shots_total": None if block is None else block["shots_total"],
-                    "calibration_id": None if block is None else block["calibration_id"],
-                },
-            )
+            outcome = {
+                "k": k,
+                "job_digest": digest,
+                "outcome": "completed" if failed is None else failed["code"],
+                "result_shots_total": None if block is None else block["shots_total"],
+                "calibration_id": None if block is None else block["calibration_id"],
+            }
+            _log(child.run_dir, outcome)
             return _LocalTicket(answer, digest)
 
     def __repr__(self) -> str:
@@ -576,7 +609,7 @@ class RehearsalSession(RemoteSession):
 
 
 def _log(directory: Path, record: Mapping[str, Any]) -> None:
-    """One line of the job log, with a single `os.write`, appended."""
+    """One line of the job log (a booking, or an outcome), with a single `os.write`, appended."""
     data = (json.dumps(record, separators=(",", ":"), allow_nan=False) + "\n").encode("ascii")
     fd = os.open(directory / JOBS_FILE, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
     try:

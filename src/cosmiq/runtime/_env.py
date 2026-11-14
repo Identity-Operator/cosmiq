@@ -66,14 +66,21 @@ def resume_checkpoint() -> Path | None:
 
 
 def rehearsed_target() -> str | None:
-    """The target this process rehearses (7a-2 H1.4), or None. All of these must hold: a local
-    runtime (`COSMIQ_RUNTIME=local`) with its run directory, the snapshot file in it, and
-    `COSMIQ_REHEARSE`. A `COSMIQ_REHEARSE` left in a shell turns nothing into a rehearsal."""
+    """The target this process rehearses (7a-2 H1.4), or None. A rehearsal is a local runtime
+    (`COSMIQ_RUNTIME=local`) with its run directory and `COSMIQ_REHEARSE` (which `train.local`
+    sets only for one), so a `COSMIQ_REHEARSE` left in a shell turns nothing into a rehearsal.
+    REHEARSAL_SNAPSHOT when its snapshot file is gone: never a real session in its place."""
     target = os.environ.get(REHEARSE)
     directory = runtime_dir()
     if os.environ.get(RUNTIME) != LOCAL or directory is None or not target:
         return None
-    return target if (directory / SNAPSHOT_FILE).is_file() else None
+    if not (directory / SNAPSHOT_FILE).is_file():
+        raise RefusedError(
+            "REHEARSAL_SNAPSHOT",
+            f"this rehearsal's snapshot file ({directory / SNAPSHOT_FILE}) is gone: a rehearsal "
+            "never opens a real session in its place",
+        )
+    return target
 
 
 def bypass_count() -> int:

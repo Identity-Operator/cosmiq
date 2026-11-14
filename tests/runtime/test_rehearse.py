@@ -42,7 +42,8 @@ pytestmark = [pytest.mark.enable_socket, pytest.mark.allow_hosts(["127.0.0.1"])]
 REF: Final = "vqpu:cosmiq-ref-1"
 IDEAL: Final = "vqpu:cosmiq-ref-1-ideal"
 FUTURE: Final = "vqpu:cosmiq-ref-1-future"
-MONEY = frozenset({"price", "cost", "credit", "vnd", "usd", "amount"})
+MONEY = ("price", "cost", "money", "credit", "vnd", "usd", "amount")
+"""(c)'s stems, matched inside any key or string (m4)."""
 REPORT_KEYS = {"values", "snapshot_id", "source", "fetched_at", "url"}
 LINE_KEYS = {
     "k",
@@ -103,18 +104,19 @@ def entry(target: str = REF, **changes: Any) -> dict[str, Any]:
     return {**found, **changes}
 
 
-def words(value: object) -> set[str]:
-    """Every run of letters in a value's keys and strings, lowercased: (c)'s scan matches whole
-    words, so `priced` passes and `price_vnd` doesn't."""
+def money(value: object) -> set[str]:
+    """The money stems found inside a value's keys and strings, lowercased, with the word `priced`
+    (the report's own label) set aside: (c)'s scan."""
     found: set[str] = set()
     if isinstance(value, dict):
         for key, item in value.items():
-            found |= words(key) | words(item)
+            found |= money(key) | money(item)
     elif isinstance(value, list | tuple):
         for item in value:
-            found |= words(item)
+            found |= money(item)
     elif isinstance(value, str):
-        found |= set(re.findall(r"[a-z]+", value.lower()))
+        text = re.sub(r"\bpriced\b", "", value.lower())
+        found |= {stem for stem in MONEY if stem in text}
     return found
 
 
@@ -252,7 +254,9 @@ def test_a_b_every_line_and_total_holds_with_each_snapshot_and_branch(runs: Runs
 
 
 def test_c_the_labels_and_no_money_word(runs: Runs) -> None:
-    assert words({"price_vnd": 1, "x": "a USD amount"}) & MONEY == {"price", "vnd", "usd", "amount"}
+    caught = {"costs": 1, "x": "pricing", "credits": [], "amounts": 2, "price_vnd": 3, "y": "Money"}
+    assert money({**caught, "z": "usd"}) == set(MONEY)
+    assert money({"priced": False, "line": "nothing is priced"}) == set()
     for name, run in runs.of.items():
         report = report_of(run)
         assert report.priced is False
@@ -267,7 +271,7 @@ def test_c_the_labels_and_no_money_word(runs: Runs) -> None:
             lines_of(run),
             events,
         ]
-        assert not words(texts) & MONEY, name
+        assert not money(texts), name
         assert len(events) == 1
         assert run.events[1] is events[0]  # right after `start`
         assert (events[0]["target"], events[0]["seed"]) == (report.target, report.seed)
@@ -535,7 +539,8 @@ def test_h_the_hook_needs_every_condition(tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.delenv(_env.RUNTIME_DIR)
     plain()  # no run directory
     monkeypatch.setenv(_env.RUNTIME_DIR, str(tmp_path / "elsewhere"))
-    plain()  # no snapshot file
+    with pytest.raises(RefusedError, match="REHEARSAL_SNAPSHOT"):  # its file gone: refused (m2)
+        cq.remote.session(REF)
     monkeypatch.setenv(_env.RUNTIME_DIR, str(tmp_path))
     monkeypatch.setenv(_env.REHEARSE, "")
     plain()  # no target
@@ -571,6 +576,8 @@ def test_h_a_rehearsed_session_refuses_what_a_real_one_refuses(
         {"idle_minutes": 1},
         {"tier": "rtx3090"},
         {"keep": 1},
+        {"url": "http://example.com"},
+        {"url": "https://user:secret@example.com"},
     ]
 
     def refusals(session: Callable[..., Any]) -> list[tuple[type[BaseException], str]]:
@@ -584,7 +591,7 @@ def test_h_a_rehearsed_session_refuses_what_a_real_one_refuses(
         cases.append((opened.run, (rehearse_loop.schedule(IDEAL),), {"shots": 2}))
         cases += [(session, (REF,), options) for options in keywords]
         for call, args, options in cases:
-            with pytest.raises((TypeError, cq.FormatError)) as raised:
+            with pytest.raises((TypeError, cq.FormatError, RemoteError)) as raised:
                 call(*args, **options)
             found.append((type(raised.value), str(raised.value)))
         return found
@@ -639,6 +646,73 @@ def test_h_what_the_site_would_refuse_isnt_booked(
         session.run(job, shots=2)
     (line,) = logged(tmp_path)
     assert (line["k"], line["lease_seed"]) == (0, str(child_seed(11, "rehearsal", 0)))
+
+
+def test_h_the_sites_request_caps_refuse_unbooked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The site's caps on a vQPU job (validate.ts): more than 256 rows, or more than 100,000
+    shots x rows, is refused with its text, unbooked; at the caps, a job is booked."""
+    failure = {"error": {"code": "run_error", "message": "the box failed", "details": {}}}
+    monkeypatch.setattr(_rehearse, "execute", lambda job, *, lease: failure)  # quick bookings
+    model = rehearse_loop.program()
+
+    def rows(count: int) -> cq.Schedule:
+        with torch.no_grad():
+            built: cq.Schedule = model(torch.linspace(0.5, 1.0, count, dtype=torch.float64))
+        return built
+
+    with rehearsing(tmp_path, monkeypatch), cq.remote.session(REF) as session:
+        with pytest.raises(RemoteError, match="at most 256 rows; this one has 257") as raised:
+            session.run(rows(257), shots=1)
+        assert raised.value.code == "invalid_job"
+        text = re.escape("A vQPU job takes at most 100,000 shots in all (shots \u00d7 rows).")
+        with pytest.raises(RemoteError, match=text) as raised:
+            session.submit(rows(201), shots=500)
+        assert raised.value.code == "invalid_job"
+        assert logged(tmp_path) == []
+        for count, shots in ((256, 1), (200, 500)):
+            with pytest.raises(RemoteError, match="the box failed"):
+                session.run(rows(count), shots=shots)
+    lines = logged(tmp_path)
+    assert [(line["k"], line["rows"], line["shots_total"]) for line in lines] == [
+        (0, 256, 256),
+        (1, 200, 100_000),
+    ]
+    assert lines[0]["lease_seed"] == str(child_seed(11, "rehearsal", 0))
+
+
+def test_a_job_cut_short_while_it_runs_stays_booked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """m1: the site books at submission, so a job cut short is in the totals, as "booked"."""
+
+    def interrupted(job: Any, *, lease: Any) -> dict[str, Any]:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(_rehearse, "execute", interrupted)
+    with rehearsing(tmp_path, monkeypatch), cq.remote.session(REF) as session:
+        before = rng_digest()
+        with pytest.raises(KeyboardInterrupt):
+            session.run(rehearse_loop.schedule(), shots=3)
+        assert rng_digest() == before
+    (line,) = logged(tmp_path)
+    assert (line["k"], line["outcome"], line["result_shots_total"]) == (0, "booked", None)
+    report = _rehearse.finish(_rehearse.prepare(REF, 11, S1), tmp_path, "stopped", [])
+    assert (report.jobs, report.jobs_completed, report.jobs_failed, report.shots) == (1, 0, 1, 6)
+
+
+def test_h_a_snapshot_file_gone_mid_run_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """m2: never a real, networked session in a rehearsal's place."""
+    with rehearsing(tmp_path, monkeypatch):
+        session = cq.remote.session(REF)
+        (tmp_path / _env.SNAPSHOT_FILE).unlink()
+        with pytest.raises(RefusedError, match="REHEARSAL_SNAPSHOT.*is gone"):
+            cq.remote.session(REF)
+        session.run(rehearse_loop.schedule(), shots=2)  # an open session keeps its snapshot
+    assert len(logged(tmp_path)) == 1
 
 
 def test_h_the_parents_refusals_come_before_anything_runs(tmp_path: Path) -> None:
@@ -740,6 +814,14 @@ def test_h_a_snapshot_file_is_checked_and_only_its_values_are_kept(tmp_path: Pat
     whole["snapshot_id"] = _canonical.sha256(whole["values"])
     path.write_text(json.dumps(whole))
     assert _rehearse.snapshot_of(path, REF).shot_rate_hz == 2.0
+    whole["values"]["job_overhead_s"] = 10**21  # the run's float writes 1e+21, not these digits
+    whole["snapshot_id"] = _canonical.sha256(whole["values"])
+    path.write_text(json.dumps(whole))
+    with pytest.raises(RefusedError, match="snapshot_id isn't the digest"):
+        _rehearse.snapshot_of(path, REF)
+    whole["snapshot_id"] = _canonical.sha256({**whole["values"], "job_overhead_s": 1e21})
+    path.write_text(json.dumps(whole))
+    assert _rehearse.snapshot_of(path, REF).job_overhead_s == 1e21
 
 
 def test_h_a_fetched_snapshot_is_checked_too(
@@ -775,7 +857,7 @@ def test_the_parent_prints_one_line_and_sets_the_childs_environment(
         f"rehearsing {REF} under {snapshot_id} (seed 7): no job leaves this machine, and "
         "nothing is priced\n"
     )
-    assert not words(line) & MONEY
+    assert not money(line)
     assert env == {_env.REHEARSE: REF, _env.REHEARSE_SEED: "7"}
     written = json.loads((tmp_path / "rehearsal-snapshot.json").read_text())
     assert set(written) == {"format", *REPORT_KEYS}
@@ -802,34 +884,58 @@ def test_the_child_drops_inherited_rehearsal_names(
 
 def test_j_the_report_reads_the_log_and_the_status(tmp_path: Path) -> None:
     plan = _rehearse.prepare(REF, 5, S1)
-    line = {
-        "k": 0,
-        "outcome": "completed",
-        "shots_total": 4,
-        "projected_seconds": 4.0,
-        "calibration_id": "c1",
-    }
+
+    def booking(k: int) -> dict[str, Any]:
+        return {
+            "k": k,
+            "rows": 2,
+            "job_digest": f"d{k}",
+            "shots_total": 4,
+            "projected_seconds": 4.0,
+            "outcome": "booked",
+            "result_shots_total": None,
+            "calibration_id": None,
+        }
+
+    def outcome(k: int, result: str, calibration: str | None) -> dict[str, Any]:
+        found = {"k": k, "job_digest": f"d{k}", "outcome": result, "calibration_id": calibration}
+        return {**found, "result_shots_total": 4 if calibration else None}
+
     lines = [
-        line,
-        {**line, "k": 1, "outcome": "run_error", "calibration_id": None},
-        {**line, "k": 2, "calibration_id": "c2"},
-        {**line, "k": 3, "calibration_id": "c1"},
+        booking(0),
+        outcome(0, "completed", "c1"),
+        booking(1),
+        outcome(1, "run_error", None),
+        booking(2),
+        outcome(9, "completed", "c9"),  # no booking of its own: ignored
+        booking(3),  # cut short while it ran: no outcome line
+        outcome(2, "completed", "c2"),
+        booking(4),
+        outcome(4, "completed", "c1"),
     ]
     text = "".join(json.dumps(item) + "\n" for item in lines)
     log = tmp_path / "rehearsal-jobs.jsonl"
-    log.write_text(text + '{"k": 4, "outcome": "comp')  # a SIGKILL mid-line
+    log.write_text(text + '{"k": 5, "outcome": "comp')  # a SIGKILL mid-line
+    jobs = _rehearse.read_log(log)
+    assert [(job["k"], job["outcome"]) for job in jobs] == [
+        (0, "completed"),
+        (1, "run_error"),
+        (2, "completed"),
+        (3, "booked"),
+        (4, "completed"),
+    ]
     end = [{"type": "status", "code": None}]
     report = _rehearse.finish(plan, tmp_path, "completed", end)
-    assert (report.status, report.code, report.jobs) == ("complete", None, 4)
-    assert (report.jobs_completed, report.jobs_failed, report.shots) == (3, 1, 16)
-    assert report.projected_seconds == 16.0
+    assert (report.status, report.code, report.jobs) == ("complete", None, 5)
+    assert (report.jobs_completed, report.jobs_failed, report.shots) == (3, 2, 20)
+    assert report.projected_seconds == 20.0
     assert report.executed_calibration_ids == ("c1", "c2")
     refused = [{"type": "status", "code": "REHEARSAL_UNVERIFIED"}]
     assert _rehearse.finish(plan, tmp_path, "failed", refused).status == "refused"
     assert _rehearse.finish(plan, tmp_path, "failed", end).status == "partial"
     assert _rehearse.finish(plan, tmp_path, "lost", []).status == "partial"
     log.write_text(text + "[1]\n")  # a last line that isn't a record: dropped too
-    assert len(_rehearse.read_log(log)) == 4
+    assert len(_rehearse.read_log(log)) == 5
     log.write_text("not json\n" + text)
     with pytest.raises(ValueError, match="line 1 isn't a job record"):
         _rehearse.read_log(log)

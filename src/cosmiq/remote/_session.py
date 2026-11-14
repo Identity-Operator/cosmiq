@@ -885,11 +885,12 @@ def session(
                 )
         if not isinstance(keep, bool):
             raise FormatError(f"keep must be True or False, not {keep!r}")
+        base = resolve_url(url)  # local: a rehearsed session refuses a bad url as a real one
     hooked = _env.session_hook(target, keep=keep)
     if hooked is not None:
         return hooked
     if vqpu:
-        client = Client(resolve_url(url), resolve_key(api_key))
+        client = Client(base, resolve_key(api_key))
         return RemoteSession(client, None, target=target, keep=keep, max_minutes=None)
     if target not in TARGETS:
         targets = ", ".join(repr(t) for t in (*TARGETS, *VQPU_TARGETS))
