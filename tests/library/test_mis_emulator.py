@@ -9,7 +9,8 @@ kings subgraphs with N = 8-12 in a 4 x 4 frame, the 4 µs sweep, 1,000 shots eac
   exact binomial test at 99% puts p_emu above p0 on >= 8/10.
 
 With COSMIQ_LIBRARY_EXITS=1, the same runs with ref-1's noise ("device"): reported, not
-graded."""
+graded, with the 1,000 shots spread over 20 noise trajectories (50 shots share each draw) for
+cost: one trajectory per shot took over 20 minutes on the gate box."""
 
 import os
 from fractions import Fraction
@@ -27,6 +28,7 @@ from ._stats import binomial_upper, fisher_greater, write
 SHOTS = 1000
 SEED = 83003
 ALPHA = 0.01
+NOISY_TRAJECTORIES = 20
 
 
 def l3_graphs() -> list[tuple[cq.Register, Graph]]:
@@ -49,7 +51,14 @@ def run_l3(noise: Any) -> list[dict[str, Any]]:
     control_rng = np.random.default_rng(SEED + 1)
     rows: list[dict[str, Any]] = []
     for k, (reg, g) in enumerate(l3_graphs()):
-        result = emulator.run(mis.program(reg)(), shots=SHOTS, seed=SEED + 10 + k, noise=noise)
+        trajectories = None if noise is None else NOISY_TRAJECTORIES
+        result = emulator.run(
+            mis.program(reg)(),
+            shots=SHOTS,
+            seed=SEED + 10 + k,
+            noise=noise,
+            trajectories=trajectories,
+        )
         assert result.shots is not None
         raw = result.shots[0].labels
         control = control_rng.integers(0, 2, size=(SHOTS, g.n))

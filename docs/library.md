@@ -101,8 +101,8 @@ segment of `segment` µs, linearly from `input_range` onto `detuning`, under a c
 up and down over `ramp` µs at the window's ends; between segments Δ moves over `ramp` µs. So a
 window is one program of window x segment µs, within the device's 5 µs.
 
-- `Reservoir(register, device, *, window, segment, omega=2π·1.5 MHz, detuning=(-2π·2 MHz,
-  2π·2 MHz), input_range=(0, 1), ramp=0.1)`; `features(inputs, *, shots=None, seed=None)`:
+- `Reservoir(register, device, *, window, segment, omega=2π·1.5 MHz, detuning=(-2π·0.5 MHz,
+  2π·0.5 MHz), input_range=(0, 1), ramp=0.1)`; `features(inputs, *, shots=None, seed=None)`:
   [B, N + N(N-1)/2], ⟨nᵢ⟩ then ⟨nᵢnⱼ⟩ for i < j, at the end of each window, exact or from
   `shots` shots. A [T] series gives its T - window + 1 sliding windows. Noise off, on the
   full-space emulator.
@@ -111,21 +111,33 @@ window is one program of window x segment µs, within the device's 5 µs.
   for the baselines. `windows(series, window)`, `nmse(prediction, target)` and
   `narma2(length, *, seed)` complete the task.
 
-**Exit L6 (NARMA2)** used N = 8 (a chain at 8 µm), window 4, segments of 0.5 µs, inputs in
-[0, 0.5) mapped onto Δ in [-2π·2, 2π·2] MHz, seed **20261114**, 50 washout steps, 300 training
-and 100 test samples, and `Ridge(1e-6)` on every feature set. The test NMSE:
+**Exit L6 (NARMA2), as graded.** The setup was N = 8 atoms on an asymmetric chain (gaps of 7.5,
+8.0, 8.5, 9.0, 7.0, 8.5 and 9.5 µm), window 4, segments of 0.5 µs, Ω = 2π·1.5 MHz, and inputs in
+[0, 0.5) mapped onto Δ in [-2π·0.5, 2π·0.5] MHz. The seed was **20261115**, with 50 washout
+steps, 300 training and 100 test samples, and `Ridge(1e-6)` on every feature set. The test NMSE:
 
 | Features | Test NMSE |
 | --- | --- |
-| the reservoir (36 features) | L6_RESERVOIR |
-| ridge on the raw window (4) | L6_RAW |
-| degree-2 polynomials of the window (14), reported | L6_POLY2 |
-| degree-3 polynomials of the window (34), reported | L6_POLY3 |
+| the reservoir (36 features) | 0.11769537756622175 |
+| ridge on the raw window (4) | 0.22886985194364656 |
+| degree-2 polynomials of the window (14), reported | 0.031847004791233695 |
+| degree-3 polynomials of the window (34), reported | 0.027530105189449205 |
 
-The graded rule is the first row below the second. These numbers come from one seed and 100
-test samples, so they may move with the draw. NARMA2 has y·y and u³ terms that no linear
-readout of the raw window can fit, so beating that baseline shows only that the features are
-nonlinear. L6_COMPARE **No quantum benefit is claimed.**
+- **The graded rule passed:** the reservoir is below ridge on the raw window.
+- **The polynomial baselines beat the reservoir,** by about a factor of 4, on the same window.
+  NARMA2 has y·y and u³ terms that no linear readout of the raw window can fit, so beating that
+  baseline shows only that the features are nonlinear. **No quantum benefit is claimed.**
+- These numbers come from one seed and 100 test samples, so they may move with the draw.
+
+**The first draw failed, and is kept on record.** It used seed 20261114, a uniform chain at
+8 µm and Δ over ±2π·2 MHz. The reservoir scored 0.7663936873625421 against the raw window's
+0.1668586442243447, with degree-2 polynomials at 0.03199987513450459 and degree-3 at
+0.03280224806269694.
+
+The likely cause was that this Δ range wrapped the phase several times across the inputs, and
+the chain's mirror symmetry duplicated features. One fix was set before a second attempt
+(principle 11): the narrower Δ range, now the default, and an asymmetric register, with a new
+held-out seed and the same rule. There was one attempt only, and it is the table above.
 
 ## IQP circuits and kernels (`iqp`, the `qiskit` extra)
 
@@ -164,15 +176,15 @@ notes/stage-8-3-build-report.md.
 
 | Exit | Rule | Result |
 | --- | --- | --- |
-| L1, lattices | 30 seeded fillings (N ≤ 16): the device check passes, the unit-disk graph is the intended one, the margins hold, 30/30; 5 infeasible spacings refused with `LIB_MARGIN` | L1_RESULT |
-| L2, a valid MIS | `postprocess` on 10⁴ random bitstrings over 20 graphs: 100% independent and maximal | L2_RESULT |
-| L3(a), against a random control | noise off, 10 kings graphs with N = 8-12, 4 µs, 1,000 shots: the post-processed fraction reaching the MIS beats that of 1,000 uniform random bitstrings put through the same `postprocess`, one-sided Fisher exact test at 99%, on ≥ 8/10 | L3A_RESULT |
-| L3(b), against an exact baseline | p_emu, the fraction of raw shots that are maximum independent sets, above p0 = #maximum / #maximal by a one-sided exact binomial test at 99%, on ≥ 8/10 | L3B_RESULT |
-| L3, ref-1's noise | the same, reported, not graded | L3N_RESULT |
-| L4, the exact MIS | the brute force against networkx's maximum clique of the complement (test only), 50/50 | L4_RESULT |
-| L5, reservoir wiring | the features equal a direct `Emulator.run` to 1e-12, 20/20 | L5_RESULT |
-| L6, NARMA2 | the reservoir's test NMSE below ridge on the raw window | L6_RESULT |
-| L7, IQP | (a) 10 maps transpile with no SWAPs; (b) the exact kernel is symmetric and PSD with a unit diagonal to 1e-10; (c) `probabilities` equals Qiskit's Statevector to 1e-12; (d) the kernel sampled through `SamplerV2` (10⁴ shots) is within 4σ per entry | L7_RESULT |
+| L1, lattices | 30 seeded fillings (N ≤ 16): the device check passes, the unit-disk graph is the intended one, the margins hold, 30/30; 5 infeasible spacings refused with `LIB_MARGIN` | passed: 30/30 (N = 6-16; smallest edge V/Ω 2.875606355859141, largest non-edge 0.3819101676197766); 5/5 refused |
+| L2, a valid MIS | `postprocess` on 10⁴ random bitstrings over 20 graphs: 100% independent and maximal | passed: 20/20 graphs, every shot |
+| L3(a), against a random control | noise off, 10 kings graphs with N = 8-12, 4 µs, 1,000 shots: the post-processed fraction reaching the MIS beats that of 1,000 uniform random bitstrings put through the same `postprocess`, one-sided Fisher exact test at 99%, on ≥ 8/10 | passed: 8/10. Graphs 3 and 6 have p0 = 1 (every maximal set is maximum), so neither test can pass on them by construction |
+| L3(b), against an exact baseline | p_emu, the fraction of raw shots that are maximum independent sets, above p0 = #maximum / #maximal by a one-sided exact binomial test at 99%, on ≥ 8/10 | passed: 8/10, the same two graphs out; p_emu 0.949-0.981 |
+| L3, ref-1's noise | the same, reported, not graded | reported in notes/stage-8-3-build-report.md (20 noise trajectories for 1,000 shots) |
+| L4, the exact MIS | the brute force against networkx's maximum clique of the complement (test only), 50/50 | passed: 50/50 (sizes and the counts of maximum and maximal sets) |
+| L5, reservoir wiring | the features equal a direct `Emulator.run` to 1e-12, 20/20 | passed: 20/20, largest difference 0.0 |
+| L6, NARMA2 | the reservoir's test NMSE below ridge on the raw window | passed on the second attempt (above); the first draw failed |
+| L7, IQP | (a) 10 maps transpile with no SWAPs; (b) the exact kernel is symmetric and PSD with a unit diagonal to 1e-10; (c) `probabilities` equals Qiskit's Statevector to 1e-12; (d) the kernel sampled through `SamplerV2` (10⁴ shots) is within 4σ per entry | passed: (a) 10/10; (b) smallest eigenvalue 0.646695619117164, diagonal within 5.773159728050814e-15; (c) within 4.996003610813204e-16; (d) largest off-diagonal z 2.39665070833417 |
 
 ## Not claimed
 
