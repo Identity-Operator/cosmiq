@@ -788,7 +788,7 @@ Every refusal the emulator raises on purpose has a code (generated from the regi
 | `TN_DRIVE` | NOT_IMPLEMENTED | no | a local detuning, or φ ≠ 0 | fix: space='full' |
 | `TN_LEVEL` | NOT_IMPLEMENTED | no | shots, probabilities(), diagonal(), projector() | fix: space='full' |
 | `TN_GRAD` | UNTESTED | no (v0.1) | gradients outside the gradient cells, or of anything but densities | no escape hatch for space='tensor' in v0.1 |
-| `TN_BOND` | UNTESTED | no (v0.1) | bond_dim other than 32 | no escape hatch for space='tensor' in v0.1 |
+| `TN_BOND` | UNTESTED | no (v0.1) | bond_dim other than the cell's (32 at N <= 12, 64 at N >= 16) | no escape hatch for space='tensor' in v0.1 |
 | `TN_DT` | UNTESTED | no (v0.1) | a dt other than 0.02 µs | no escape hatch for space='tensor' in v0.1 |
 | `TN_DEVICE` | NOT_IMPLEMENTED | no | CUDA (any device but the CPU) | fix: device='cpu' |
 | `TN_PRECISION` | NOT_IMPLEMENTED | no | precision='single' | fix: precision='auto' or 'double' |

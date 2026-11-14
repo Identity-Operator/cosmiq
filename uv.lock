@@ -614,6 +614,7 @@ upstream = [
     { name = "amazon-braket-schemas" },
     { name = "numba", version = "0.53.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13' and platform_machine == 'x86_64' and sys_platform == 'darwin'" },
     { name = "numba", version = "0.61.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.13' and platform_machine == 'x86_64' and sys_platform == 'darwin'" },
+    { name = "physics-tenpy" },
     { name = "pulser-core" },
     { name = "pulser-simulation" },
     { name = "qutip" },
@@ -659,6 +660,7 @@ upstream = [
     { name = "amazon-braket-default-simulator", specifier = ">=1.26" },
     { name = "amazon-braket-schemas", specifier = ">=1.21" },
     { name = "numba", marker = "platform_machine == 'x86_64' and sys_platform == 'darwin'", specifier = "<0.62" },
+    { name = "physics-tenpy", specifier = "==1.1.1" },
     { name = "pulser-core", specifier = ">=1.9,<1.11" },
     { name = "pulser-simulation", specifier = ">=1.9,<1.11" },
     { name = "qutip", specifier = ">=5" },
@@ -2502,6 +2504,36 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/c7/74/cecb20d032bc5f98ec2a6b373fc464a6979de6a306f7bb1db0fd61ecd922/pennylane_lightning-0.45.0-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:7992ba71246751cabebfc371b8cbe6b953bfdb746c2044c8161a9373d1eda33c", size = 25528043, upload-time = "2026-05-12T19:11:27.129Z" },
     { url = "https://files.pythonhosted.org/packages/21/2a/e17e7a8746be2539c255ca6c53dfb7e7e3bb1d54c71e2219065021a8fd0d/pennylane_lightning-0.45.0-cp314-cp314-win_amd64.whl", hash = "sha256:3e0869f6fe2091bf9cb88f501257ccb18d2dd4a21e7a0d5d66239c10897a36e6", size = 5435459, upload-time = "2026-05-12T19:11:29.87Z" },
     { url = "https://files.pythonhosted.org/packages/84/03/c1f12a8d137c135551c9fb71890021d8958dc0d6152505907cf35854df68/pennylane_lightning-0.45.0-py3-none-any.whl", hash = "sha256:24f6c1f7db13dec80fdbe167579c5c42f1098c8f798ba9513e1b8d0906f64cc1", size = 1046727, upload-time = "2026-05-12T19:11:31.98Z" },
+]
+
+[[package]]
+name = "physics-tenpy"
+version = "1.1.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy", version = "1.26.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.13' and platform_machine == 'x86_64' and sys_platform == 'darwin'" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and platform_machine != 'x86_64') or (python_full_version < '3.12' and sys_platform != 'darwin')" },
+    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and platform_machine != 'x86_64') or (python_full_version >= '3.13' and platform_machine == 'x86_64' and sys_platform == 'darwin') or (python_full_version >= '3.12' and sys_platform != 'darwin')" },
+    { name = "scipy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/b3/48/b6966adab724a31d1b41cd3cdf4204109f76751a319f60708113e6b7cc2c/physics_tenpy-1.1.1.tar.gz", hash = "sha256:02e4ea1e320b9aa1472f040a0c2c5177fa681ba8d570415f41d045b6c95de1ed", size = 1068653, upload-time = "2026-08-31T18:59:16.769Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/2f/91/0ba8bdbeba4f994000dea6140caf167225423293f3da701e1f47f041f24f/physics_tenpy-1.1.1-cp311-cp311-macosx_10_9_x86_64.whl", hash = "sha256:f84706c9e505f9db4f26160e70cdcefb906db729df85eaad317c3ce9968166c7", size = 1245864, upload-time = "2026-08-31T18:58:42.361Z" },
+    { url = "https://files.pythonhosted.org/packages/d3/05/9d1cadc298535e8b1de70fc28445dd6ceba621057612e5e44ed0e553ebd9/physics_tenpy-1.1.1-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:2ff633870b4655154c50ef1ea2fc64f0ddea7df6cea6ca0597ed68813b49e8ae", size = 1222230, upload-time = "2026-08-31T18:58:44.032Z" },
+    { url = "https://files.pythonhosted.org/packages/e9/43/85daeae9139784ac1f513ccc3c7842106ac5e2eea6b6c6921256efa62486/physics_tenpy-1.1.1-cp311-cp311-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:b839ce558763dc81d107c607ffeddcd7f08a6683bdeac64c2fdf92fe0977e716", size = 2759610, upload-time = "2026-08-31T18:58:45.987Z" },
+    { url = "https://files.pythonhosted.org/packages/13/ae/a4c34ac3d77d1207d49e5e6fa6b0373aaddacacfb4a777403b38d4e76b21/physics_tenpy-1.1.1-cp311-cp311-win_amd64.whl", hash = "sha256:f7b1c0a253b178bf0d1d0737da99f1a77989a12a20f461e27381103c7f254587", size = 1206303, upload-time = "2026-08-31T18:58:47.572Z" },
+    { url = "https://files.pythonhosted.org/packages/02/a9/19febf625143a6b6e1cffa86ed941229c056b5f39a97205c6c826a77e140/physics_tenpy-1.1.1-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:063ae74bdeebf3de55b0fc8724579ea51c4122e88f69adb78acbe15d007ec222", size = 1244985, upload-time = "2026-08-31T18:58:49.154Z" },
+    { url = "https://files.pythonhosted.org/packages/8d/02/fd51d970b182d71bf81b4d3e84b29bccd87c33e629fdd0861431ed704378/physics_tenpy-1.1.1-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:83eafcf62b848de8bce23d121241f87ab3c7bb331960c50d4f3ff95158b58219", size = 1220759, upload-time = "2026-08-31T18:58:50.794Z" },
+    { url = "https://files.pythonhosted.org/packages/48/b2/b98227e2429fa842b516f513cb8b98c58efcb250332aad8c6dbe61e2677c/physics_tenpy-1.1.1-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:6187ab11f16b7e6d66a402c5122b5144de1fd4e60f1edf80f6b5ef1237c819ec", size = 2706876, upload-time = "2026-08-31T18:58:52.744Z" },
+    { url = "https://files.pythonhosted.org/packages/81/84/5844049a69d36feeba54f0f49c2282f5855abf8ba7770166935aa98f3ce0/physics_tenpy-1.1.1-cp312-cp312-win_amd64.whl", hash = "sha256:f8dddf773ccd539b9eb11cecc19885aa1884e33f6b01bb4dfb636bede8f3e226", size = 1204484, upload-time = "2026-08-31T18:58:54.361Z" },
+    { url = "https://files.pythonhosted.org/packages/39/52/b02e6a34315d74aec850903e2b0c69ab8dd1c569f96245fe1d2355821104/physics_tenpy-1.1.1-cp313-cp313-macosx_10_13_x86_64.whl", hash = "sha256:297e9d75a4d3771c67c88b055603e591c40c7374fb17a6fff9c21e759171466a", size = 1245514, upload-time = "2026-08-31T18:58:56.188Z" },
+    { url = "https://files.pythonhosted.org/packages/26/23/88de11e68a43d027acdc75f844abf48e1aa6d55d68da90644bd089f167b1/physics_tenpy-1.1.1-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:8ed58bc12886e2fa8607565f25ba9d9ce36b6871a41b0b19869c3cd1bb22ab3e", size = 1221182, upload-time = "2026-08-31T18:58:57.905Z" },
+    { url = "https://files.pythonhosted.org/packages/3b/e2/7d91d0ce4e8ef2868c63f52bbb584a3f1fd8083122ff78a23626029c9fbc/physics_tenpy-1.1.1-cp313-cp313-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:40e8a70bb05441bddf7989a1beaac0655ce1fa78daa889090f02457d3ec97312", size = 2705413, upload-time = "2026-08-31T18:58:59.77Z" },
+    { url = "https://files.pythonhosted.org/packages/a2/40/5d4d9aaf7e64a70afc67dcd252560357d95afd27899c44a57b5cd2eeae18/physics_tenpy-1.1.1-cp313-cp313-win_amd64.whl", hash = "sha256:7a46ce2f3b1b382d6fc7116425f7c9005255df54c8f545971bb6b5e6f993aed5", size = 1204448, upload-time = "2026-08-31T18:59:01.409Z" },
+    { url = "https://files.pythonhosted.org/packages/fe/9d/7d510e93e50ec8e1149367c94e4a16b249443d53650aef9b7c3e79f28654/physics_tenpy-1.1.1-cp314-cp314-macosx_10_15_x86_64.whl", hash = "sha256:fc88ebd848e8115f17e830885e4dd80722e1b77b3f756ce0b430831b41b73b9e", size = 1245683, upload-time = "2026-08-31T18:59:03.296Z" },
+    { url = "https://files.pythonhosted.org/packages/01/90/7901e85de5aa28b9c2017314e0e2d64e6d7736c795dc6297e647c699c26f/physics_tenpy-1.1.1-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:26f1017a3dfd123356d1384c965f97ca819d82ef59736f615566b511c7c55a11", size = 1221707, upload-time = "2026-08-31T18:59:05.078Z" },
+    { url = "https://files.pythonhosted.org/packages/c8/c7/99dd6381f7d37f51c88266476877e6e75f5a9f3862a52d37b92477db834c/physics_tenpy-1.1.1-cp314-cp314-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:aa2088171be8906d46eaf6f3c56dcd7b45ecaabe86895f822f962ff273e7dfa2", size = 2694968, upload-time = "2026-08-31T18:59:07.044Z" },
+    { url = "https://files.pythonhosted.org/packages/41/ef/fcbcc6f72bd52682b59ec6dc5f7aa3590be171c6ae5766d5ff40553a4ed4/physics_tenpy-1.1.1-cp314-cp314-win_amd64.whl", hash = "sha256:deae279342b2e9efd8e31e6fe93f1acc957d5ba298217f9e2649b47fe4479979", size = 1206912, upload-time = "2026-08-31T18:59:08.824Z" },
 ]
 
 [[package]]
