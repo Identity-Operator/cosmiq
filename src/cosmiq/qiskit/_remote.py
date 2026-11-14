@@ -231,8 +231,10 @@ def profile_of(results: Sequence[dict[str, Any]]) -> str | None:
 
 
 class RemoteSamplerV2(SamplerV2):
-    """`SamplerV2(session=..., register=..., device=None, seed=None, default_shots=1024)`: the
-    module's sampler. Results have the local `SamplerV2`'s shapes."""
+    """`SamplerV2(session=..., register=..., device=None, seed=None, default_shots=None)`: the
+    module's sampler. `default_shots=None` is the target's maximum, 1,000 shots a row (not
+    Qiskit's 1,024, which the virtual QPU would refuse). Results have the local `SamplerV2`'s
+    shapes."""
 
     def __init__(
         self,
@@ -241,12 +243,14 @@ class RemoteSamplerV2(SamplerV2):
         register: Register,
         device: str | None = None,
         seed: int | None = None,
-        default_shots: int = 1024,
+        default_shots: int | None = None,
         **options: Any,
     ) -> None:
         self._remote = remote(session, register, device, seed, options)
+        if default_shots is None:
+            default_shots = _digital.MAX_SHOTS  # the target's maximum (the lead's ruling)
         whole(default_shots, "default_shots", 1)
-        self._default_shots = default_shots
+        self._default_shots = vqpu_shots(default_shots)
 
     def run(self, pubs: Iterable[SamplerPubLike], *, shots: int | None = None) -> PrimitiveJob:
         """Converts and checks every pub and builds its jobs now (refusals raise here); the job

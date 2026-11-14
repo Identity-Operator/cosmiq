@@ -121,7 +121,10 @@ with cq.remote.session("vqpu:cosmiq-ref-1") as qpu:
   rows are 4 jobs at 100 shots, and 10 jobs of 100 rows at 1,000 (exit B1). Parameters stay
   unbound on the wire, and the box binds each row itself, without Qiskit.
 - **Physics:** the box's own. That is the profile's full noise with its readout errors, one
-  trajectory per shot, at 1 to 1,000 shots a row. `noise`, `trajectories`, `max_memory` and, on
+  trajectory per shot, at 1 to 1,000 shots a row.
+- **Shots:** the remote `SamplerV2`'s `default_shots` is the target's maximum, 1,000 a row, not
+  Qiskit's 1,024. So `run()` without `shots=` is accepted, and `shots=` (or `default_shots=`)
+  above 1,000 is refused with a `FormatError` naming the limit. `noise`, `trajectories`, `max_memory` and, on
   a vQPU session, `seed` aren't taken.
 - **Seeds:** on the virtual QPU the site draws each job's seed and keeps it. In `local()`, `seed=`
   is the root (`None`: a fresh one per pub, in the metadata). A pub's first job runs on the seed

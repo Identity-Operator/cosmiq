@@ -490,6 +490,22 @@ def test_the_remote_primitives_check_their_arguments(site: DigitalSite) -> None:
 
 @pytest.mark.enable_socket
 @pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_vqpu_samplers_default_shots_are_the_targets_maximum(site: DigitalSite) -> None:
+    qc, _ = circuit_8()
+    with qpu(site) as handle:
+        sampler = SamplerV2(session=handle, register=chain(2))
+        pub = sampler.run([(qc, np.zeros(8))]).result()[0]  # no shots=: accepted
+        with pytest.raises(FormatError, match="1 to 1000 shots"):
+            sampler.run([(qc, np.zeros(8))], shots=1001)
+        with pytest.raises(FormatError, match="1 to 1000 shots"):
+            SamplerV2(session=handle, register=chain(2), default_shots=1001)
+    assert pub.metadata["shots"] == 1000  # the target's maximum, not Qiskit's 1,024
+    assert pub.data.meas.num_shots == 1000
+    assert [job["shots"] for job in site.posted()] == [1000]
+
+
+@pytest.mark.enable_socket
+@pytest.mark.allow_hosts(["127.0.0.1"])
 def test_a_site_with_digital_jobs_off_answers_vqpu_digital_disabled(site: DigitalSite) -> None:
     site.digital_enabled = False
     qc, _ = circuit_8()

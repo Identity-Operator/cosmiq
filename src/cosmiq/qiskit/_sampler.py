@@ -92,7 +92,7 @@ class SamplerV2(BaseSamplerV2):
 
     With `session=` (a vqpu:* session or `cq.remote.local()`) it's the remote sampler instead
     (Stage 8.1b, `cosmiq.qiskit._remote`): `SamplerV2(session=..., register=..., device=None,
-    seed=None, default_shots=1024)`."""
+    seed=None, default_shots=None)`, whose default is the target's maximum, 1,000 shots."""
 
     def __new__(cls, *args: Any, session: object = None, **kwargs: Any) -> "SamplerV2":
         if session is not None:  # Stage 8.1b: the remote sampler
