@@ -8,17 +8,21 @@ is refused (CapabilityError) rather than exported with Pulser's. Pulser's field 
 disc and its |Δ| limit symmetric, so those two aren't carried exactly: check the schedule
 against its cosmiq device first (a program's forward, or cosmiq.devices.discretize, does).
 
-PWL channels become CompositeWaveforms of RampWaveforms; pulses split at every phase
-breakpoint; the local detuning maps directly to a DMM (define_detuning_map /
+PWL channels become CompositeWaveforms, split at every phase breakpoint into pulses: a flat
+piece is a ConstantWaveform, and a sloped one a CustomWaveform of the PWL's per-ns midpoint
+samples. The local detuning maps directly to a DMM (define_detuning_map /
 config_detuning_map / add_dmm_detuning). Times become integer ns; positions are absolute, as
 Pulser reads them. Returns the JSON string that pulser's validate_abstract_repr and
 Sequence.from_abstract_repr accept.
 
-How the samples compare. Pulser samples a ramp of d ns at k = 0 ... d - 1 as
-start + k·(stop - start)/(d - 1), so each segment's area, d·(start + stop)/2, is exactly
-the PWL's, while a per-ns sample can differ from the PWL at that nanosecond's midpoint by
-up to |slope|·1 ns. A 1 ns piece (where a phase edge falls next to a breakpoint, on a device
-with a 1 ns clock) becomes a constant at the piece's mean, which keeps its area exact too.
+How the samples compare. Pulser plays one sample per ns, and the sample for nanosecond k of a
+sloped piece is the PWL at k + 1/2 ns, cosmiq's own cell midpoint, so each segment's area is
+exact and nothing is shifted against cosmiq's cells. Pulser's RampWaveform isn't used: it
+samples d ns at k = 0 ... d - 1 from start to stop, which reaches `stop` 1 ns early and took up
+to 87% of Stage 8.6's X2 budget (docs/export.md). The samples are convex combinations of the
+piece's end values, so a non-negative Ω stays non-negative. A 1 ns piece (where a phase edge
+falls next to a breakpoint, on a device with a 1 ns clock) becomes a constant at the piece's
+mean, its midpoint value too.
 
 Pulser itself is never imported: the output is plain JSON.
 """
@@ -59,7 +63,8 @@ def _nanoseconds(series: Series, name: str) -> list[int]:
 
 
 def _waveform(times: list[int], values: Floats, start: int, stop: int) -> dict[str, Any]:
-    """The PWL through (times, values) on [start, stop] ns, as Pulser waveforms."""
+    """The PWL through (times, values) on [start, stop] ns, as Pulser waveforms: constants,
+    and the per-ns midpoint samples of each sloped piece (module docstring)."""
     points = [start, *(t for t in times if start < t < stop), stop]
     levels = np.interp(points, times, values).tolist()
     pieces: list[dict[str, Any]] = []
@@ -68,7 +73,9 @@ def _waveform(times: list[int], values: Floats, start: int, stop: int) -> dict[s
         if first == last or duration == 1:
             pieces.append({"kind": "constant", "duration": duration, "value": (first + last) / 2})
         else:
-            pieces.append({"kind": "ramp", "duration": duration, "start": first, "stop": last})
+            middle = (np.arange(duration) + 0.5) / duration  # each nanosecond's midpoint
+            samples = first * (1.0 - middle) + last * middle
+            pieces.append({"kind": "custom", "samples": samples.tolist()})
     if len(pieces) == 1:
         return pieces[0]
     return {"kind": "composite", "waveforms": pieces}

@@ -10,3 +10,12 @@ other:
     corrupted exports (the detuning x 1.02, the phase sign flipped, the local
     pattern reversed) must fail the same rules. Noise off, N <= 6 and the corpus
     only; no claim about any real QPU.
+fixes:
+  - |
+    ``to_pulser`` writes each sloped PWL piece as a ``CustomWaveform`` of the
+    PWL's per-nanosecond midpoint samples, instead of a ``RampWaveform``.
+    Pulser samples a ramp of d ns from start to stop at k = 0 ... d - 1, so
+    every exported ramp reached its end value 1 ns early; on the conformance
+    corpus that took up to 87% of the 1e-3 budget against cosmiq's emulator
+    (Stage 8.6). Each segment's area stays exact, and the samples are convex
+    combinations of the piece's end values, so Ω never goes negative.

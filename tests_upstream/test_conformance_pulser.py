@@ -14,10 +14,9 @@ on its programs: (a) every pulse's detuning x 1.02 on at least half of the progr
 Δ != 0; (b) every pulse's phase sign flipped on at least one Ramsey program; (c) the detuning
 map's weights reversed on at least one local program.
 
-Reported, not graded: the same exports with each ramp re-encoded through the PWL's midpoint
-samples. Pulser samples a ramp of d ns as start + k·(stop - start)/(d - 1); this puts
-PWL(a + k + 1/2) at sample k instead, a test of how much X2's distance comes from the ramp
-encoding.
+The export writes each sloped piece as the PWL's per-ns midpoint samples (Stage 8.6's finding:
+Pulser's RampWaveform reached `stop` 1 ns early and took up to 87% of X2's budget, against at
+most 1.75e-5 for midpoint samples in the build's reported extra).
 
 With COSMIQ_CONFORMANCE_OUT set, every number is written there as JSON, unrounded.
 """
@@ -93,8 +92,8 @@ def native(program: Program) -> str:
 def _scaled(waveform: dict[str, Any], factor: float) -> dict[str, Any]:
     if waveform["kind"] == "constant":
         return {**waveform, "value": waveform["value"] * factor}
-    if waveform["kind"] == "ramp":
-        return {**waveform, "start": waveform["start"] * factor, "stop": waveform["stop"] * factor}
+    if waveform["kind"] == "custom":
+        return {**waveform, "samples": [v * factor for v in waveform["samples"]]}
     return {**waveform, "waveforms": [_scaled(w, factor) for w in waveform["waveforms"]]}
 
 
@@ -150,27 +149,3 @@ def test_x3b_pulser_phase_flipped_fails_on_a_ramsey_program() -> None:
 
 def test_x3c_pulser_pattern_reversed_fails_on_a_local_program() -> None:
     assert len(_control("pattern", [p for p in CORPUS if p.local])) >= 1
-
-
-def _midpoints(waveform: dict[str, Any]) -> dict[str, Any]:
-    if waveform["kind"] == "composite":
-        return {**waveform, "waveforms": [_midpoints(w) for w in waveform["waveforms"]]}
-    if waveform["kind"] == "constant":
-        return waveform
-    start, stop, d = waveform["start"], waveform["stop"], waveform["duration"]
-    half = 0.5 * (stop - start) / d
-    return {**waveform, "start": start + half, "stop": stop - half}
-
-
-@pytest.mark.parametrize("program", CORPUS, ids=IDS)
-def test_reported_pulser_with_midpoint_ramps(program: Program) -> None:
-    sequence = json.loads(native(program))
-    for op in sequence["operations"]:
-        if op["op"] == "pulse":
-            op["amplitude"] = _midpoints(op["amplitude"])
-            op["detuning"] = _midpoints(op["detuning"])
-        elif op["op"] == "add_dmm_detuning":
-            op["waveform"] = _midpoints(op["waveform"])
-    result = x2(json.dumps(sequence), program)
-    record(f"pulser-extra-midpoints-{program.name}", result)
-    assert result["tvd"] >= 0.0  # reported, not graded

@@ -1,6 +1,6 @@
 """The Pulser export (audit M7, E6), without Pulser installed: the abstract-repr structure,
-phase splits, ramps, the DMM, and the area and per-ns sample criteria computed with Pulser's
-documented ramp sampling. Pulser itself checks the same output in tests_upstream/."""
+phase splits, sloped pieces as per-ns midpoint samples (Stage 8.6's finding), the DMM, and the
+area and per-ns sample criteria. Pulser itself checks the same output in tests_upstream/."""
 
 import json
 import math
@@ -37,12 +37,10 @@ def _samples(waveform: dict[str, Any]) -> list[float]:
     kind = waveform["kind"]
     if kind == "composite":
         return [s for part in waveform["waveforms"] for s in _samples(part)]
-    duration = waveform["duration"]
     if kind == "constant":
-        return [waveform["value"]] * duration
-    start, stop = waveform["start"], waveform["stop"]
-    slope = (stop - start) / (duration - 1)
-    return [start + k * slope for k in range(duration)]
+        return [waveform["value"]] * waveform["duration"]
+    assert kind == "custom"  # sloped pieces: one sample per ns
+    return list(waveform["samples"])
 
 
 def _pulses(sequence: dict[str, Any]) -> list[dict[str, Any]]:
@@ -66,29 +64,34 @@ def test_the_sequence_structure() -> None:
     assert all(p["channel"] == "rydberg_global" for p in pulses)
 
 
-def test_pwl_becomes_ramps_split_at_the_phase_edges() -> None:
+def test_pwl_becomes_midpoint_samples_split_at_the_phase_edges() -> None:
     first, second = _pulses(_sequence(schedule()))
-    assert first["amplitude"] == {
-        "kind": "composite",
-        "waveforms": [
-            {"kind": "ramp", "duration": 100, "start": 0.0, "stop": 10.0},
-            {"kind": "constant", "duration": 400, "value": 10.0},
-        ],
-    }
-    assert second["amplitude"]["waveforms"][-1] == {
-        "kind": "ramp",
-        "duration": 100,
-        "start": 10.0,
-        "stop": 0.0,
-    }
-    # The detuning ramp from -10 to 10 is cut at the phase edge, 0.5 µs, where it's 0.
-    # Interpolated, so equal up to rounding (it differs by ~1e-16 on some platforms).
-    for ramp, (start, stop) in (
-        (first["detuning"], (-10.0, 0.0)),
-        (second["detuning"], (0.0, 10.0)),
-    ):
-        assert (ramp["kind"], ramp["duration"]) == ("ramp", 500)
-        assert (ramp["start"], ramp["stop"]) == pytest.approx((start, stop), abs=1e-12)
+    up = first["amplitude"]["waveforms"]
+    assert [piece["kind"] for piece in up] == ["custom", "constant"]
+    assert up[0]["samples"] == pytest.approx([0.1 * k + 0.05 for k in range(100)], abs=1e-12)
+    assert up[1] == {"kind": "constant", "duration": 400, "value": 10.0}
+    down = second["amplitude"]["waveforms"][-1]
+    assert down["samples"] == pytest.approx([9.95 - 0.1 * k for k in range(100)], abs=1e-12)
+    # The detuning sweep from -10 to 10 is cut at the phase edge, 0.5 µs, where it's 0.
+    for piece, start in ((first["detuning"], -10.0), (second["detuning"], 0.0)):
+        assert piece["kind"] == "custom"
+        assert piece["samples"] == pytest.approx([start + 0.02 * (k + 0.5) for k in range(500)])
+
+
+def test_no_amplitude_sample_goes_negative() -> None:
+    # Every sample is a convex combination of a piece's end values, so Ω >= 0 holds at every
+    # nanosecond, ramps to and from 0 included; and none passes the plateau.
+    steep = amplitude([0.0, 0.076, 0.924, 1.0], [0.0, 15.079, 15.079, 0.0])
+    for data in (schedule(), with_channel(schedule(), steep)):
+        for edges in ((0.0, 0.5, 1.0), (0.0, 0.004, 0.996, 1.0), (0.0, 0.101, 0.899, 1.0)):
+            phases = [0.1 * k for k in range(len(edges) - 1)]
+            pulses = _pulses(_sequence(with_channel(data, phase(edges, phases))))
+            samples = np.concatenate([_samples(p["amplitude"]) for p in pulses])
+            peak = float(np.max(data.channels["amplitude"].values))
+            assert samples.min() >= 0.0
+            assert samples.max() <= peak
+    dmm = _sequence(schedule(weights=[1.0, 0.25]))["operations"][-1]["waveform"]
+    assert max(_samples(dmm)) <= 0.0  # and δ stays <= 0
 
 
 def test_a_one_nanosecond_piece_keeps_its_area() -> None:
@@ -123,7 +126,7 @@ def _pwl(times: list[float], values: list[float], t: np.ndarray[Any, Any]) -> An
 
 
 @pytest.mark.parametrize("edges", [(0.0, 0.5, 1.0), (0.0, 0.333, 0.6, 1.0), (0.0, 0.101, 1.0)])
-def test_areas_match_and_samples_stay_within_a_slope(edges: tuple[float, ...]) -> None:
+def test_areas_match_and_samples_are_the_midpoints(edges: tuple[float, ...]) -> None:
     times = [0.0, 0.1, 0.9, 1.0]
     values = [0.0, 10.0, 10.0, 0.0]
     phases = [0.1 * k for k in range(len(edges) - 1)]
@@ -136,8 +139,7 @@ def test_areas_match_and_samples_stay_within_a_slope(edges: tuple[float, ...]) -
         area = (b - a) * (exact[a] + exact[b]) / 2  # each segment is linear
         assert math.isclose(samples[a:b].sum(), area, rel_tol=1e-12)
     midpoints = _pwl(times, values, ns[:-1] + 0.5)
-    slope = 10.0 / 100  # per ns
-    assert np.abs(samples - midpoints).max() <= slope * 1.0 + 1e-12
+    assert np.abs(samples - midpoints).max() <= 1e-12  # each sample is its ns's midpoint
 
 
 def test_the_batch_row() -> None:

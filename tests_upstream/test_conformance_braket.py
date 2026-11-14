@@ -159,6 +159,9 @@ def test_the_corpus_is_inside_ref1s_limits() -> None:
     for program in CORPUS:
         assert check(program.schedule, REF) == [], program.name
     assert {p.mode for p in CORPUS if p.local} == {"rewrite", "direct"}
+    for program in CORPUS:  # X3(c) reverses the pattern: a palindrome couldn't be corrupted
+        weights = list(program.schedule.local_weights or [])
+        assert weights == [] or weights != weights[::-1], program.name
     assert [p.name for p in CORPUS if p.ramsey] == ["ramsey-1", "ramsey-local-2"]
     assert len({p.seed for p in CORPUS}) == 12
 

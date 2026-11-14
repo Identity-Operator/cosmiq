@@ -481,21 +481,24 @@ def untraced() -> Iterator[None]:
 
 
 def timed_load(data: bytes) -> float:
-    began = time.perf_counter()
+    """The process's CPU seconds for one load (time.process_time), not wall time: on a loaded
+    shared host, wall time broke the 6x rule twice (8.1a's gate, and 8.6's: 6.69), from time
+    the process spent waiting (8.6 code audit M1, principle 11). The thresholds are unchanged."""
+    began = time.process_time()
     load_checkpoint(data)
-    return time.perf_counter() - began
+    return time.process_time() - began
 
 
 def test_a_long_key_over_a_long_list_loads_in_linear_time() -> None:
     """M4's rules (a) and (c), fixed before the fix: the 1-MiB file loads (or is refused by name)
-    in under 2.0 s, each of 3 times; the 4-MiB file's time (the least of 3) is at most 6 times the
-    1-MiB file's (the least of 3)."""
+    in under 2.0 s, each of 5 times; the 4-MiB file's time (the least of 5) is at most 6 times the
+    1-MiB file's (the least of 5). CPU time, the least of 5 (8.6 code audit M1; was 3)."""
     one, four = long_key_over_a_long_list(1), long_key_over_a_long_list(4)
     loaded = load_checkpoint(one)  # untimed, under coverage if it's on
     assert len(loaded.state["k" * (1 << 20)]) == 524_288
     with untraced():
-        times_one = [timed_load(one) for _ in range(3)]
-        times_four = [timed_load(four) for _ in range(3)]
+        times_one = [timed_load(one) for _ in range(5)]
+        times_four = [timed_load(four) for _ in range(5)]
     assert all(t < 2.0 for t in times_one), times_one
     assert min(times_four) <= 6 * min(times_one), (times_one, times_four)
 
@@ -516,14 +519,14 @@ def long_key_over_containers(scale: int, kind: str) -> bytes:
 @pytest.mark.parametrize("kind", ["lists", "pairs"])
 def test_a_long_key_over_containers_loads_in_linear_time(kind: str) -> None:
     """m24: M4's rules (a) and (c), unchanged, on items that are containers (a list of lists, a
-    `$dict` of pairs): the 1-MiB file loads in under 2.0 s, each of 3 times; the 4-MiB file's
-    least time is at most 6 times the 1-MiB file's."""
+    `$dict` of pairs): the 1-MiB file loads in under 2.0 s, each of 5 times; the 4-MiB file's
+    least time is at most 6 times the 1-MiB file's. CPU time, the least of 5 (8.6 audit M1)."""
     one, four = long_key_over_containers(1, kind), long_key_over_containers(4, kind)
     loaded = load_checkpoint(one)  # untimed, under coverage if it's on
     assert len(loaded.state["k" * (1 << 20)]) == (131_072 if kind == "lists" else 65_536)
     with untraced():
-        times_one = [timed_load(one) for _ in range(3)]
-        times_four = [timed_load(four) for _ in range(3)]
+        times_one = [timed_load(one) for _ in range(5)]
+        times_four = [timed_load(four) for _ in range(5)]
     assert all(t < 2.0 for t in times_one), times_one
     assert min(times_four) <= 6 * min(times_one), (times_one, times_four)
 
