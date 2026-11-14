@@ -43,7 +43,7 @@ def test_a_memory_experiment_reports_its_rate_and_heralds() -> None:
 
 
 def test_a_memory_experiment_checks_its_arguments() -> None:
-    with pytest.raises(TypeError, match="noise must be a qec.Noise"):
+    with pytest.raises(TypeError, match=r"noise must be a qec\.Noise"):
         qec.memory_experiment("surface", 3, 1e-3, 10)  # type: ignore[arg-type]
     for shots in (0, True, 1.5):
         with pytest.raises(ValueError, match="shots must be a positive integer"):

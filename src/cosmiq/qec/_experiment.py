@@ -69,9 +69,7 @@ class Result:
     @property
     def failures(self) -> npt.NDArray[np.bool_]:
         """Per shot: True where the prediction was wrong."""
-        wrong: npt.NDArray[np.bool_] = np.any(
-            self.predictions != self.samples.observables, axis=1
-        )
+        wrong: npt.NDArray[np.bool_] = np.any(self.predictions != self.samples.observables, axis=1)
         return wrong
 
 

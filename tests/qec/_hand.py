@@ -23,9 +23,7 @@ class HandRepetition:
     def erasure_locations(self) -> tuple[qec.Erasure, ...]:
         return self._build(qec.Noise(0.0), self._d)[1]
 
-    def _build(
-        self, noise: qec.Noise, rounds: int
-    ) -> tuple[stim.Circuit, tuple[qec.Erasure, ...]]:
+    def _build(self, noise: qec.Noise, rounds: int) -> tuple[stim.Circuit, tuple[qec.Erasure, ...]]:
         d = self._d
         data = [2 * i for i in range(d)]
         ancillas = [2 * i + 1 for i in range(d - 1)]

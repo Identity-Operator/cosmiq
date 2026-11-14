@@ -4,7 +4,7 @@ unrounded.
 
 - **Q1:** our matching weight against the exact reference's, on every shot, in each of 24 cells;
   predictions on the shots where the d = 3 reference proves the minimum unique, and the two
-  LERs within 3σ at d = 5. At p_loss > 0, both of our decoders are graded, each against the
+  LERs within 3 sigma at d = 5. At p_loss > 0, both of our decoders are graded, each against the
   reference with its own weights (the lead's ruling).
 - **Q2:** a one-sided exact McNemar test at 99% on the discordant pairs of the two decoders, on
   the same samples, after the pre-registered pilot.
@@ -246,7 +246,9 @@ def grade_q1(job: dict[str, Any]) -> dict[str, Any]:
         ours_p, ref_p = job[f"{name}/prediction"], job[f"ref/{ref_name}/prediction"]
         bad = [i for i in range(cell.shots) if not close(float(ours_w[i]), float(ref_w[i]))]
         scale = np.maximum(np.abs(ours_w), np.abs(ref_w))
-        relative = np.divide(np.abs(ours_w - ref_w), scale, out=np.zeros_like(scale), where=scale > 0)
+        relative = np.divide(
+            np.abs(ours_w - ref_w), scale, out=np.zeros_like(scale), where=scale > 0
+        )
         entry: dict[str, Any] = {
             "reference_weights": ref_name,
             "weight_mismatches": len(bad),
@@ -281,7 +283,9 @@ def grade_q1(job: dict[str, Any]) -> dict[str, Any]:
         entry["pass"] = bool(ok)
         report["decoders"][name] = entry
         passed = passed and ok
-    report["cpu_reference_s"] = sum(v for k, v in job.items() if k.startswith("ref/") and k.endswith("/cpu"))
+    report["cpu_reference_s"] = sum(
+        v for k, v in job.items() if k.startswith("ref/") and k.endswith("/cpu")
+    )
     report["pass"] = bool(passed)
     return report
 
@@ -304,20 +308,39 @@ def mcnemar(blind_wrong: int, aware_wrong: int) -> float:
     return float(Fraction(tail, 2**n))
 
 
-def pilot(cells: Sequence[Cell], graded_shots: dict[tuple[str, int, float], int], pool_size: int | None = None) -> dict[str, Any]:
+def pilot(
+    cells: Sequence[Cell],
+    graded_shots: dict[tuple[str, int, float], int],
+    pool_size: int | None = None,
+) -> dict[str, Any]:
     rows = []
     for job in run([("pilot", c) for c in cells], pool_size):
         cell: Cell = job["cell"]
         ler = float(np.mean(job["loss_blind/prediction"] != job["samples"].observables[:, 0]))
         shots = graded_shots[(cell.code, cell.d, cell.p_loss)]
-        rows.append({"cell": asdict(cell), "ler_blind": ler, "graded_shots": shots, "projected_discordant": ler * shots, "graded": ler * shots >= PILOT_FLOOR})
+        rows.append(
+            {
+                "cell": asdict(cell),
+                "ler_blind": ler,
+                "graded_shots": shots,
+                "projected_discordant": ler * shots,
+                "graded": ler * shots >= PILOT_FLOOR,
+            }
+        )
     withheld = any(not r["graded"] for r in rows if r["cell"]["d"] == 5)
     decision = {}
     for r in rows:
         c = r["cell"]
         graded = r["graded"] and not (c["d"] == 5 and withheld)
-        decision[f"{c['code']} d={c['d']} p_loss={c['p_loss']!r}"] = "graded" if graded else "reported"
-    return {"rows": rows, "repetition_d5_withheld": withheld, "decision": decision, "decided_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        decision[f"{c['code']} d={c['d']} p_loss={c['p_loss']!r}"] = (
+            "graded" if graded else "reported"
+        )
+    return {
+        "rows": rows,
+        "repetition_d5_withheld": withheld,
+        "decision": decision,
+        "decided_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
 
 
 def grade_q2(job: dict[str, Any], graded: bool) -> dict[str, Any]:
@@ -344,14 +367,25 @@ def grade_q2(job: dict[str, Any], graded: bool) -> dict[str, Any]:
     }
 
 
-def q2(graded: Sequence[Cell], reported: Sequence[Cell], decision: dict[str, str], pool_size: int | None = None) -> dict[str, Any]:
+def q2(
+    graded: Sequence[Cell],
+    reported: Sequence[Cell],
+    decision: dict[str, str],
+    pool_size: int | None = None,
+) -> dict[str, Any]:
     def is_graded(c: Cell) -> bool:
         return decision.get(f"{c.code} d={c.d} p_loss={c.p_loss!r}", "graded") == "graded"
 
     jobs = run([("q2", c) for c in [*graded, *reported]], pool_size)
     rows = [grade_q2(job, job["cell"] in graded and is_graded(job["cell"])) for job in jobs]
     counted = [r for r in rows if r["graded"]]
-    return {"exit": "Q2", "cells": rows, "graded_cells": len(counted), "graded_passed": sum(r["pass"] for r in counted), "pass": all(r["pass"] for r in counted)}
+    return {
+        "exit": "Q2",
+        "cells": rows,
+        "graded_cells": len(counted),
+        "graded_passed": sum(r["pass"] for r in counted),
+        "pass": all(r["pass"] for r in counted),
+    }
 
 
 # --- Q3 --------------------------------------------------------------------------------------
@@ -384,7 +418,9 @@ def capacity(code: str, d: int) -> tuple[qec.DecodingGraph, tuple[qec.Erasure, .
     return _Q3[(code, d)]
 
 
-def patterns(code: str, d: int, sampled: int | None, seed: int = 8_430) -> Iterator[tuple[tuple[int, ...], tuple[int, ...]]]:
+def patterns(
+    code: str, d: int, sampled: int | None, seed: int = 8_430
+) -> Iterator[tuple[tuple[int, ...], tuple[int, ...]]]:
     """(locations, Paulis 0-3 for I/X/Y/Z): every pattern of weight <= the limit with every
     assignment, or `sampled` uniform draws (surface d = 5: weight <= 4)."""
     n = d * d if code == "surface" else d
@@ -421,11 +457,21 @@ def q3_case(code: str, d: int, sampled: int | None, pool_size: int | None = 1) -
         parts = [work(task) for task in tasks]
     else:
         context = multiprocessing.get_context("spawn")
-        with concurrent.futures.ProcessPoolExecutor(pool_size or workers(), mp_context=context) as pool:
+        with concurrent.futures.ProcessPoolExecutor(
+            pool_size or workers(), mp_context=context
+        ) as pool:
             parts = list(pool.map(work, tasks))
     predicted = np.concatenate([p["loss_aware/prediction"][:, 0] for p in parts])
     wrong = int(np.sum(predicted != observables))
-    return {"code": code, "d": d, "patterns": len(cases), "sampled": sampled is not None, "wrong": wrong, "max_weight": max(len(w) for w, _ in cases), "pass": wrong == 0}
+    return {
+        "code": code,
+        "d": d,
+        "patterns": len(cases),
+        "sampled": sampled is not None,
+        "wrong": wrong,
+        "max_weight": max(len(w) for w, _ in cases),
+        "pass": wrong == 0,
+    }
 
 
 def write(name: str, payload: dict[str, Any]) -> None:

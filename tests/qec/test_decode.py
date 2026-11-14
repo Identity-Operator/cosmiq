@@ -36,7 +36,7 @@ def test_parallel_components_merge_independently() -> None:
             """
         )
     )
-    assert graph.num_detectors == 4 and graph.num_observables == 1 and graph.boundary == 4
+    assert (graph.num_detectors, graph.num_observables, graph.boundary) == (4, 1, 4)
     assert graph.edges == ((0, 1), (2, 4))
     assert graph.probabilities == pytest.approx((0.1 + 0.2 - 2 * 0.02, 0.2))
     assert graph.weights[1] == pytest.approx(math.log(0.8 / 0.2))
@@ -94,7 +94,8 @@ def test_a_shot_with_an_unreachable_boundary_pairs_its_events() -> None:
     graph = DecodingGraph(dem("error(0.1) D0 D1"), [(0,)])
     events, erased = np.array([[True, True]]), np.array([[True]])
     predictions, weights = qec.MatchingDecoder(True).solve(graph, events, erased)
-    assert weights.tolist() == [0.0] and predictions.tolist() == [[]]
+    assert weights.tolist() == [0.0]
+    assert predictions.tolist() == [[]]
     lengths, _ = graph.shortest([0], (0,), [0, 1, 2])
     assert lengths.tolist() == [[0.0, 0.0, math.inf]]
 

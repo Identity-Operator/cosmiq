@@ -7,9 +7,9 @@ import pytest
 pytest.importorskip("stim")
 pytest.importorskip("networkx")
 
-import cosmiq as cq  # noqa: E402
-from cosmiq import qec  # noqa: E402
-from cosmiq._errors import Refused  # noqa: E402
+import cosmiq as cq
+from cosmiq import qec
+from cosmiq._errors import Refused
 
 pytestmark = pytest.mark.qec
 
@@ -24,12 +24,13 @@ def test_the_rates_default_to_p() -> None:
         1e-3,
     )
     assert qec.Noise(1e-3, 0.01, p_measure=0.02).p_measure == 0.02
-    assert qec.Noise(0, 0).p_loss == 0.0 and isinstance(qec.Noise(0, 0).p, float)
+    assert qec.Noise(0, 0).p_loss == 0.0
+    assert isinstance(qec.Noise(0, 0).p, float)
 
 
 @pytest.mark.parametrize("bad", [True, "0.1", None])
 def test_a_rate_must_be_a_number(bad: object) -> None:
-    with pytest.raises(TypeError, match="Noise.p must be a number"):
+    with pytest.raises(TypeError, match=r"Noise\.p must be a number"):
         qec.Noise(bad)  # type: ignore[arg-type]
 
 
@@ -66,7 +67,8 @@ def test_q5_every_mapped_key_is_its_source(device: str) -> None:
     assert {name for name, _, _ in qec.DEVICE_MAPPING} == set(want)
     for name, source, how in qec.DEVICE_MAPPING:
         assert getattr(noise, name) == want[name], name
-        assert source and how
+        assert source
+        assert how
     assert noise.sources == tuple((name, source) for name, source, _ in qec.DEVICE_MAPPING)
 
 

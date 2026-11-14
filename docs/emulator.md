@@ -793,6 +793,8 @@ Every refusal the emulator raises on purpose has a code (generated from the regi
 | `LIB_MARGIN` | INVALID | no | a library graph whose edges or non-edges miss the 2.5 Ω / 0.5 Ω margins | fix: a spacing where every edge has V >= 2.5 Ω and every non-edge V <= 0.5 Ω |
 | `LIB_SIZE` | LIMIT | no | exact MIS sizes or set counts above 24 vertices | fix: a graph of at most 24 vertices |
 | `LIB_CZ_GRAPH` | NOT_IMPLEMENTED | no | an IQP interaction outside the register's CZ pairs | fix: interactions on the register's CZ pairs only |
+| `QEC_CODE` | NOT_IMPLEMENTED | no | a QEC code that isn't built in or registered | fix: code='surface' or 'repetition', or qec.register_code(name, factory) |
+| `QEC_DISTANCE` | LIMIT | no | a built-in QEC code at d other than 3 or 5, or rounds other than d | fix: d=3 or d=5, with rounds = d |
 
 <!-- end refusal table -->
 

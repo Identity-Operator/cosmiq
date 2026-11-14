@@ -87,7 +87,8 @@ def test_at_no_loss_the_error_model_is_stims_own(name: str, d: int) -> None:
 
     def errors(circuit: Any) -> dict[str, float]:
         out: dict[str, float] = {}
-        for inst in circuit.detector_error_model(decompose_errors=True).flattened():
+        model = circuit.detector_error_model(decompose_errors=True, approximate_disjoint_errors=True)
+        for inst in model.flattened():
             if inst.type == "error":
                 key = " ".join(str(t) for t in inst.targets_copy())
                 out[key] = out.get(key, 0.0) + inst.args_copy()[0]
@@ -107,9 +108,11 @@ def test_the_herald_columns_are_there_and_fire_when_there_is_loss(name: str, d: 
     code = qec.code(name, d)
     erasures = code.erasure_locations()
     lossy = qec.sample(code.circuit(qec.Noise(1e-3, 0.05), d), erasures, 200, seed=3)
-    assert lossy.erased.shape == (200, len(erasures)) and lossy.erased.any()
+    assert lossy.erased.shape == (200, len(erasures))
+    assert lossy.erased.any()
     lossless = qec.sample(code.circuit(qec.Noise(1e-3), d), erasures, 200, seed=3)
-    assert lossless.erased.shape == (200, len(erasures)) and not lossless.erased.any()
+    assert lossless.erased.shape == (200, len(erasures))
+    assert not lossless.erased.any()
 
 
 def test_a_code_capacity_circuit_erases_the_data_only() -> None:
@@ -153,7 +156,9 @@ def refused(call: Callable[[], object]) -> Refused:
 def test_an_unknown_code_is_refused() -> None:
     error = refused(lambda: qec.code("hexagonal", 3))
     assert error.codes == ("QEC_CODE",)
-    assert "code 'hexagonal' isn't built in or registered (codes: repetition, surface)" in str(error)
+    assert "code 'hexagonal' isn't built in or registered (codes: repetition, surface)" in str(
+        error
+    )
     assert "qec.register_code" in str(error)
     assert refused(lambda: qec.code(3, 3)).codes == ("QEC_CODE",)  # type: ignore[arg-type]
     assert refused(lambda: qec.memory_experiment("color", 3, qec.Noise(0.0), 1)).codes == (
@@ -214,7 +219,9 @@ def test_isolating_silences_noisy_measurements() -> None:
     alone = isolated(circuit, erasures)
     assert len(alone) == 2
     text = str(alone[0])
-    assert "MR 1" in text and "MR(" not in text
-    assert "HERALDED_ERASE(0.5) 0" in text and "HERALDED_ERASE(0) 2" in text
+    assert "MR 1" in text
+    assert "MR(" not in text
+    assert "HERALDED_ERASE(0.5) 0" in text
+    assert "HERALDED_ERASE(0) 2" in text
     assert "DEPOLARIZE1(0) 0 2" in text
     assert np.all([c.num_measurements == circuit.num_measurements for c in alone])

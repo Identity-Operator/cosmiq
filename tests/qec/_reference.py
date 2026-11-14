@@ -233,9 +233,7 @@ class ExhaustiveDecoder:
             self._refs[key] = RefGraph(str(graph.dem.flattened()), graph.num_detectors)
         return self._refs[key]
 
-    def zero(
-        self, graph: DecodingGraph, erased_row: npt.NDArray[np.bool_]
-    ) -> list[frozenset[int]]:
+    def zero(self, graph: DecodingGraph, erased_row: npt.NDArray[np.bool_]) -> list[frozenset[int]]:
         if not self.loss_aware:
             return []
         return [frozenset(k) for k in graph.keys(graph.erased_edges(erased_row))]

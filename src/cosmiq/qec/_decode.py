@@ -24,6 +24,12 @@ from cosmiq.qec._protocols import Decoder, Erasure
 SCALE = 2.0**40
 """Path lengths are matched as round(length * SCALE): exact to about 1e-12 a path."""
 
+MODEL = {"decompose_errors": True, "approximate_disjoint_errors": True}
+"""The error model's options. Stim asks for `approximate_disjoint_errors` to analyse
+`HERALDED_ERASE`: the erasure's I, X, Y, Z (1/4 each) are disjoint, and enter the model as
+independent X, Y and Z of probability p/4 each, the averaged erasure that sets the loss-blind
+weights."""
+
 Key = tuple[int, ...]
 """An edge's detectors, sorted: (u, v), or (u,) for an edge to the boundary."""
 
@@ -68,8 +74,7 @@ class DecodingGraph:
                 continue  # flips observables only: no matching can see it
             if len(detectors) > 2:
                 raise ValueError(
-                    f"the error model isn't graphlike: a component flips {len(detectors)} "
-                    "detectors"
+                    f"the error model isn't graphlike: a component flips {len(detectors)} detectors"
                 )
             key = tuple(sorted(detectors))
             if key not in probabilities:
@@ -161,7 +166,7 @@ def decoding_graph(circuit: stim.Circuit, erasures: Sequence[Erasure]) -> Decodi
 @functools.lru_cache(maxsize=32)
 def _graph(text: str, erasures: tuple[Erasure, ...]) -> DecodingGraph:
     circuit = stim.Circuit(text)
-    graph = DecodingGraph(circuit.detector_error_model(decompose_errors=True))
+    graph = DecodingGraph(circuit.detector_error_model(**MODEL))
     live = any(
         inst.name == "HERALDED_ERASE" and inst.gate_args_copy()[0] > 0
         for inst in circuit.flattened()
@@ -172,7 +177,7 @@ def _graph(text: str, erasures: tuple[Erasure, ...]) -> DecodingGraph:
     edges = []
     for location, alone in zip(erasures, isolated(circuit, erasures), strict=True):
         found = []
-        for _, detectors, _ in _components(alone.detector_error_model(decompose_errors=True)):
+        for _, detectors, _ in _components(alone.detector_error_model(**MODEL)):
             key = tuple(sorted(detectors))
             if key not in graph.index:
                 raise ValueError(f"erasure {location}: its Paulis land on {key}, not an edge")
@@ -182,9 +187,7 @@ def _graph(text: str, erasures: tuple[Erasure, ...]) -> DecodingGraph:
     return graph
 
 
-def _match(
-    lengths: npt.NDArray[np.float64], masks: npt.NDArray[np.int64]
-) -> tuple[float, int]:
+def _match(lengths: npt.NDArray[np.float64], masks: npt.NDArray[np.int64]) -> tuple[float, int]:
     """The minimum-weight perfect matching of k detection events, each matched to another or
     to the boundary: `lengths` and `masks` are k x (k + 1), the last column the boundary's.
     Returns its weight and the observable mask of its paths."""

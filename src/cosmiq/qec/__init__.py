@@ -13,7 +13,13 @@ loss-blind or loss-aware, with plug-in seams for other codes and decoders. Needs
 """
 
 from cosmiq.qec._codes import StimCode, code, register_code
-from cosmiq.qec._decode import DecodingGraph, MatchingDecoder, decoder, decoding_graph, register_decoder
+from cosmiq.qec._decode import (
+    DecodingGraph,
+    MatchingDecoder,
+    decoder,
+    decoding_graph,
+    register_decoder,
+)
 from cosmiq.qec._experiment import Result, Samples, memory_experiment, sample
 from cosmiq.qec._noise import DEVICE_MAPPING, Noise, noise_from_device
 from cosmiq.qec._protocols import Code, Decoder, Erasure
