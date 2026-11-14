@@ -62,7 +62,9 @@ def reference(qc: Any) -> dict[int, float]:
     mapping = {}
     for instruction in qc.data:
         if instruction.operation.name == "measure":
-            mapping[qc.find_bit(instruction.clbits[0]).index] = qc.find_bit(instruction.qubits[0]).index
+            mapping[qc.find_bit(instruction.clbits[0]).index] = qc.find_bit(
+                instruction.qubits[0]
+            ).index
     probs = Statevector(qc.remove_final_measurements(inplace=False)).probabilities_dict()
     n = qc.num_qubits
     out: dict[int, float] = {}
@@ -99,7 +101,9 @@ def a4_circuits() -> list[tuple[str, Any]]:
     for i, layout in enumerate(([4, 2, 0, 1, 3], [2, 4, 1, 3, 0])):
         qc = random_circuit(5, 6, max_operands=2, seed=4100 + i)
         qc.measure_all()
-        out_t = transpile(qc, target=tgt, optimization_level=3, initial_layout=layout, seed_transpiler=i)
+        out_t = transpile(
+            qc, target=tgt, optimization_level=3, initial_layout=layout, seed_transpiler=i
+        )
         assert out_t.layout.initial_index_layout() != list(range(5))
         out.append((f"level 3, layout {layout}", out_t))
     return out
@@ -177,7 +181,7 @@ def test_a3_the_primitive_contract() -> None:
         samplers, ours.run(samplers).result(), theirs.run(samplers).result(), strict=True
     ):
         assert set(mine.data.keys()) == set(ref.data.keys()), pub
-        for name in ref.data.keys():
+        for name in sorted(ref.data.keys()):
             got, want = getattr(mine.data, name), getattr(ref.data, name)
             assert got.shape == want.shape, pub
             assert (got.num_shots, got.num_bits) == (want.num_shots, want.num_bits), pub
@@ -203,7 +207,9 @@ def test_a11_ideal_noise_on_and_off_give_the_same_counts() -> None:
     for label, qc, register in noise_circuits()[:5]:
         counts = []
         for noise in (True, False):
-            sampler = SamplerV2(device="cosmiq-ref-1-ideal", register=register, noise=noise, seed=11)
+            sampler = SamplerV2(
+                device="cosmiq-ref-1-ideal", register=register, noise=noise, seed=11
+            )
             result = sampler.run([qc], shots=3000).result()[0]
             counts.append(clbit_ints(result.data, qc))
         assert np.array_equal(counts[0], counts[1]), label

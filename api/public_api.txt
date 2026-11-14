@@ -171,6 +171,29 @@ cosmiq.devices.check_register: function(positions_and_labels, spec, *, strict=..
 cosmiq.devices.discretize: function(schedule, spec, *, exact=...)
 cosmiq.devices.get: function(device_id)
 cosmiq.devices.strictest: function()
+cosmiq.digital.DigitalProfile: class
+cosmiq.digital.DigitalProfile.__init__: method(device, profile_version, description, cz_range_um, spectator_range_um, rabi_global, rabi_local, rz_rate, t_cz, t_readout, depol_1q_global, depol_1q_local, depol_cz, spectator_z, idle_dephasing, loss_sequence, spam_preparation, spam_false_01, spam_false_10, sources)
+cosmiq.digital.DigitalProfile.cz_range_um: field
+cosmiq.digital.DigitalProfile.depol_1q_global: field
+cosmiq.digital.DigitalProfile.depol_1q_local: field
+cosmiq.digital.DigitalProfile.depol_cz: field
+cosmiq.digital.DigitalProfile.description: field
+cosmiq.digital.DigitalProfile.device: field
+cosmiq.digital.DigitalProfile.idle_dephasing: field
+cosmiq.digital.DigitalProfile.loss_sequence: field
+cosmiq.digital.DigitalProfile.profile_version: field
+cosmiq.digital.DigitalProfile.rabi_global: field
+cosmiq.digital.DigitalProfile.rabi_local: field
+cosmiq.digital.DigitalProfile.rz_rate: field
+cosmiq.digital.DigitalProfile.sources: field
+cosmiq.digital.DigitalProfile.spam_false_01: field
+cosmiq.digital.DigitalProfile.spam_false_10: field
+cosmiq.digital.DigitalProfile.spam_preparation: field
+cosmiq.digital.DigitalProfile.spectator_range_um: field
+cosmiq.digital.DigitalProfile.spectator_z: field
+cosmiq.digital.DigitalProfile.t_cz: field
+cosmiq.digital.DigitalProfile.t_readout: field
+cosmiq.digital.profile: function(device)
 cosmiq.emulator.EmulationReport: class
 cosmiq.emulator.EmulationReport.__init__: method(device, torch_device, dt, n_cells, batch_size, trajectories, shots, shots_per_trajectory, effective_sample_size, noise_used, noise_unused, standard_error, calibration_id, seed, chunks, checkpointed, wall_seconds, notes, infos=..., verified=..., bypassed=..., reason=...)
 cosmiq.emulator.EmulationReport.all_notes: property
@@ -284,6 +307,11 @@ cosmiq.program: function(register, drive_fn, parameters=...)
 cosmiq.project_: function(module, *, after=...)
 cosmiq.pwc: function(edges, values)
 cosmiq.pwl: function(times, values)
+cosmiq.qiskit.EstimatorV2: class
+cosmiq.qiskit.EstimatorV2.__init__: method(*, device, register, noise=..., seed=..., trajectories=..., default_precision=..., max_memory=...)
+cosmiq.qiskit.SamplerV2: class
+cosmiq.qiskit.SamplerV2.__init__: method(*, device, register, noise=..., seed=..., trajectories=..., default_shots=..., max_memory=...)
+cosmiq.qiskit.target: function(device, register)
 cosmiq.remote.LocalSession: class
 cosmiq.remote.LocalSession.__enter__: method()
 cosmiq.remote.LocalSession.__exit__: method(kind, value, traceback)

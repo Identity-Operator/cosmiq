@@ -23,7 +23,11 @@ def r(q: int, theta: float, phi: float = 0.0) -> Op:
 def test_layers_as_soon_as_possible() -> None:
     ops = (r(0, 1.0), r(1, 1.0), Op("cz", (0, 1)), r(2, 0.5), r(0, 0.2))
     out = layers(Program(3, ("t",), ops, {}))
-    assert [[op.qubits for op in layer.ops] for layer in out] == [[(0,), (1,), (2,)], [(0, 1)], [(0,)]]
+    assert [[op.qubits for op in layer.ops] for layer in out] == [
+        [(0,), (1,), (2,)],
+        [(0, 1)],
+        [(0,)],
+    ]
     assert not any(layer.is_global for layer in out)
 
 

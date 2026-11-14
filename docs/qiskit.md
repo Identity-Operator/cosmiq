@@ -11,8 +11,8 @@ from qiskit import QuantumCircuit, transpile
 import cosmiq as cq
 from cosmiq.qiskit import EstimatorV2, SamplerV2, target
 
-reg = cq.Register.chain(4, 5.0)            # qubit q is atom q
-tgt = target("cosmiq-ref-1", reg)          # cz in range, r and rz everywhere, measure
+reg = cq.Register.chain(4, 5.0)  # qubit q is atom q
+tgt = target("cosmiq-ref-1", reg)  # cz in range, r and rz everywhere, measure
 
 qc = QuantumCircuit(4)
 qc.h(0)
@@ -35,8 +35,15 @@ With no moves, the coupling is fixed by the register. Refuses a device with no p
 ## `SamplerV2`
 
 ```python
-SamplerV2(device="cosmiq-ref-1", register=reg, noise=True, seed=7, trajectories=None,
-          default_shots=1024, max_memory=2 * 1024**3)
+SamplerV2(
+    device="cosmiq-ref-1",
+    register=reg,
+    noise=True,
+    seed=7,
+    trajectories=None,
+    default_shots=1024,
+    max_memory=2 * 1024**3,
+)
 ```
 
 - Results have `StatevectorSampler`'s shapes: per classical register a `BitArray` of the pub's
@@ -52,8 +59,15 @@ SamplerV2(device="cosmiq-ref-1", register=reg, noise=True, seed=7, trajectories=
 ## `EstimatorV2`
 
 ```python
-EstimatorV2(device="cosmiq-ref-1", register=reg, noise=False, seed=7, trajectories=4096,
-            default_precision=0.0, max_memory=2 * 1024**3)
+EstimatorV2(
+    device="cosmiq-ref-1",
+    register=reg,
+    noise=False,
+    seed=7,
+    trajectories=4096,
+    default_precision=0.0,
+    max_memory=2 * 1024**3,
+)
 ```
 
 - Results have `StatevectorEstimator`'s shapes: `evs` and `stds` of the pub's broadcast shape.

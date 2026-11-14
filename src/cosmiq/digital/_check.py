@@ -69,10 +69,7 @@ def pairs(positions: npt.NDArray[np.float64], reach: float) -> list[tuple[int, i
     """Every ordered pair of distinct atoms within `reach` µm of each other."""
     n = positions.shape[0]
     return [
-        (a, b)
-        for a in range(n)
-        for b in range(n)
-        if a != b and apart(positions, a, b) <= reach
+        (a, b) for a in range(n) for b in range(n) if a != b and apart(positions, a, b) <= reach
     ]
 
 

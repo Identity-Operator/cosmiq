@@ -220,7 +220,9 @@ def pauli(psi: torch.Tensor, n: int, x: torch.Tensor, z: torch.Tensor) -> torch.
         if bool(z[:, q].any()):
             view = psi.reshape(shape)
             sign = torch.where(z[:, q], -1.0, 1.0).to(torch.complex128).reshape(states, 1, 1)
-            psi = torch.stack((view[:, :, 0, :], view[:, :, 1, :] * sign), dim=2).reshape(states, -1)
+            psi = torch.stack((view[:, :, 0, :], view[:, :, 1, :] * sign), dim=2).reshape(
+                states, -1
+            )
         if bool(x[:, q].any()):
             flipped = psi.reshape(shape).flip(2).reshape(states, -1)
             psi = torch.where(x[:, q].reshape(states, 1), flipped, psi)

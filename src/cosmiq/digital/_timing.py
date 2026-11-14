@@ -89,4 +89,3 @@ def durations(
                 busy[:, index, q] = own
             length[:, index] = np.maximum(length[:, index], own)
     return length, length[:, :, None] - busy
-

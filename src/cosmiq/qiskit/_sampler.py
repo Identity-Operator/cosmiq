@@ -53,9 +53,7 @@ class Setup:
     max_memory: int
 
 
-def setup(
-    device: str, register: Register, noise: bool, seed: int | None, max_memory: int
-) -> Setup:
+def setup(device: str, register: Register, noise: bool, seed: int | None, max_memory: int) -> Setup:
     """Checks a primitive's arguments: the device's profile (`DIGITAL_DEVICE`), the register
     (`DIGITAL_SIZE` above 16 atoms), and the types and ranges of the rest."""
     profile = load(device)
@@ -107,13 +105,12 @@ class SamplerV2(BaseSamplerV2):
         self._default_shots = default_shots
         self._profile = self._setup.profile
 
-    def run(
-        self, pubs: Iterable[SamplerPubLike], *, shots: int | None = None
-    ) -> PrimitiveJob:
+    def run(self, pubs: Iterable[SamplerPubLike], *, shots: int | None = None) -> PrimitiveJob:
         """Converts and checks every pub now (refusals raise here), then samples them in a
         job."""
-        coerced = [SamplerPub.coerce(pub, self._default_shots if shots is None else shots)
-                   for pub in pubs]
+        coerced = [
+            SamplerPub.coerce(pub, self._default_shots if shots is None else shots) for pub in pubs
+        ]
         s = self._setup
         work = [(pub, prepare(pub.circuit, self._profile, s.positions, s.noise)) for pub in coerced]
         job = PrimitiveJob(self._run, work)
@@ -121,8 +118,9 @@ class SamplerV2(BaseSamplerV2):
         return job
 
     def _run(self, work: list[tuple[SamplerPub, Compiled]]) -> PrimitiveResult:
-        return PrimitiveResult([self._pub(pub, compiled) for pub, compiled in work],
-                               metadata={"version": 2})
+        return PrimitiveResult(
+            [self._pub(pub, compiled) for pub, compiled in work], metadata={"version": 2}
+        )
 
     def _pub(self, pub: SamplerPub, compiled: Compiled) -> SamplerPubResult:
         s, program = self._setup, compiled.program

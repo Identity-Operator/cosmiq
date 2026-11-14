@@ -155,14 +155,19 @@ def _near(positions: npt.NDArray[np.float64], a: int, b: int) -> float:
 
 
 def density_for(
-    steps: list[Step], n: int, positions: npt.NDArray[np.float64], v: dict[str, float],
+    steps: list[Step],
+    n: int,
+    positions: npt.NDArray[np.float64],
+    v: dict[str, float],
     lost: tuple[int, ...],
 ) -> Matrix:
     """The density matrix for one loss pattern: lost qubits held in 1, untouched."""
     kept = [q for q in range(n) if q not in lost]
     one = {q: np.diag([0.0, 1.0]).astype(np.complex128) for q in lost}
-    prep = {q: np.diag([1 - v["spam_preparation"], v["spam_preparation"]]).astype(np.complex128)
-            for q in kept}
+    prep = {
+        q: np.diag([1 - v["spam_preparation"], v["spam_preparation"]]).astype(np.complex128)
+        for q in kept
+    }
     rho = embed({**one, **prep}, n)
     for step in steps:
         for g in step.gates:
@@ -188,14 +193,18 @@ def density_for(
                     terms.append((p / 15, embed(ops, n)))
                 rho = pauli_channel(rho, terms)
                 for s in kept:
-                    if s not in g.qubits and min(_near(positions, a, s), _near(positions, b, s)) <= v[
-                        "spectator_range_um"
-                    ]:
+                    if (
+                        s not in g.qubits
+                        and min(_near(positions, a, s), _near(positions, b, s))
+                        <= v["spectator_range_um"]
+                    ):
                         rho = pauli_channel(rho, [(v["spectator_z"], embed({s: Z}, n))])
             elif g.qubits[0] in kept:
                 p = v["depol_1q_global"] if step.is_global else v["depol_1q_local"]
                 q = g.qubits[0]
-                rho = pauli_channel(rho, [(p / 3, embed({q: pauli_op}, n)) for pauli_op in (X, Y, Z)])
+                rho = pauli_channel(
+                    rho, [(p / 3, embed({q: pauli_op}, n)) for pauli_op in (X, Y, Z)]
+                )
         for q in kept:
             p = -math.expm1(-v["idle_dephasing"] * step.idle[q]) / 2
             rho = pauli_channel(rho, [(p, embed({q: Z}, n))])
@@ -223,9 +232,7 @@ def density(
     ]
 
 
-def expectation(
-    mixture: list[tuple[tuple[int, ...], float, Matrix]], label: str, n: int
-) -> float:
+def expectation(mixture: list[tuple[tuple[int, ...], float, Matrix]], label: str, n: int) -> float:
     """Tr(rho P) of the loss mixture, for a Pauli string (qubit 0 last)."""
     ops = {q: PAULI["IXYZ".index(c)] for q, c in enumerate(reversed(label))}
     p = embed(ops, n)
@@ -264,8 +271,12 @@ def distribution(
 
 
 STIM_1Q = {
-    (1, 0): "SQRT_X", (-1, 0): "SQRT_X_DAG", (2, 0): "X",
-    (1, 1): "SQRT_Y", (-1, 1): "SQRT_Y_DAG", (2, 1): "Y",
+    (1, 0): "SQRT_X",
+    (-1, 0): "SQRT_X_DAG",
+    (2, 0): "X",
+    (1, 1): "SQRT_Y",
+    (-1, 1): "SQRT_Y_DAG",
+    (2, 1): "Y",
 }
 STIM_Z = {1: "S", -1: "S_DAG", 2: "Z"}
 
@@ -284,7 +295,10 @@ def stim_name(gate: Gate) -> str:
 
 
 def stim_circuit(
-    steps: list[Step], n: int, positions: npt.NDArray[np.float64], v: dict[str, float],
+    steps: list[Step],
+    n: int,
+    positions: npt.NDArray[np.float64],
+    v: dict[str, float],
     lost: tuple[int, ...],
 ) -> str:
     """The Stim program for one loss pattern (measurements of every qubit at the end; the
@@ -312,9 +326,11 @@ def stim_circuit(
                     w = 4 * p / 15
                     lines.append(f"PAULI_CHANNEL_1({w!r}, {w!r}, {w!r}) {alive[0]}")
                 for s in kept:
-                    if s not in g.qubits and min(_near(positions, a, s), _near(positions, b, s)) <= v[
-                        "spectator_range_um"
-                    ]:
+                    if (
+                        s not in g.qubits
+                        and min(_near(positions, a, s), _near(positions, b, s))
+                        <= v["spectator_range_um"]
+                    ):
                         lines.append(f"Z_ERROR({v['spectator_z']!r}) {s}")
             elif g.qubits[0] in kept:
                 p = v["depol_1q_global"] if step.is_global else v["depol_1q_local"]

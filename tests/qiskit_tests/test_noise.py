@@ -145,14 +145,14 @@ def a5a(shots: int, circuits: list[tuple[str, Any, cq.Register]], controls: bool
         row["tvd"] = tvd(sample(qc, register, scaled(), shots, 5000 + i), ref)
         if controls:
             for k, (name, times) in enumerate(CONTROLS.items()):
-                row[name] = tvd(sample(qc, register, scaled(**times), shots, 6000 + 10 * i + k), ref)
+                row[name] = tvd(
+                    sample(qc, register, scaled(**times), shots, 6000 + 10 * i + k), ref
+                )
         rows.append(row)
     record: dict[str, Any] = {"shots": shots, "rule": "TVD <= 0.01", "rows": rows}
     record["pass_main"] = all(row["tvd"] <= 0.01 for row in rows)
     if controls:
-        record["controls_fail"] = {
-            name: any(row[name] > 0.01 for row in rows) for name in CONTROLS
-        }
+        record["controls_fail"] = {name: any(row[name] > 0.01 for row in rows) for name in CONTROLS}
         record["pass"] = record["pass_main"] and all(record["controls_fail"].values())
     return record
 
@@ -208,7 +208,13 @@ def stim_circuits() -> list[tuple[str, Any, cq.Register]]:
     for i, n in enumerate((2, 3, 4, 5, 6, 6, 7, 8, 8, 9, 10, 12)):
         register = cq.Register.triangular(2, (n + 1) // 2, 5.0) if i % 2 else chain(n)
         qc = clifford(n, 6, rng, register)
-        out.append((f"clifford {i} ({n} qubits)", measured(qc, [int(q) for q in rng.permutation(n)]), register))
+        out.append(
+            (
+                f"clifford {i} ({n} qubits)",
+                measured(qc, [int(q) for q in rng.permutation(n)]),
+                register,
+            )
+        )
     return out
 
 
@@ -258,12 +264,22 @@ def test_a5b_exit() -> None:
             ours[:, q] = (ours_int >> c) & 1
         theirs = stim_samples(qc, register, shots, 8000 + 1000 * i)
         checks = {f"bit {q}": z_score(ours[:, q], theirs[:, q]) for q in range(n)}
-        pairs = sorted({tuple(sorted(qc.find_bit(b).index for b in ins.qubits)) for ins in qc.data if ins.operation.name == "cz"})
+        pairs = sorted(
+            {
+                tuple(sorted(qc.find_bit(b).index for b in ins.qubits))
+                for ins in qc.data
+                if ins.operation.name == "cz"
+            }
+        )
         for a, b in pairs:
-            checks[f"parity {a}-{b}"] = z_score(ours[:, a] ^ ours[:, b], theirs[:, a] ^ theirs[:, b])
+            checks[f"parity {a}-{b}"] = z_score(
+                ours[:, a] ^ ours[:, b], theirs[:, a] ^ theirs[:, b]
+            )
         worst = max(checks.values())
         misses += [f"{label}: {k} at {z!r} sigma" for k, z in checks.items() if z > 4.0]
-        rows.append({"circuit": label, "comparisons": len(checks), "worst_sigma": worst, "checks": checks})
+        rows.append(
+            {"circuit": label, "comparisons": len(checks), "worst_sigma": worst, "checks": checks}
+        )
     record = {
         "shots": shots,
         "rule": "every bit marginal and CZ-pair parity within 4 sigma",
@@ -296,11 +312,19 @@ def a7_cases() -> list[tuple[str, Any, cq.Register, Any, int | None]]:
     return cases
 
 
-def run_counts(case: tuple[str, Any, cq.Register, Any, int | None], seed: int, budget: int | None) -> tuple[Any, int]:
+def run_counts(
+    case: tuple[str, Any, cq.Register, Any, int | None], seed: int, budget: int | None
+) -> tuple[Any, int]:
     _, qc, register, values, trajectories = case
     kwargs: dict[str, Any] = {} if budget is None else {"max_memory": budget}
-    sampler = SamplerV2(device="cosmiq-ref-1", register=register, noise=True, seed=seed,
-                        trajectories=trajectories, **kwargs)
+    sampler = SamplerV2(
+        device="cosmiq-ref-1",
+        register=register,
+        noise=True,
+        seed=seed,
+        trajectories=trajectories,
+        **kwargs,
+    )
     pub = (qc,) if values is None else (qc, values)
     result = sampler.run([pub], shots=40).result()[0]
     return result.data, result.metadata["chunks"]
@@ -337,22 +361,37 @@ def test_a7_reproducible_across_chunks_and_row_orders(monkeypatch: pytest.Monkey
 # --- A9: the noisy EstimatorV2 ---------------------------------------------------------------
 
 
-def a9(trajectories: int, pubs: list[tuple[str, Any, cq.Register, list[tuple[str, float]]]], times: dict[str, float]) -> list[dict[str, Any]]:
+def a9(
+    trajectories: int,
+    pubs: list[tuple[str, Any, cq.Register, list[tuple[str, float]]]],
+    times: dict[str, float],
+) -> list[dict[str, Any]]:
     v = _dm.numbers(scale=FACTOR)  # the reference stays at x10: controls scale our side only
     rows = []
     for i, (label, qc, register, terms) in enumerate(pubs):
-        est = EstimatorV2(device="cosmiq-ref-1", register=register, noise=True, seed=9000 + i,
-                          trajectories=trajectories)
+        est = EstimatorV2(
+            device="cosmiq-ref-1",
+            register=register,
+            noise=True,
+            seed=9000 + i,
+            trajectories=trajectories,
+        )
         est._profile = scaled(**times)
         obs = SparsePauliOp([t for t, _ in terms], [c for _, c in terms])
         res = est.run([(qc, obs)]).result()[0]
         evs, stds = float(res.data.evs), float(res.data.stds)
         mixture = _dm.density(qc, register.positions, v)
         ref = sum(c * _dm.expectation(mixture, t, qc.num_qubits) for t, c in terms)
-        rows.append({
-            "pub": label, "evs": evs, "stds": stds, "reference": ref,
-            "within_4_stds": abs(evs - ref) <= 4 * stds, "stds_ok": stds <= 0.005,
-        })
+        rows.append(
+            {
+                "pub": label,
+                "evs": evs,
+                "stds": stds,
+                "reference": ref,
+                "within_4_stds": abs(evs - ref) <= 4 * stds,
+                "stds_ok": stds <= 0.005,
+            }
+        )
     return rows
 
 
@@ -376,6 +415,8 @@ def test_a9_exit() -> None:
         "control_cz_x1.5": control,
         "control_fails": any(not row["within_4_stds"] for row in control),
     }
-    record["pass"] = all(r["within_4_stds"] and r["stds_ok"] for r in rows) and record["control_fails"]
+    record["pass"] = (
+        all(r["within_4_stds"] and r["stds_ok"] for r in rows) and record["control_fails"]
+    )
     write("a9", record)
     assert record["pass"], json.dumps(record, indent=1)

@@ -150,4 +150,3 @@ def _terms(observable: Any) -> list[tuple[str, float]]:
         if not set(label) <= PAULIS:
             raise ValueError(f"the observable term {label!r} isn't a Pauli string (I, X, Y, Z)")
     return pairs
-

@@ -73,8 +73,16 @@ def random_program(n: int, rng: np.random.Generator, depth: int = 8) -> Program:
         for q in range(n):
             pick = rng.integers(3)
             if pick == 0:
-                ops.append(Op("r", (q,), (Angle(tuple(rng.normal(size=2)), rng.normal()),
-                                          Angle((0.0, 0.0), rng.normal()))))
+                ops.append(
+                    Op(
+                        "r",
+                        (q,),
+                        (
+                            Angle(tuple(rng.normal(size=2)), rng.normal()),
+                            Angle((0.0, 0.0), rng.normal()),
+                        ),
+                    )
+                )
             elif pick == 1:
                 ops.append(Op("rz", (q,), (Angle((0.0, rng.normal()), rng.normal()),)))
         for q in range(int(rng.integers(2)), n - 1, 2):
@@ -115,7 +123,9 @@ def test_gates_where_they_apply() -> None:
     rng = np.random.default_rng(7)
     psi = torch.from_numpy(rng.normal(size=(3, 8)) + 1j * rng.normal(size=(3, 8)))
     apply = torch.tensor([True, False, True])
-    flipped = pauli(psi, 3, torch.zeros((3, 3), dtype=torch.bool), torch.zeros((3, 3), dtype=torch.bool))
+    flipped = pauli(
+        psi, 3, torch.zeros((3, 3), dtype=torch.bool), torch.zeros((3, 3), dtype=torch.bool)
+    )
     assert torch.equal(flipped, psi)
     m = (torch.full((3,), 2.0 + 0j), torch.full((3,), 3.0 + 0j))
     out = one(psi, 3, 1, m, None, apply)
@@ -128,7 +138,9 @@ def test_gates_where_they_apply() -> None:
     for row in (0, 2):
         want[row] = dense(Op("cz", (0, 2)), [], 3) @ want[row]
     assert np.allclose(out.numpy(), want)
-    assert torch.equal(one(psi, 3, 0, m, None, torch.ones(3, dtype=torch.bool)), one(psi, 3, 0, m, None, None))
+    assert torch.equal(
+        one(psi, 3, 0, m, None, torch.ones(3, dtype=torch.bool)), one(psi, 3, 0, m, None, None)
+    )
 
 
 def test_a_pauli_frame_per_state() -> None:
@@ -163,11 +175,16 @@ def test_one_uniform_draws_an_event_and_its_pauli() -> None:
             assert bool(z2[0, q]) == (pauli_index in (2, 3))
     u3 = torch.tensor([[0.2, 0.1], [0.4, 0.9]])
     x3, z3 = frame(
-        (Slot("spectator", 0, (1,), p), Slot("idle", 1, (0,))), u3, torch.tensor([[0.5, 0.0]] * 2), 2
+        (Slot("spectator", 0, (1,), p), Slot("idle", 1, (0,))),
+        u3,
+        torch.tensor([[0.5, 0.0]] * 2),
+        2,
     )
     assert not x3.any()
     assert z3.tolist() == [[True, True], [False, False]]
-    assert not frame((Slot("1q", 0, (0,), 0.0),), torch.zeros((1, 1)), torch.zeros((1, 1)), 1)[0].any()
+    assert not frame((Slot("1q", 0, (0,), 0.0),), torch.zeros((1, 1)), torch.zeros((1, 1)), 1)[
+        0
+    ].any()
 
 
 def test_the_layout_and_its_spectators() -> None:
@@ -205,12 +222,24 @@ def test_preparation_and_loss() -> None:
     program = Program(2, (), ops, {0: 0, 1: 1})
     points = np.zeros((1, 0))
     gone = dataclasses.replace(IDEAL, loss_sequence=1.0)
-    (chunk,) = evolve(compile_program(program, gone, chain(2), noise=True), points, trajectories=2, seed=3, chunks=[(0, 2)])
+    (chunk,) = evolve(
+        compile_program(program, gone, chain(2), noise=True),
+        points,
+        trajectories=2,
+        seed=3,
+        chunks=[(0, 2)],
+    )
     assert chunk.lost is not None
     assert chunk.lost.all()
     assert torch.equal(probabilities(chunk.psi)[:, 3], torch.ones(2, dtype=torch.float64))
     flipped = dataclasses.replace(IDEAL, spam_preparation=1.0)
-    (chunk,) = evolve(compile_program(program, flipped, chain(2), noise=True), points, trajectories=1, seed=3, chunks=[(0, 1)])
+    (chunk,) = evolve(
+        compile_program(program, flipped, chain(2), noise=True),
+        points,
+        trajectories=1,
+        seed=3,
+        chunks=[(0, 1)],
+    )
     assert abs(probabilities(chunk.psi)[0, 2].item() - 1.0) < 1e-12  # 11 -> r(π) on 0 -> 10
 
 
@@ -260,7 +289,11 @@ def configurations() -> list[tuple[int, int, int, int, int]]:
     budgets = (DEFAULT_MEMORY, 2**28, 2**26, 2**24)
     out = [(16, 256, 200, 4000, DEFAULT_MEMORY), (16, 256, 200, 0, 2**24), (1, 1, 1, 0, 2**24)]
     while len(out) < 100:
-        n, rows, count = int(rng.integers(1, 17)), int(rng.integers(1, 257)), int(rng.integers(1, 201))
+        n, rows, count = (
+            int(rng.integers(1, 17)),
+            int(rng.integers(1, 257)),
+            int(rng.integers(1, 201)),
+        )
         width, budget = int(rng.integers(0, 6000)), budgets[int(rng.integers(4))]
         if state_bytes(n, width) <= budget:
             out.append((n, rows, count, width, budget))
