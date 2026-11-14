@@ -56,9 +56,16 @@ CODES = frozenset(
         "REHEARSAL_NO_SITE",
         # Stage 8.1b: a digital job in a rehearsal (rehearsing one is deferred).
         "REHEARSAL_DIGITAL",
+        # Stage 8.5: sweeps, `cq.runtime.sweep(train, cfgs, boxes=k)`.
+        "SWEEP_SIZE",
+        "SWEEP_BOXES",
+        "SWEEP_TARGET",
+        "SWEEP_SESSION",
+        "SWEEP_CHANGED",
     }
 )
-"""The codes the runtime raises: 7a-1's, the remote runtime's (7b) and rehearsal's (7a-2)."""
+"""The codes the runtime raises: 7a-1's, the remote runtime's (7b), rehearsal's (7a-2) and
+sweeps' (8.5)."""
 
 RESERVED: frozenset[str] = frozenset()
 """Codes named before anything raises them: none now."""

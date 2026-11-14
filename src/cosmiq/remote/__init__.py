@@ -13,8 +13,11 @@
 - `session("vqpu:cosmiq-ref-1")`: the virtual QPU (Stage 5): shots only, the device's full
   noise, the site's seed; `status()` is its `TargetStatus`, and `verify` checks a job's signed
   receipt (the `cosmiq[verify]` extra).
+- `session("vqpu:...", max_vqpu_seconds=, max_shots=, max_jobs=)`: caps checked before each job
+  is sent (Stage 8.5); `budget()` is its `Budget`.
 """
 
+from cosmiq.remote._budget import Budget
 from cosmiq.remote._errors import RemoteError
 from cosmiq.remote._execute import execute
 from cosmiq.remote._session import (
@@ -28,6 +31,7 @@ from cosmiq.remote._session import (
 from cosmiq.remote._vqpu import TargetStatus, verify
 
 __all__ = [
+    "Budget",
     "LocalSession",
     "RemoteError",
     "RemoteJob",

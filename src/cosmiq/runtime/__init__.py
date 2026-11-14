@@ -30,7 +30,15 @@ Remote runs, on your own GPU box (Stage 7b):
     print(run.result())
 
 - `RemoteRun`, `RemoteCheckpoint`: what `.submit()`, `attach` and `run.checkpoint()` return;
-- `attach(run_id)`: a run, from any process; `list(active=True)`: your runs not yet ended."""
+- `attach(run_id)`: a run, from any process; `list(active=True)`: your runs not yet ended.
+
+Sweeps (Stage 8.5): one remote run per point, at most `boxes` (1-3) at once:
+
+    sw = cq.runtime.sweep(train, [{"lr": 1e-3}, {"lr": 3e-3}], boxes=2, key="lr-scan-1")
+    for i, event in sw.events(): ...        # Ctrl+C detaches: the started runs go on
+    out = sw.results()                      # point order
+
+- `sweep(train, cfgs, boxes=, key=)`, and the `Sweep` it returns."""
 
 import sys
 import types
@@ -44,6 +52,7 @@ from cosmiq.runtime._rehearse import Rehearsal
 from cosmiq.runtime._remote import RemoteCheckpoint, RemoteRun, attach
 from cosmiq.runtime._remote import list_runs as list  # cq.runtime.list (P15)
 from cosmiq.runtime._steps import Stopped, log, steps
+from cosmiq.runtime._sweep import Sweep, sweep
 
 
 class _Module(types.ModuleType):
@@ -66,10 +75,12 @@ __all__ = [
     "RemoteRun",
     "Runtime",
     "Stopped",
+    "Sweep",
     "attach",
     "list",
     "load_checkpoint",
     "log",
     "runtime",
     "steps",
+    "sweep",
 ]

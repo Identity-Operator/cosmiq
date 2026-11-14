@@ -11,7 +11,12 @@ L2-L12) and of its storage's signed URLs, on a threaded `http.server` at 127.0.0
 - **Rules** answer a matching request with a status, or with no answer at all, before it's
   processed or after (a dropped response); `down` drops every request (an outage).
 
-Tests play the worker's part with `lease` and `finish`."""
+Tests play the worker's part with `lease` and `finish`.
+
+Stage 8.5 (sweeps): `jobs_at_once` is the plan's limit on runs at once, a fresh run's create past
+it answered 403 PLAN_LIMIT as the site's session start answers it; `timeline` holds the number of
+runs not ended after each create and each end. A 429 on a start is a `Rule`, and a changed
+request under a used key is the site's 409 IDEMPOTENCY_MISMATCH."""
 
 import hashlib
 import json
@@ -127,6 +132,10 @@ class FakeRuntimeSite:
         self.grants: dict[str, str] = {}
         self.events: dict[str, dict[int, dict[str, Any]]] = {}
         self.idempotency: dict[str, tuple[str, int, dict[str, Any]]] = {}
+        self.jobs_at_once: int | None = None
+        """The plan's runs at once (None: no limit)."""
+        self.timeline: list[int] = []
+        """Runs not ended, after each create and each end."""
         site = self
 
         class Handler(_Handler):
@@ -211,7 +220,12 @@ class FakeRuntimeSite:
             if status != "completed":
                 run["result"] = None
                 run["_has_result"] = False
+            self.timeline.append(self.live())
             self.cond.notify_all()
+
+    def live(self) -> int:
+        """Runs not ended (under self.cond)."""
+        return sum(1 for r in self.runtimes.values() if r["status"] not in TERMINAL)
 
     def objects_of(self, rid: str, kind: str = "checkpoint") -> list[dict[str, Any]]:
         with self.cond:
@@ -649,6 +663,8 @@ class _Handler(BaseHTTPRequestHandler):
             )
             site.runtimes[rid]["resume_step"] = kept[-1]["step"]
         else:
+            if opened and site.jobs_at_once is not None and site.live() >= site.jobs_at_once:
+                return 403, error("PLAN_LIMIT", "Your plan runs fewer jobs at once.")
             if not isinstance(body.get("cfg"), dict):  # L19: an object, or 400 NOT_JSON
                 return 400, error("NOT_JSON", "cfg is a JSON object")
             if len(js_stringify(body["cfg"]).encode("utf-8")) > MAX_CFG_JS:
@@ -674,6 +690,7 @@ class _Handler(BaseHTTPRequestHandler):
                 lineage=None,
                 resumed_from=None,
             )
+        site.timeline.append(site.live())
         run_view = site.view(rid)
         return 201, {
             "runtime": run_view,

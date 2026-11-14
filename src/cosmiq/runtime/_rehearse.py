@@ -36,6 +36,7 @@ from cosmiq.emulator._noise import child_seed
 from cosmiq.formats import _canonical
 from cosmiq.formats import dumps as dump_document
 from cosmiq.remote import RemoteError, RemoteJob, RemoteSession, TargetStatus, _http, _vqpu
+from cosmiq.remote._budget import projected_seconds
 from cosmiq.remote._build import Target
 from cosmiq.remote._execute import execute
 from cosmiq.remote._session import VQPU_TARGETS, _LocalTicket, _Ticket, digest_of
@@ -568,7 +569,7 @@ class RehearsalSession(RemoteSession):
             rng = _checkpoint.capture_rng()
             k = child.jobs
             child.jobs += 1
-            projected = snapshot.job_overhead_s + float(total) / snapshot.shot_rate_hz
+            projected = projected_seconds(total, snapshot.shot_rate_hz, snapshot.job_overhead_s)
             lease = child_seed(child.seed, "rehearsal", k)
             digest = digest_of(text)
             booking = {

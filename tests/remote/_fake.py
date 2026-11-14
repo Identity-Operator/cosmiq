@@ -6,11 +6,16 @@ with an error before it is, so the client's retries can be tested.
 
 Stage 5 (contracts §A7): vQPU jobs (no session; run with a lease whose seed the site draws),
 `GET /v1/targets`, and receipts beside each vQPU result, signed with a test ed25519 key.
+
+Stage 8.5: a vQPU job's view has its `clock` and `projected_seconds`, booked as the site books it
+(`sdk_vqpu_fixes_2.sql:520`) on its target's shot clock in `targets` when the job is created (a
+test changes the rate there), and `vqpu_spent()` sums what the site counts.
 """
 
 import base64
 import hashlib
 import json
+import math
 import threading
 import time
 import uuid
@@ -23,7 +28,7 @@ from urllib.parse import parse_qs, urlsplit
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
-from cosmiq.formats import _canonical
+from cosmiq.formats import _canonical, _digital
 from cosmiq.remote import execute
 
 KEY = "cq_abcd1234_" + "s3cr3t-" * 6 + "X"  # 43 characters of secret
@@ -156,6 +161,18 @@ class FakeSite:
         with self.condition:
             job = self.jobs[job_id]
         self._execute(job)
+
+    def vqpu_spent(self) -> tuple[float, int, int]:
+        """What the site counts of its vQPU jobs, cancelled ones left out: their projected
+        seconds (`math.fsum`), their shots x rows, and their number."""
+        with self.condition:
+            jobs = [
+                j
+                for j in self.jobs.values()
+                if str(j["target"]).startswith("vqpu:") and j["status"] != "cancelled"
+            ]
+            seconds = math.fsum(j["projected_seconds"] for j in jobs)
+            return seconds, sum(_digital.shots_total(j["_body"]) for j in jobs), len(jobs)
 
     def ready_session(self, target: str = "emu:cpu") -> str:
         """A session that is ready already."""
@@ -458,6 +475,9 @@ class _Handler(BaseHTTPRequestHandler):
                 "metadata": body.get("metadata", {}),
                 "_body": body,
             }
+            if vqpu:
+                job["clock"] = (body.get("vqpu") or {}).get("clock")
+                job["projected_seconds"] = _booked(site.targets, body)
             site.jobs[job["id"]] = job
             return 201, site.view(job), job
 
@@ -498,6 +518,19 @@ class _Handler(BaseHTTPRequestHandler):
                 job["error"] = {"code": "interrupted", "message": "cancelled before it started"}
                 site.condition.notify_all()
             return 200, site.view(job)
+
+
+def _booked(targets: list[dict[str, Any]], body: dict[str, Any]) -> float | None:
+    """A vQPU job's projected seconds as the site books it: its target's job_overhead_s +
+    shots_total / shot_rate_hz now (None for a target not listed, or a body without shots)."""
+    entry = next((t for t in targets if t["id"] == body["target"]), None)
+    try:
+        shots = _digital.shots_total(body)
+    except (KeyError, TypeError, ValueError):
+        return None
+    if entry is None:
+        return None
+    return float(entry["job_overhead_s"] + float(shots) / entry["shot_rate_hz"])
 
 
 def _public(session: dict[str, Any]) -> dict[str, Any]:

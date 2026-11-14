@@ -6,7 +6,9 @@ A run builds a `cosmiq.job/1` (`_build`), sends it (one `POST /v1/jobs?wait=25`,
 the expectations to the caller's graph (`_bridge`).
 
 A `vqpu:*` session (Stage 5 contracts §A7, `_vqpu`) starts nothing: its runs take shots and the
-clock only, its jobs carry no session and null seeds, and its submitted jobs have receipts.
+clock only, its jobs carry no session and null seeds, and its submitted jobs have receipts. Its
+jobs keep within the site's request caps (256 rows, 100,000 shots x rows), and its optional caps
+(Stage 8.5, `_budget`) are checked before each job is sent.
 """
 
 import dataclasses
@@ -22,7 +24,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from types import TracebackType
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import torch
 
@@ -35,7 +37,8 @@ from cosmiq.emulator._api import Noise
 from cosmiq.emulator._observables import Observable
 from cosmiq.formats import _canonical, _jobs
 from cosmiq.formats import dumps as dump_document
-from cosmiq.remote import _bridge, _http, _vqpu
+from cosmiq.remote import _bridge, _budget, _http, _vqpu
+from cosmiq.remote._budget import Budget, Entry, Ledger
 from cosmiq.remote._build import (
     Request,
     Target,
@@ -640,17 +643,24 @@ class _Session(ABC):
         digest). Raises as `run` does when it fails."""
         return self._start(job, wait=True).outcome(None)
 
+    def _start_all(self, jobs: Sequence[dict[str, Any]]) -> list[_Ticket]:
+        """Send several jobs without waiting (a capped vQPU session checks the batch at once)."""
+        return [self._start(job, wait=False) for job in jobs]
+
     def _send_all(self, jobs: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
         """`_send` for several jobs: all are sent before any is waited for."""
         if len(jobs) == 1:
             return [self._send(jobs[0])]
-        tickets = [self._start(job, wait=False) for job in jobs]
+        tickets = self._start_all(jobs)
         return [ticket.outcome(None) for ticket in tickets]
 
     def _evaluate(self, jobs: list[tuple[Request, dict[str, Any]]]) -> list[list[EmulationResult]]:
         """Send several jobs at once, then wait for each: one EmulationResult per row group
         of each (remote `estimate`)."""
-        tickets = [self._start(job, wait=len(jobs) == 1) for _, job in jobs]
+        if len(jobs) == 1:
+            tickets = [self._start(jobs[0][1], wait=True)]
+        else:
+            tickets = self._start_all([job for _, job in jobs])
         return [
             per_group(ticket.outcome(None), request)
             for (request, _), ticket in zip(jobs, tickets, strict=True)
@@ -708,6 +718,8 @@ class RemoteSession(_Session):
         self._closed = False
         self._target_name: Target = target
         self._keys: tuple[Mapping[str, Any], ...] | None = None
+        self._budget: Ledger | None = None
+        """A capped vQPU session's ledger (Stage 8.5); None otherwise."""
         if target in VQPU_TARGETS:
             self._view: dict[str, Any] = {}
             self._id = ""
@@ -752,14 +764,110 @@ class RemoteSession(_Session):
 
         return keys
 
-    def _start(self, job: dict[str, Any], *, wait: bool) -> _Ticket:
+    def _refuse_closed(self) -> None:
         if self._closed:
             raise RemoteError(f"session {self.id or self.target} is closed", code="session_closed")
+
+    def _start(self, job: dict[str, Any], *, wait: bool) -> _Ticket:
+        self._refuse_closed()
+        if self._budget is not None:
+            return self._capped([job], self._budget)[0]
         text = dump_document(job)  # checked before it leaves: a refusal here costs nothing
+        if self._vqpu_target() is not None:
+            _budget.check_request(json.loads(text))  # the site's request caps (8.5)
+        return self._post(text, wait=wait)
+
+    def _start_all(self, jobs: Sequence[dict[str, Any]]) -> list[_Ticket]:
+        if self._budget is None:
+            return super()._start_all(jobs)
+        self._refuse_closed()
+        return self._capped(jobs, self._budget)
+
+    def _post(self, text: str, *, wait: bool) -> _RemoteTicket:
         response = self._client.request(
             "POST", f"/v1/jobs?wait={WAIT if wait else 0}", body=text, idempotency=idempotency_key()
         )
         return _RemoteTicket(self._client, response.data, response.replayed, digest_of(text))
+
+    def _capped(self, jobs: Sequence[dict[str, Any]], ledger: Ledger) -> list[_Ticket]:
+        """A capped vQPU session's jobs (Stage 8.5): each job's own rules and the site's
+        request caps, then the whole batch reserved against the caps at once (RemoteError
+        "vqpu_budget", and nothing is sent, when it would pass one), then each job sent and
+        counted at what the site booked."""
+        texts = [dump_document(job) for job in jobs]
+        docs = [json.loads(text) for text in texts]
+        for doc in docs:
+            _budget.check_request(doc)
+        entries = ledger.reserve(docs)
+        tickets: list[_Ticket] = []
+        for k, (text, entry) in enumerate(zip(texts, entries, strict=True)):
+            try:
+                tickets.append(self._counted(text, entry, ledger))
+            except BaseException:
+                for unsent in entries[k + 1 :]:
+                    ledger.release(unsent)
+                raise
+        return tickets
+
+    def _counted(self, text: str, entry: Entry, ledger: Ledger) -> _RemoteTicket:
+        """Send one reserved job without waiting, so that a job past a cap is still queued, and
+        count the job view's `projected_seconds`. When that passes the seconds cap (the shot
+        clock changed after the session read it), or the view has none, the job is cancelled
+        and the error raised; a job the cancel no longer reaches stays counted."""
+        try:
+            ticket = self._post(text, wait=False)
+        except BaseException as error:
+            if isinstance(error, RemoteError) and isinstance(error.status, int):
+                ledger.release(entry)  # the site refused it: nothing was created
+            else:  # no answer: the job may exist, so it's counted at its projection
+                ledger.accept(entry, entry.seconds)
+            raise
+        booked = _budget.booked(ticket.view().get("projected_seconds"))
+        if booked is not None and ledger.accept(entry, booked):
+            return ticket
+        if booked is None:
+            ledger.accept(entry, entry.seconds)
+        status = ticket.cancel()
+        if status == "cancelled":
+            ledger.release(entry)
+            how = "it was cancelled while queued"
+        else:
+            how = f"the cancel found it {printable(status, 64)}, so it's counted"
+        if booked is None:
+            raise RemoteError(
+                f"the site's view of job {ticket.id} has no projected_seconds, so this "
+                f"session's caps can't count it: {how}",
+                code="bad_response",
+                job_id=ticket.id,
+            )
+        raise RemoteError(
+            f"the site booked job {ticket.id} at {booked!r} vQPU seconds (the target's "
+            "shot clock changed after the session read it), past this session's "
+            f"max_vqpu_seconds={ledger.max_vqpu_seconds!r}, with {ledger.left(entry)!r} left: "
+            f"{how}",
+            code=_budget.CODE,
+            job_id=ticket.id,
+        )
+
+    def budget(self) -> Budget:
+        """A capped vQPU session's caps, and what it has counted (a `Budget`: vQPU seconds as
+        the site booked them, shots x rows, and jobs). FormatError for a session opened without
+        caps."""
+        if self._budget is None:
+            raise FormatError(
+                "budget() is a capped vQPU session's: open it with cq.remote.session("
+                "'vqpu:...', max_vqpu_seconds=..., max_shots=... or max_jobs=...)"
+            )
+        return self._budget.budget()
+
+    def _open_budget(self, limits: tuple[float | None, int | None, int | None]) -> None:
+        """The caps' ledger, on the target's shot clock as `status()` reads it now."""
+        entry = cast(TargetStatus, self.status())
+        if not entry.shot_rate_hz > 0:
+            raise _vqpu._malformed("shot_rate_hz")
+        self._budget = Ledger(
+            limits, shot_rate_hz=entry.shot_rate_hz, job_overhead_s=entry.job_overhead_s
+        )
 
     def status(self) -> SessionStatus | TargetStatus:
         """The session as the site sees it now; on a vQPU target, the target's entry in
@@ -851,6 +959,9 @@ def session(
     keep: bool = False,
     api_key: str | None = None,
     url: str | None = None,
+    max_vqpu_seconds: float | None = None,
+    max_shots: int | None = None,
+    max_jobs: int | None = None,
 ) -> RemoteSession:
     """Open (or reuse) a session on your own box and wait until it's ready, logging its boot
     marks on the "cosmiq.remote" logger (D45: no job runs without one).
@@ -868,10 +979,19 @@ def session(
     was lost costs the minutes it takes again (docs/remote.md).
 
     A "vqpu:*" session is the virtual QPU's shared queue: it takes no `max_minutes`,
-    `idle_minutes` or `tier` (TypeError), starts nothing and sends nothing until a run."""
+    `idle_minutes` or `tier` (TypeError), starts nothing and sends nothing until a run.
+
+    Its caps (Stage 8.5; an `emu:*` session takes none: TypeError): `max_vqpu_seconds` (the
+    site's projected seconds, `job_overhead_s + shots_total / shot_rate_hz`, on the shot clock
+    read when the session opens), `max_shots` (shots x rows) and `max_jobs`. A job that would
+    pass one is refused before it's sent (RemoteError "vqpu_budget"); `budget()` shows them. They
+    hold within this process, across its threads, not across processes or at the site; and
+    they aren't rehearsed (NOT_IN_V1 in a rehearsal)."""
     from cosmiq.runtime import _env  # lazily: the runtime and remote import each other (R4.8)
+    from cosmiq.runtime._errors import RefusedError
 
     vqpu = isinstance(target, str) and target in VQPU_TARGETS
+    limits = None
     if vqpu:  # before the hook, so a rehearsed session refuses what a real one does (7a-2)
         for name, value in (
             ("max_minutes", max_minutes),
@@ -885,16 +1005,36 @@ def session(
                 )
         if not isinstance(keep, bool):
             raise FormatError(f"keep must be True or False, not {keep!r}")
+        limits = _budget.caps(max_vqpu_seconds, max_shots, max_jobs)
         base = resolve_url(url)  # local: a rehearsed session refuses a bad url as a real one
     hooked = _env.session_hook(target, keep=keep)
     if hooked is not None:
+        if limits is not None:
+            raise RefusedError(
+                "NOT_IN_V1",
+                "a vQPU session's caps (max_vqpu_seconds=, max_shots=, max_jobs=) aren't "
+                "rehearsed: a rehearsal books every job it's given",
+            )
         return hooked
     if vqpu:
         client = Client(base, resolve_key(api_key))
-        return RemoteSession(client, None, target=target, keep=keep, max_minutes=None)
+        remote = RemoteSession(client, None, target=target, keep=keep, max_minutes=None)
+        if limits is not None:
+            remote._open_budget(limits)
+        return remote
     if target not in TARGETS:
         targets = ", ".join(repr(t) for t in (*TARGETS, *VQPU_TARGETS))
         raise FormatError(f"target is one of {targets}, not {target!r}")
+    for name, value in (
+        ("max_vqpu_seconds", max_vqpu_seconds),
+        ("max_shots", max_shots),
+        ("max_jobs", max_jobs),
+    ):
+        if value is not None:
+            raise TypeError(
+                f"session({target!r}) takes no {name}: caps are a vqpu:* session's (your own "
+                "box is bounded by max_minutes)"
+            )
     if max_minutes is None:
         raise TypeError(
             f"session({target!r}) needs max_minutes= (D45: a box runs for a bound time)"
