@@ -20,6 +20,11 @@ if ! uv run python -c "import qiskit" >/dev/null 2>&1; then
   echo "no Qiskit here: cosmiq/qiskit/ is left out of coverage (docs/qiskit.md)"
   export COSMIQ_COVERAGE_OMIT_QISKIT="*/cosmiq/qiskit/*"
 fi
+# Nor the qec extra (Stim, networkx): cosmiq/qec/ leaves coverage the same way (docs/qec.md).
+if ! uv run python -c "import stim, networkx" >/dev/null 2>&1; then
+  echo "no Stim or networkx here: cosmiq/qec/ is left out of coverage (docs/qec.md)"
+  export COSMIQ_COVERAGE_OMIT_QEC="*/cosmiq/qec/*"
+fi
 uv run pytest --cov --cov-report=term --cov-report=json
 uv run python -m tools.check_coverage coverage.json
 uv run python -m tools.api_snapshot

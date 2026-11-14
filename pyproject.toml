@@ -53,6 +53,13 @@ verify = [
 qiskit = [
   "qiskit>=2.6,<2.7; sys_platform != 'darwin' or platform_machine != 'x86_64'",
 ]
+# QEC with atom loss in decoding (Stage 8.4, docs/qec.md): `pip install "cosmiq[qec]"`. Stim is
+# Apache-2.0 and needs only numpy; >= 1.12 has HERALDED_ERASE. networkx is BSD-3-Clause. Empty
+# on the Intel Mac, like the qiskit-check group's Stim.
+qec = [
+  "stim>=1.12; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+  "networkx>=3.0; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+]
 
 [project.entry-points."pennylane.plugins"]
 "cosmiq.emulator" = "cosmiq.pennylane:EmulatorDevice"
@@ -99,6 +106,9 @@ plugin-test = ["pytest-mock>=3.14", "flaky>=3.8"]
 # Apache-2.0 and needs only numpy; >= 1.12 has HERALDED_ERASE (8.4). With the extra:
 # `uv sync --extra qiskit --group qiskit-check`.
 qiskit-check = ["stim>=1.12; sys_platform != 'darwin' or platform_machine != 'x86_64'"]
+# Test-only: 8.4's exact matching reference at d = 5, scipy's `milp` (BSD-3). With the extra:
+# `uv sync --extra qec --group qec-check`.
+qec-check = ["scipy>=1.11; sys_platform != 'darwin' or platform_machine != 'x86_64'"]
 
 [tool.uv]
 # The lock must stay installable on the founders' Intel Mac (Python 3.12 there: torch 2.2
@@ -147,9 +157,9 @@ module = ["cosmiq.pennylane", "cosmiq.pennylane.*"]
 disallow_subclassing_any = false
 
 # Qiskit and Stim are optional and their names are Any to us, so the primitives may subclass
-# Qiskit's bases (Stage 8.1a).
+# Qiskit's bases (Stage 8.1a). networkx (the qec extra) and scipy (qec-check) are untyped too.
 [[tool.mypy.overrides]]
-module = ["qiskit", "qiskit.*", "stim"]
+module = ["qiskit", "qiskit.*", "stim", "networkx", "networkx.*", "scipy", "scipy.*"]
 ignore_missing_imports = true
 follow_imports = "skip"
 
@@ -167,6 +177,7 @@ markers = [
   "gpu: needs CUDA; skipped without it, run on the GPU box (docs/dev/stage-2.md)",
   "pennylane: needs the pennylane extra; skipped without it (docs/dev/stage-3.md)",
   "qiskit: needs the qiskit extra; skipped without it (docs/qiskit.md)",
+  "qec: needs the qec extra; skipped without it (docs/qec.md)",
 ]
 
 [tool.coverage.run]
@@ -179,6 +190,7 @@ omit = [
   "*/cosmiq/emulator/_triton_kernel.py",
   "${COSMIQ_COVERAGE_OMIT-}",
   "${COSMIQ_COVERAGE_OMIT_QISKIT-}",
+  "${COSMIQ_COVERAGE_OMIT_QEC-}",
 ]
 
 [tool.coverage.report]

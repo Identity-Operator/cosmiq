@@ -87,6 +87,8 @@ REFUSES = {
     "LIB_MARGIN": "a library graph whose edges or non-edges miss the 2.5 Ω / 0.5 Ω margins",
     "LIB_SIZE": "exact MIS sizes or set counts above 24 vertices",
     "LIB_CZ_GRAPH": "an IQP interaction outside the register's CZ pairs",
+    "QEC_CODE": "a QEC code that isn't built in or registered",
+    "QEC_DISTANCE": "a built-in QEC code at d other than 3 or 5, or rounds other than d",
 }
 """What each code refuses, in a few words (contracts C3's "Refuses" column)."""
 

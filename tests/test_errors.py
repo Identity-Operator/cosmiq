@@ -119,6 +119,8 @@ KINDS = {
     "LIB_MARGIN": "INVALID",
     "LIB_SIZE": "LIMIT",
     "LIB_CZ_GRAPH": "NOT_IMPLEMENTED",
+    "QEC_CODE": "NOT_IMPLEMENTED",
+    "QEC_DISTANCE": "LIMIT",
 }
 """contracts C3's table, written out by hand: every code and its kind."""
 ALTERNATIVES = {
@@ -151,6 +153,8 @@ ALTERNATIVES = {
     "API_NO_CUDA": "device='cpu'",
     "DENSE_SIZE": "method='split'",
     "PROBS_LARGE": "allow_large=True",
+    "QEC_CODE": "qec.register_code",
+    "QEC_DISTANCE": "d=3 or d=5",
 }
 """contracts C3's alternative per hard code, as the fix names it."""
 DOCS = Path(__file__).resolve().parent.parent / "docs" / "emulator.md"

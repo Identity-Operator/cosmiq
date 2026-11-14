@@ -337,6 +337,8 @@ def test_every_hard_code_is_listed() -> None:
     others |= {code for code in REFUSALS if code.startswith("DIGITAL_")}
     # Stage 8.3: the algorithm library's codes, which no emulator raises (tests/library)
     others |= {code for code in REFUSALS if code.startswith("LIB_")}
+    # Stage 8.4: the QEC codes, which no emulator raises (tests/qec)
+    others |= {code for code in REFUSALS if code.startswith("QEC_")}
     assert {code for code, _ in HARD} == hard - others
 
 

@@ -29,8 +29,8 @@ exec docker run --rm ${tty[@]+"${tty[@]}"} \
     want=$(cat uv.lock pyproject.toml ci/setup.sh | sha256sum | cut -c1-16)
     if [ "$(cat /opt/venv/.cosmiq-setup 2>/dev/null)" != "$want" ]; then
       echo "setting up the Linux environment (ci/setup.sh) ..." >&2
-      ci/setup.sh 3.12 --extra pennylane --extra qiskit --group upstream --group plugin-test \
-        --group qiskit-check >&2
+      ci/setup.sh 3.12 --extra pennylane --extra qiskit --extra qec --group upstream \
+        --group plugin-test --group qiskit-check --group qec-check >&2
       echo "$want" > /opt/venv/.cosmiq-setup
     fi
     exec "$@"

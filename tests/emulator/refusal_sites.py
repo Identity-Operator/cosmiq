@@ -91,4 +91,8 @@ SITES: dict[tuple[str, str, str], int] = {
     ("LIB_CZ_GRAPH", "library._iqp", "iqp_map"): 1,
     ("LIB_MARGIN", "library._graphs", "_refuse_margin"): 1,
     ("LIB_SIZE", "library._mis", "_check_size"): 1,
+    # Stage 8.4, QEC (appended)
+    ("QEC_CODE", "qec._codes", "code"): 1,
+    ("QEC_DISTANCE", "qec._codes", "StimCode.__init__"): 1,
+    ("QEC_DISTANCE", "qec._codes", "StimCode.circuit"): 1,
 }
