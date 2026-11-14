@@ -84,6 +84,9 @@ REFUSES = {
     "DIGITAL_RANGE": "a CZ out of range, a qubit outside the register, a duplicate operand",
     "DIGITAL_PARAM_EXPR": "a parameter expression that isn't affine",
     "DIGITAL_DEVICE": "a device with no digital profile, such as cosmiq-ref-1-future",
+    "LIB_MARGIN": "a library graph whose edges or non-edges miss the 2.5 Ω / 0.5 Ω margins",
+    "LIB_SIZE": "exact MIS sizes or set counts above 24 vertices",
+    "LIB_CZ_GRAPH": "an IQP interaction outside the register's CZ pairs",
 }
 """What each code refuses, in a few words (contracts C3's "Refuses" column)."""
 

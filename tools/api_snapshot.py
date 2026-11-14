@@ -184,6 +184,11 @@ def _describe(name: str, value: object) -> Iterator[str]:
         yield from _members(name, value)
     elif inspect.isroutine(value):
         yield f"{name}: function{_parameters(value, 0)}"
+    elif inspect.ismodule(value) and value.__name__.startswith("cosmiq."):
+        # A cosmiq module exported by name (Stage 8.3: `cosmiq.library.mis`): its own `__all__`.
+        yield f"{name}: module"
+        for member in getattr(value, "__all__", ()):
+            yield from _describe(f"{name}.{member}", getattr(value, member))
     else:
         yield f"{name}: value"
 

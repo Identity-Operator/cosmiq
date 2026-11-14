@@ -596,6 +596,30 @@ _TABLE: tuple[Refusal, ...] = (
         CapabilityError,
         alternative="device='cosmiq-ref-1' or 'cosmiq-ref-1-ideal'",
     ),
+    # --- the algorithm library (Stage 8.3, notes/stage-8-contracts-a.md) -------------------
+    Refusal(
+        "LIB_MARGIN",
+        "INVALID",
+        "{what}: atoms {i} and {j} are {distance:.3f} µm apart, so V = {v:.4g} rad/µs, which "
+        "is {ratio:.4g} Ω at Ω = {omega:.6g} rad/µs; {rule}",
+        CapabilityError,
+        alternative="a spacing where every edge has V >= 2.5 Ω and every non-edge V <= 0.5 Ω",
+    ),
+    Refusal(
+        "LIB_SIZE",
+        "LIMIT",
+        "{what} on {n} vertices: the exact enumeration runs at most {limit} (exit L4)",
+        CapabilityError,
+        alternative="a graph of at most 24 vertices",
+    ),
+    Refusal(
+        "LIB_CZ_GRAPH",
+        "NOT_IMPLEMENTED",
+        "{what} couples qubits {i} and {j}, which aren't a CZ pair of the register (pairs: "
+        "{pairs}); the library builds maps on the CZ graph only, with no SWAPs",
+        CapabilityError,
+        alternative="interactions on the register's CZ pairs only",
+    ),
 )
 
 REFUSALS: Mapping[str, Refusal] = MappingProxyType({r.code: r for r in _TABLE})

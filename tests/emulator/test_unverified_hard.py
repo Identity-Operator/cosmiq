@@ -335,6 +335,8 @@ def test_every_hard_code_is_listed() -> None:
     others = {"PL_UNVERIFIED", "GE_UNVERIFIED", "BLK_MPS", "BLK_C64_OMEGA_GRAD"}
     # Stage 8.1a: the digital path's codes, which no emulator raises (tests/digital, A8)
     others |= {code for code in REFUSALS if code.startswith("DIGITAL_")}
+    # Stage 8.3: the algorithm library's codes, which no emulator raises (tests/library)
+    others |= {code for code in REFUSALS if code.startswith("LIB_")}
     assert {code for code, _ in HARD} == hard - others
 
 

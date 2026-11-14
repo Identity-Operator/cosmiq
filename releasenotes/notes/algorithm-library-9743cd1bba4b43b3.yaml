@@ -1,0 +1,26 @@
+---
+features:
+  - |
+    The algorithm library (``cosmiq.library``, docs/library.md). ``graphs``:
+    ``Graph``, the ``kings``, ``square`` and ``triangular`` lattices with a
+    filling mask, and ``from_positions``, each refused unless every edge has
+    V >= 2.5 Ω and every non-edge V <= 0.5 Ω at the drive's Ω. ``mis``: the
+    standard sweep inside cosmiq-ref-1's limits, greedy repair then fill,
+    ``exact_size`` and ``count_sets`` up to 24 vertices, and ``report``.
+    ``reservoir``: windowed global-detuning segments with exact or sampled
+    ⟨nᵢ⟩ and ⟨nᵢnⱼ⟩, a torch ``Ridge``, ``poly_features`` and ``narma2``.
+    ``iqp`` (the ``qiskit`` extra): Qiskit's ``iqp`` and ``zz_feature_map`` on
+    the register's CZ graph, their distribution on the digital path's
+    simulator, and the fidelity kernel, exact or through ``SamplerV2``.
+  - |
+    New refusals, each by name: ``LIB_MARGIN`` (a lattice or positions whose
+    unit-disk graph isn't clean at the drive's Ω), ``LIB_SIZE`` (exact answers
+    above 24 vertices) and ``LIB_CZ_GRAPH`` (an IQP interaction off the
+    register's CZ pairs).
+other:
+  - |
+    The MIS quality claim covers the default 4 µs sweep on kings graphs of 8-12
+    atoms with noise off (exit L3); other durations run, ungraded. No quantum
+    benefit is claimed for the reservoir (exit L6 reports polynomial baselines)
+    or the kernels. Not built: an embedder for arbitrary graphs, weighted MIS,
+    QAOA, graph kernels, the reservoir on the virtual QPU, remote batching.

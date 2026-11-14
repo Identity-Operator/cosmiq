@@ -3,6 +3,7 @@
 import importlib.util
 import subprocess
 import sys
+import types
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -195,6 +196,20 @@ def test_a_class_is_recorded_with_its_own_members_and_fields() -> None:
     assert list(api_snapshot._describe("cosmiq.fake.LIMIT", 3)) == ["cosmiq.fake.LIMIT: value"]
 
 
+def test_a_cosmiq_module_exported_by_name_lists_its_own_names() -> None:
+    # Stage 8.3: `cosmiq.library.mis` and the rest are modules in `cosmiq.library.__all__`.
+    inner = types.ModuleType("cosmiq.fake._inner")
+    inner.__all__ = ["run", "LIMIT"]  # type: ignore[attr-defined]
+    inner.run = lambda graph, *, shots=None: None  # type: ignore[attr-defined]
+    inner.LIMIT = 24  # type: ignore[attr-defined]
+    assert list(api_snapshot._describe("cosmiq.fake.inner", inner)) == [
+        "cosmiq.fake.inner: module",
+        "cosmiq.fake.inner.run: function(graph, *, shots=...)",
+        "cosmiq.fake.inner.LIMIT: value",
+    ]
+    assert list(api_snapshot._describe("cosmiq.fake.np", types)) == ["cosmiq.fake.np: value"]
+
+
 # What the guard catches (plan M8, exit criterion 5)
 
 BEFORE = """\
@@ -307,6 +322,7 @@ def git(root: Path, *args: str) -> None:
 FAKE_TOOL = """\
 import os
 import sys
+import types
 
 assert sys.argv[1:] == ["--print"], sys.argv
 sys.stdout.write(open(os.environ["COSMIQ_TEST_AFTER"], encoding="utf-8").read())

@@ -116,6 +116,9 @@ KINDS = {
     "DIGITAL_RANGE": "INVALID",
     "DIGITAL_PARAM_EXPR": "NOT_IMPLEMENTED",
     "DIGITAL_DEVICE": "NOT_IMPLEMENTED",
+    "LIB_MARGIN": "INVALID",
+    "LIB_SIZE": "LIMIT",
+    "LIB_CZ_GRAPH": "NOT_IMPLEMENTED",
 }
 """contracts C3's table, written out by hand: every code and its kind."""
 ALTERNATIVES = {
