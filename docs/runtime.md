@@ -287,9 +287,12 @@ many jobs and shots it sends and how long the site would project them to take.
 ```python
 run = train.local({"steps": 20}, rehearse="vqpu:cosmiq-ref-1")
 print(run.rehearsal.jobs, run.rehearsal.shots, run.rehearsal.projected_seconds)
-again = train.local({"steps": 20}, rehearse="vqpu:cosmiq-ref-1",
-                    rehearse_seed=int(run.rehearsal.seed),
-                    rehearse_snapshot=run.run_dir / "rehearsal-snapshot.json")
+again = train.local(
+    {"steps": 20},
+    rehearse="vqpu:cosmiq-ref-1",
+    rehearse_seed=int(run.rehearsal.seed),
+    rehearse_snapshot=run.run_dir / "rehearsal-snapshot.json",
+)
 ```
 
 - `rehearse`: any of `vqpu:cosmiq-ref-1`, `vqpu:cosmiq-ref-1-ideal` and `vqpu:cosmiq-ref-1-future`.

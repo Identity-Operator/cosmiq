@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import numpy as np
 import pytest
@@ -29,8 +29,8 @@ from cosmiq.devices import get
 from cosmiq.emulator import Emulator, density
 from cosmiq.emulator._noise import child_seed
 from cosmiq.formats import _canonical
-from cosmiq.remote import RemoteError, RemoteSession, TargetStatus, _http
-from cosmiq.runtime import Rehearsal, RefusedError, _checkpoint, _entry, _env, _local, _rehearse
+from cosmiq.remote import RemoteError, RemoteSession, TargetStatus, _http, execute
+from cosmiq.runtime import RefusedError, Rehearsal, _checkpoint, _entry, _env, _local, _rehearse
 from cosmiq.runtime._local import LocalRun
 
 from ._fake_site import KEY, FakeRuntimeSite
@@ -39,9 +39,9 @@ from .fixtures import _hooks, rehearse_loop
 
 pytestmark = [pytest.mark.enable_socket, pytest.mark.allow_hosts(["127.0.0.1"])]
 
-REF = "vqpu:cosmiq-ref-1"
-IDEAL = "vqpu:cosmiq-ref-1-ideal"
-FUTURE = "vqpu:cosmiq-ref-1-future"
+REF: Final = "vqpu:cosmiq-ref-1"
+IDEAL: Final = "vqpu:cosmiq-ref-1-ideal"
+FUTURE: Final = "vqpu:cosmiq-ref-1-future"
 MONEY = frozenset({"price", "cost", "credit", "vnd", "usd", "amount"})
 REPORT_KEYS = {"values", "snapshot_id", "source", "fetched_at", "url"}
 LINE_KEYS = {
@@ -468,13 +468,11 @@ def test_f_a_rehearsed_job_leaves_the_global_generators_as_it_found_them(
         seen.append((before, rng_digest()))
         return ticket
 
-    real = _rehearse.execute
-
     def drawing(job: Any, *, lease: Any = None) -> dict[str, Any]:
         random.random()  # noqa: S311 (a test's draw)
         np.random.random()
         torch.rand(1)
-        return real(job, lease=lease)
+        return execute(job, lease=lease)
 
     monkeypatch.setattr(_rehearse.RehearsalSession, "_start", watched)
     with rehearsing(tmp_path, monkeypatch), cq.remote.session(REF) as session:
@@ -576,7 +574,7 @@ def test_h_a_rehearsed_session_refuses_what_a_real_one_refuses(
     ]
 
     def refusals(session: Callable[..., Any]) -> list[tuple[type[BaseException], str]]:
-        found = []
+        found: list[tuple[type[BaseException], str]] = []
         opened = session(REF)
         cases: list[tuple[Callable[..., Any], tuple[Any, ...], dict[str, Any]]] = [
             (opened.run, (plan,), {"shots": 2, **options}) for options in bad

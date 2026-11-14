@@ -281,7 +281,7 @@ class Rehearsal:
       `seed_source`, "given" or "drawn";
     - `status`: "complete" (the run completed), "partial" (stopped, failed or lost), or
       "refused" (an emulator call bypassed a refusal: REHEARSAL_UNVERIFIED, its `code`);
-    - `jobs`, `jobs_completed`, `jobs_failed`, `shots` (shots × rows, summed) and
+    - `jobs`, `jobs_completed`, `jobs_failed`, `shots` (shots * rows, summed) and
       `projected_seconds` (the site's formula, summed with `math.fsum`): over the jobs booked,
       up to the end or the refusal, always numbers;
     - `executed_calibration_ids`: the calibrations the jobs ran under (shown, not checked

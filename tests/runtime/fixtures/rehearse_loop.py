@@ -1,7 +1,7 @@
 """E4-L's loop (7a-2 contracts H7): a training loop on the virtual QPU, for rehearsals.
 
 Six steps on a 3-atom chain at 6.1 µm (cosmiq-ref-1 unless `cfg["target"]` names a sibling),
-two rows a job. Each step sends `session.run(shots=1 + (7 × step) % 50)`, one
+two rows a job. Each step sends `session.run(shots=1 + (7 * step) % 50)`, one
 `submit(...).result()` with the same shots, and one `cq.gradients.estimate(..., emulator=session,
 shots=8)` (SPSA, one sample: one job of its two points' four rows). Its cfg:
 
@@ -13,8 +13,8 @@ shots=8)` (SPSA, one sample: one job of its two points' four rows). Its cfg:
 - `one_job`: one run only, of 3 shots (each target's cell);
 - `clock`: the runs' clock; `marker_at`/`marker_when`, `audit`, `audit_net`: R6's hooks.
 
-It returns its own count, kept apart from the session: the jobs it sent, Σ shots × rows, and
-the sha256 of every shot label it got back, in order."""
+It returns its own count, kept apart from the session: the jobs it sent, the sum of shots * rows,
+and the sha256 of every shot label it got back, in order."""
 
 import hashlib
 import random
