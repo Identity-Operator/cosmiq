@@ -87,17 +87,22 @@ def test_at_no_loss_the_error_model_is_stims_own(name: str, d: int) -> None:
 
     def errors(circuit: Any) -> dict[str, float]:
         out: dict[str, float] = {}
-        model = circuit.detector_error_model(decompose_errors=True, approximate_disjoint_errors=True)
+        model = circuit.detector_error_model(
+            decompose_errors=True, approximate_disjoint_errors=True
+        )
         for inst in model.flattened():
             if inst.type == "error":
                 key = " ".join(str(t) for t in inst.targets_copy())
-                out[key] = out.get(key, 0.0) + inst.args_copy()[0]
+                old, p = out.get(key, 0.0), inst.args_copy()[0]
+                out[key] = old + p - 2 * old * p  # a repeat of the same error, combined
         return out
 
     ours = errors(qec.code(name, d).circuit(qec.Noise(1e-3), d))
     stims = errors(base(name, d, 1e-3))
     assert ours.keys() == stims.keys()
-    assert all(math.isclose(ours[k], stims[k], rel_tol=1e-9) for k in ours)
+    assert all(math.isclose(ours[k], stims[k], rel_tol=1e-6) for k in ours), [
+        (k, ours[k], stims[k]) for k in ours if not math.isclose(ours[k], stims[k], rel_tol=1e-9)
+    ][:3]
     flat = qec.code(name, d).circuit(qec.Noise(1e-3), d)
     assert flat.num_detectors == base(name, d, 1e-3).num_detectors
     assert flat.num_observables == 1

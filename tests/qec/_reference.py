@@ -217,8 +217,8 @@ class RefGraph:
         picked = np.flatnonzero(chosen)
         weight = float(sum(float(w[e]) for e in picked))
         parity = 0
-        for e in picked:
-            parity ^= int(self.mask[e])
+        for edge in picked.tolist():
+            parity ^= int(self.mask[edge])
         return weight, parity
 
 
