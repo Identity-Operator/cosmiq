@@ -35,7 +35,8 @@ class Reservoir:
     - `window`: inputs per sample; `segment`: µs per input, on the device's clock.
     - `omega`: the constant Ω, rad/µs (2π·1.5 MHz by default), ramped up and down over `ramp` µs
       at the window's ends. It's the program's one parameter ("params.omega").
-    - `detuning`: the (low, high) Δ, rad/µs, that the ends of `input_range` map onto, linearly.
+    - `detuning`: the (low, high) Δ, rad/µs, that the ends of `input_range` map onto, linearly
+      (±2π·0.5 MHz by default: a wider range wraps the phase, exit L6's first draw).
       Between segments Δ moves linearly over `ramp` µs.
 
     Noise off, on the full-space emulator."""
@@ -48,7 +49,7 @@ class Reservoir:
         window: int,
         segment: float,
         omega: float = 2 * math.pi * 1.5,
-        detuning: tuple[float, float] = (-2 * math.pi * 2.0, 2 * math.pi * 2.0),
+        detuning: tuple[float, float] = (-2 * math.pi * 0.5, 2 * math.pi * 0.5),
         input_range: tuple[float, float] = (0.0, 1.0),
         ramp: float = 0.1,
     ) -> None:

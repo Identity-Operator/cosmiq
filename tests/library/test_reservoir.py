@@ -1,7 +1,13 @@
 """`cosmiq.library.reservoir`, and exits L5 (wiring: the features equal direct `Emulator.run`
-expectations to 1e-12 on 20/20) and L6 (NARMA2, N = 8, window 4, seed 20261114, 300 training
-and 100 test samples: graded, the reservoir's test NMSE below ridge on the raw window;
-reported, ridge on degree-2 and degree-3 polynomial features of the same window)."""
+expectations to 1e-12 on 20/20) and L6 (NARMA2, N = 8, window 4, 300 training and 100 test
+samples: graded, the reservoir's test NMSE below ridge on the raw window; reported, ridge on
+degree-2 and degree-3 polynomial features of the same window).
+
+L6's first draw (seed 20261114, a uniform chain at 8 µm, Δ over ±2π·2 MHz) failed: reservoir
+0.7663936873625421 against the raw window's 0.1668586442243447. Under principle 11 the lead
+fixed one change before a second attempt (the inputs' Δ range wrapped the phase; the chain's
+mirror symmetry duplicated features): Δ over ±2π·0.5 MHz, an asymmetric chain, and the new
+held-out seed 20261115, with the same rule. One attempt only."""
 
 import itertools
 import math
@@ -19,6 +25,10 @@ from cosmiq.library import reservoir
 from ._stats import write
 
 WINDOW, SEGMENT = 4, 0.5
+GAPS = [7.5, 8.0, 8.5, 9.0, 7.0, 8.5, 9.5]  # µm, not a palindrome: no mirror symmetry
+ASYMMETRIC = cq.Register.from_coordinates(
+    [(float(np.cumsum([0.0, *GAPS])[k]) - 29.0, 0.0) for k in range(8)]
+)
 
 
 def make(n: int = 4, **options: Any) -> reservoir.Reservoir:
@@ -28,11 +38,11 @@ def make(n: int = 4, **options: Any) -> reservoir.Reservoir:
 
 
 def by_hand(reg: cq.Register, windows: npt.NDArray[np.float64], omega: float) -> cq.Schedule:
-    """The windows' program written out directly, one batch row each: Δ = -4π + 8π·u (u in
+    """The windows' program written out directly, one batch row each: Δ = -π + 2π·u (u in
     [0, 1]), held for each 0.5 µs segment and moved over its last 0.1 µs; Ω ramped over 0.1 µs
     at the ends. One batch, as the reservoir runs it, so the engine's error control sees the
     same rows."""
-    delta = torch.as_tensor(-4 * math.pi + 8 * math.pi * windows)  # [B, 4]
+    delta = torch.as_tensor(-math.pi + 2 * math.pi * windows)  # [B, 4]
     times = [0.0, 0.4, 0.5, 0.9, 1.0, 1.4, 1.5, 2.0]
     columns = [0, 0, 1, 1, 2, 2, 3, 3]
     program = cq.program(
@@ -72,13 +82,13 @@ def test_l5_the_features_are_the_emulators_expectations() -> None:
 def test_l6_narma2() -> None:
     """Exit L6. The NARMA2 series runs 50 washout steps first; window t (inputs t-3..t)
     predicts y(t+1)."""
-    seed, washout, train, test = 20261114, 50, 300, 100
+    seed, washout, train, test = 20261115, 50, 300, 100
     u, y = reservoir.narma2(washout + train + test + WINDOW, seed=seed)
     windows = reservoir.windows(u, WINDOW)[washout : washout + train + test]
     targets = y[washout + WINDOW : washout + WINDOW + train + test]
     assert windows.shape == (400, WINDOW)
     res = reservoir.Reservoir(
-        cq.Register.chain(8, 8.0),
+        ASYMMETRIC,
         "cosmiq-ref-1",
         window=WINDOW,
         segment=SEGMENT,
@@ -99,6 +109,7 @@ def test_l6_narma2() -> None:
         {
             "seed": seed,
             "alpha": 1e-6,
+            "gaps_um": GAPS,
             "test_nmse": scores,
             "features": {name: int(x.shape[1]) for name, x in sets.items()},
         },
@@ -124,9 +135,10 @@ def test_a_series_becomes_its_sliding_windows() -> None:
     res = make()
     assert res.duration == 2.0
     series = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5]
-    assert res.windows(series).tolist() == pytest.approx(
-        [[0.0, 0.1, 0.2, 0.3], [0.1, 0.2, 0.3, 0.4], [0.2, 0.3, 0.4, 0.5]]
-    )
+    windows = res.windows(series)
+    assert windows.shape == (3, 4)
+    flat = [0.0, 0.1, 0.2, 0.3, 0.1, 0.2, 0.3, 0.4, 0.2, 0.3, 0.4, 0.5]
+    assert windows.flatten().tolist() == pytest.approx(flat)
     assert res.features(series).shape == (3, 4 + 6)
     with pytest.raises(ValueError, match=r"inputs must be a series or \[B, 4\]"):
         res.windows(np.zeros((2, 3)))
