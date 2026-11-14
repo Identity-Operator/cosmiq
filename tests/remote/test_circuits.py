@@ -138,7 +138,7 @@ def test_a_session_writes_a_valid_circuits_job() -> None:
 
 def test_the_schema_has_the_circuits() -> None:
     payload = schema("job")["$defs"]["PayloadModel"]
-    assert set(payload["properties"]) == {"schedule", "circuits"}
+    assert set(payload["properties"]) == {"schedule", "circuits", "digital"}  # 8.1b: digital
     assert "CircuitModel" in schema("job")["$defs"]
     assert "CircuitValues" in schema("result")["$defs"]
 
