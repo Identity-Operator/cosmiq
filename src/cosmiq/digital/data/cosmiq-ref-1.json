@@ -1,0 +1,46 @@
+{
+  "profile_format": "cosmiq.digital/1",
+  "profile_version": "1.0.0",
+  "device": "cosmiq-ref-1",
+  "description": "cosmiq-ref-1's digital profile: native gates, their timing and a Pauli noise model, keyed to the device id. Synthetic: it models no vendor's machine.",
+  "gates": {
+    "cz_range_um": 6.0,
+    "spectator_range_um": 8.0,
+    "rabi_global": 6.283185307179586,
+    "rabi_local": 3.141592653589793,
+    "rz_rate": 6.283185307179586
+  },
+  "timing": {
+    "t_cz": 0.25,
+    "t_readout": 500.0
+  },
+  "rates": {
+    "depol_1q_global": 0.0001,
+    "depol_1q_local": 0.001,
+    "depol_cz": 0.005,
+    "spectator_z": 0.001,
+    "idle_dephasing": 0.001,
+    "loss_sequence": 0.005,
+    "spam_preparation": 0.002,
+    "spam_false_01": 0.005,
+    "spam_false_10": 0.01
+  },
+  "sources": {
+    "gates.cz_range_um": "a design choice: 6 µm, so that CZ couples nearest neighbours at cosmiq-ref-1's 4.8 µm minimum spacing and up to 6 µm, and no diagonal of a square lattice at 4.8 µm or more (6.79 µm)",
+    "gates.spectator_range_um": "a design choice: 8 µm, the atoms a CZ's light reaches beyond its pair",
+    "gates.rabi_global": "a design choice: 2π·1 MHz, stored exactly (rad/µs)",
+    "gates.rabi_local": "a design choice: 2π·0.5 MHz, stored exactly (rad/µs)",
+    "gates.rz_rate": "a design choice: 2π·1 MHz, stored exactly (rad/µs)",
+    "timing.t_cz": "a design choice: 0.25 µs",
+    "timing.t_readout": "a design choice: 500 µs; it enters only the total duration, since readout is terminal",
+    "rates.depol_1q_global": "a design choice: a depolarising probability per qubit per global r",
+    "rates.depol_1q_local": "a design choice: a depolarising probability per local r or rz",
+    "rates.depol_cz": "a design choice: a two-qubit depolarising probability per CZ, at the scale of the 99.5% CZ fidelity reported by Evered et al., Nature 622, 268 (2023)",
+    "rates.spectator_z": "a design choice: a Z probability per CZ for each other atom within spectator_range_um of its pair",
+    "rates.idle_dephasing": "a design choice: 1/T2 in 1/µs (T2 = 1 ms); an idle time t gives Z with probability (1 - exp(-t/T2))/2",
+    "rates.loss_sequence": "a design choice: equal to cosmiq-ref-1's D44 snapshot value loss.sequence_probability (an atom lost per shot)",
+    "rates.spam_preparation": "a design choice: an atom prepared in 1 instead of 0",
+    "rates.spam_false_01": "a design choice: a 0 read as 1",
+    "rates.spam_false_10": "a design choice: a 1 read as 0"
+  }
+}

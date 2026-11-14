@@ -79,4 +79,12 @@ SITES: dict[tuple[str, str, str], int] = {
     ("TRAJ_SCOPE", "emulator._api", "_trajectory_rules"): 1,
     ("TRAJ_SIZE", "emulator._api", "_trajectory_rules"): 1,
     ("TRAJ_SIZE", "emulator._trajectory", "check"): 1,
+    # Stage 8.1a, the digital path (appended)
+    ("DIGITAL_DEVICE", "digital._profile", "load"): 1,
+    ("DIGITAL_GATE", "digital._check", "check"): 2,
+    ("DIGITAL_GATE", "qiskit._convert", "convert"): 1,
+    ("DIGITAL_MIDCIRCUIT", "qiskit._convert", "convert"): 2,
+    ("DIGITAL_PARAM_EXPR", "qiskit._convert", "_angle"): 1,
+    ("DIGITAL_RANGE", "digital._check", "check"): 5,
+    ("DIGITAL_SIZE", "digital._check", "check_size"): 1,
 }

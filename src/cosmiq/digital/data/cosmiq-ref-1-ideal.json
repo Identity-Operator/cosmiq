@@ -1,0 +1,46 @@
+{
+  "profile_format": "cosmiq.digital/1",
+  "profile_version": "1.0.0",
+  "device": "cosmiq-ref-1-ideal",
+  "description": "cosmiq-ref-1-ideal's digital profile: native gates, their timing and a Pauli noise model, keyed to the device id. Synthetic: it models no vendor's machine. Every rate is 0.",
+  "gates": {
+    "cz_range_um": 6.0,
+    "spectator_range_um": 8.0,
+    "rabi_global": 6.283185307179586,
+    "rabi_local": 3.141592653589793,
+    "rz_rate": 6.283185307179586
+  },
+  "timing": {
+    "t_cz": 0.25,
+    "t_readout": 500.0
+  },
+  "rates": {
+    "depol_1q_global": 0.0,
+    "depol_1q_local": 0.0,
+    "depol_cz": 0.0,
+    "spectator_z": 0.0,
+    "idle_dephasing": 0.0,
+    "loss_sequence": 0.0,
+    "spam_preparation": 0.0,
+    "spam_false_01": 0.0,
+    "spam_false_10": 0.0
+  },
+  "sources": {
+    "gates.cz_range_um": "a design choice: 6 µm, so that CZ couples nearest neighbours at cosmiq-ref-1's 4.8 µm minimum spacing and up to 6 µm, and no diagonal of a square lattice at 4.8 µm or more (6.79 µm)",
+    "gates.spectator_range_um": "a design choice: 8 µm, the atoms a CZ's light reaches beyond its pair",
+    "gates.rabi_global": "a design choice: 2π·1 MHz, stored exactly (rad/µs)",
+    "gates.rabi_local": "a design choice: 2π·0.5 MHz, stored exactly (rad/µs)",
+    "gates.rz_rate": "a design choice: 2π·1 MHz, stored exactly (rad/µs)",
+    "timing.t_cz": "a design choice: 0.25 µs",
+    "timing.t_readout": "a design choice: 500 µs; it enters only the total duration, since readout is terminal",
+    "rates.depol_1q_global": "cosmiq-ref-1-ideal: every rate is 0",
+    "rates.depol_1q_local": "cosmiq-ref-1-ideal: every rate is 0",
+    "rates.depol_cz": "cosmiq-ref-1-ideal: every rate is 0",
+    "rates.spectator_z": "cosmiq-ref-1-ideal: every rate is 0",
+    "rates.idle_dephasing": "cosmiq-ref-1-ideal: every rate is 0",
+    "rates.loss_sequence": "cosmiq-ref-1-ideal: every rate is 0",
+    "rates.spam_preparation": "cosmiq-ref-1-ideal: every rate is 0",
+    "rates.spam_false_01": "cosmiq-ref-1-ideal: every rate is 0",
+    "rates.spam_false_10": "cosmiq-ref-1-ideal: every rate is 0"
+  }
+}

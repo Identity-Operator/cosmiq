@@ -550,6 +550,52 @@ _TABLE: tuple[Refusal, ...] = (
         "Emulator.run",
         FormatError,
     ),
+    # --- the digital path (Stage 8.1a, notes/stage-8-contracts-a.md) ---------------------
+    Refusal(
+        "DIGITAL_SIZE",
+        "LIMIT",
+        "{n} qubits: the digital path runs at most {limit} (every size from 1 to {limit} is "
+        "tested, exit A1)",
+        CapabilityError,
+        alternative="a register of at most 16 atoms",
+    ),
+    Refusal(
+        "DIGITAL_MIDCIRCUIT",
+        "NOT_IMPLEMENTED",
+        "{why}: the digital path takes terminal measurements only, one per qubit, with no reset "
+        "and no control flow",
+        CapabilityError,
+        alternative="measure each qubit once, after its last gate",
+    ),
+    Refusal(
+        "DIGITAL_GATE",
+        "NOT_IMPLEMENTED",
+        "{where}: {what}",
+        CapabilityError,
+        alternative="transpile with cosmiq.qiskit.target(device, register)",
+    ),
+    Refusal(
+        "DIGITAL_RANGE",
+        "INVALID",
+        "{why}",
+        CapabilityError,
+        alternative="transpile with cosmiq.qiskit.target(device, register)",
+    ),
+    Refusal(
+        "DIGITAL_PARAM_EXPR",
+        "NOT_IMPLEMENTED",
+        "{where}: the angle {expression} isn't an affine function of the parameters (a real "
+        "Σ aₖθₖ + b)",
+        CapabilityError,
+        alternative="write the angle as Σ aₖθₖ + b, or bind the parameters first",
+    ),
+    Refusal(
+        "DIGITAL_DEVICE",
+        "NOT_IMPLEMENTED",
+        "device {device} has no digital profile (profiles: {available})",
+        CapabilityError,
+        alternative="device='cosmiq-ref-1' or 'cosmiq-ref-1-ideal'",
+    ),
 )
 
 REFUSALS: Mapping[str, Refusal] = MappingProxyType({r.code: r for r in _TABLE})

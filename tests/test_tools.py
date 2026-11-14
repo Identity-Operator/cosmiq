@@ -471,7 +471,7 @@ def test_an_optional_subpackage_is_skipped_only_when_its_extra_is_missing(
 ) -> None:
     monkeypatch.setattr(api_snapshot, "installed", lambda name: False)
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
-    assert api_snapshot.skipped() == ["cosmiq.pennylane"]
+    assert api_snapshot.skipped() == ["cosmiq.pennylane", "cosmiq.qiskit"]
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
     assert api_snapshot.skipped() == []  # no plugin package here at all
     monkeypatch.setattr(api_snapshot, "installed", lambda name: True)

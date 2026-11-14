@@ -32,6 +32,8 @@ _LAZY = (
     "runtime",
     "units",
     "conventions",
+    "digital",
+    "qiskit",
 )
 """Subpackages loaded on first use (`cq.formats.dumps(...)`), so `import cosmiq` stays cheap."""
 
@@ -41,10 +43,12 @@ _LAZY_NAMES = {"Emulator": "cosmiq.emulator"}
 if TYPE_CHECKING:  # so type checkers see the real modules behind `cq.formats` and the rest
     from cosmiq import conventions as conventions
     from cosmiq import devices as devices
+    from cosmiq import digital as digital
     from cosmiq import emulator as emulator
     from cosmiq import export as export
     from cosmiq import formats as formats
     from cosmiq import gradients as gradients
+    from cosmiq import qiskit as qiskit
     from cosmiq import remote as remote
     from cosmiq import results as results
     from cosmiq import runtime as runtime

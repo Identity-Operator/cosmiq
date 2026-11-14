@@ -1,0 +1,29 @@
+---
+features:
+  - |
+    The digital path (``cosmiq.digital``, docs/digital.md): gate-model circuits
+    on the register's atoms, simulated on the CPU with a torch state vector for
+    up to 16 qubits (every size from 1 to 16 tested). Each device's native
+    gates, timing and Pauli noise live in its own digital profile,
+    ``cosmiq.digital.profile("cosmiq-ref-1")`` (profile_version 1.0.0; also
+    ``cosmiq-ref-1-ideal``, every rate 0). cosmiq-ref-1 stays at capabilities
+    2.0.0: its device file and schema are unchanged.
+  - |
+    Qiskit on cosmiq (``cosmiq.qiskit``, docs/qiskit.md; the ``qiskit`` extra):
+    ``target(device, register)`` gives a Qiskit ``Target`` (``cz`` on atoms in
+    range, ``r`` and ``rz`` on every atom, ``measure``), and ``SamplerV2`` and
+    ``EstimatorV2`` run on this machine, noise-free or with the profile's Pauli
+    trajectories. Parameters stay unbound until the simulator, as affine
+    expressions.
+  - |
+    New refusals, each by name: ``DIGITAL_SIZE`` (17 or more qubits),
+    ``DIGITAL_MIDCIRCUIT`` (measurement before the end, a second measurement,
+    reset, control flow), ``DIGITAL_GATE`` (a non-native instruction),
+    ``DIGITAL_RANGE`` (a CZ out of range, a qubit outside the register, a
+    duplicate operand), ``DIGITAL_PARAM_EXPR`` (a non-affine angle) and
+    ``DIGITAL_DEVICE`` (a device with no digital profile).
+other:
+  - |
+    Not built: moves, zones, pulse-level CZ, mid-circuit measurement, gradients
+    through the primitives, mitigation and shot noise in the estimator. No CUDA
+    claim.

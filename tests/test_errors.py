@@ -110,6 +110,12 @@ KINDS = {
     "PROBS_LARGE": "LIMIT",
     "PL_UNVERIFIED": "MISUSE",
     "GE_UNVERIFIED": "MISUSE",
+    "DIGITAL_SIZE": "LIMIT",
+    "DIGITAL_MIDCIRCUIT": "NOT_IMPLEMENTED",
+    "DIGITAL_GATE": "NOT_IMPLEMENTED",
+    "DIGITAL_RANGE": "INVALID",
+    "DIGITAL_PARAM_EXPR": "NOT_IMPLEMENTED",
+    "DIGITAL_DEVICE": "NOT_IMPLEMENTED",
 }
 """contracts C3's table, written out by hand: every code and its kind."""
 ALTERNATIVES = {

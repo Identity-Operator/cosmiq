@@ -784,6 +784,12 @@ Every refusal the emulator raises on purpose has a code (generated from the regi
 | `PROBS_LARGE` | LIMIT | no | probabilities() above 2 GiB | fix: pass allow_large=True, or ask for density(), correlation() or projector(...) instead |
 | `PL_UNVERIFIED` | MISUSE | no | an unverified Emulator given to the PennyLane device |  |
 | `GE_UNVERIFIED` | MISUSE | no | an unverified Emulator given to cq.gradients.estimate |  |
+| `DIGITAL_SIZE` | LIMIT | no | a digital circuit or register of 17 or more qubits | fix: a register of at most 16 atoms |
+| `DIGITAL_MIDCIRCUIT` | NOT_IMPLEMENTED | no | mid-circuit measurement, a second measurement, reset or control flow | fix: measure each qubit once, after its last gate |
+| `DIGITAL_GATE` | NOT_IMPLEMENTED | no | an instruction outside cz, r, rz, measure and barrier | fix: transpile with cosmiq.qiskit.target(device, register) |
+| `DIGITAL_RANGE` | INVALID | no | a CZ out of range, a qubit outside the register, a duplicate operand | fix: transpile with cosmiq.qiskit.target(device, register) |
+| `DIGITAL_PARAM_EXPR` | NOT_IMPLEMENTED | no | a parameter expression that isn't affine | fix: write the angle as Σ aₖθₖ + b, or bind the parameters first |
+| `DIGITAL_DEVICE` | NOT_IMPLEMENTED | no | a device with no digital profile, such as cosmiq-ref-1-future | fix: device='cosmiq-ref-1' or 'cosmiq-ref-1-ideal' |
 
 <!-- end refusal table -->
 

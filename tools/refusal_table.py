@@ -78,6 +78,12 @@ REFUSES = {
     "PROBS_LARGE": "probabilities() above 2 GiB",
     "PL_UNVERIFIED": "an unverified Emulator given to the PennyLane device",
     "GE_UNVERIFIED": "an unverified Emulator given to cq.gradients.estimate",
+    "DIGITAL_SIZE": "a digital circuit or register of 17 or more qubits",
+    "DIGITAL_MIDCIRCUIT": "mid-circuit measurement, a second measurement, reset or control flow",
+    "DIGITAL_GATE": "an instruction outside cz, r, rz, measure and barrier",
+    "DIGITAL_RANGE": "a CZ out of range, a qubit outside the register, a duplicate operand",
+    "DIGITAL_PARAM_EXPR": "a parameter expression that isn't affine",
+    "DIGITAL_DEVICE": "a device with no digital profile, such as cosmiq-ref-1-future",
 }
 """What each code refuses, in a few words (contracts C3's "Refuses" column)."""
 

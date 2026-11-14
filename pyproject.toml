@@ -46,6 +46,14 @@ verify = [
   "cryptography>=42; sys_platform != 'darwin' or platform_machine != 'x86_64'",
 ]
 
+# The digital path's Qiskit primitives (Stage 8.1a, docs/qiskit.md): `pip install
+# "cosmiq[qiskit]"`. Qiskit 2.6 is Apache-2.0 (rustworkx Apache-2.0, dill BSD-3-Clause,
+# stevedore Apache-2.0, scipy BSD-3, typing-extensions PSF-2.0). It needs numpy >= 2, which the
+# Intel Mac's torch 2.2 can't use, so the extra is empty there.
+qiskit = [
+  "qiskit>=2.6,<2.7; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+]
+
 [project.entry-points."pennylane.plugins"]
 "cosmiq.emulator" = "cosmiq.pennylane:EmulatorDevice"
 "cosmiq.remote" = "cosmiq.pennylane:RemoteDevice"
@@ -87,6 +95,10 @@ upstream = [
 # PennyLane's own device suite (pl-device-test, CI job "pennylane") needs these: MIT and
 # Apache-2.0. With the extra: `uv sync --extra pennylane --group plugin-test`.
 plugin-test = ["pytest-mock>=3.14", "flaky>=3.8"]
+# Test-only: the digital path's noise checked against Stim (exit A5(b), Stage 8.1a). Stim is
+# Apache-2.0 and needs only numpy; >= 1.12 has HERALDED_ERASE (8.4). With the extra:
+# `uv sync --extra qiskit --group qiskit-check`.
+qiskit-check = ["stim>=1.12; sys_platform != 'darwin' or platform_machine != 'x86_64'"]
 
 [tool.uv]
 # The lock must stay installable on the founders' Intel Mac (Python 3.12 there: torch 2.2
@@ -132,6 +144,17 @@ follow_imports = "skip"
 module = ["cosmiq.pennylane", "cosmiq.pennylane.*"]
 disallow_subclassing_any = false
 
+# Qiskit and Stim are optional and their names are Any to us, so the primitives may subclass
+# Qiskit's bases (Stage 8.1a).
+[[tool.mypy.overrides]]
+module = ["qiskit", "qiskit.*", "stim"]
+ignore_missing_imports = true
+follow_imports = "skip"
+
+[[tool.mypy.overrides]]
+module = ["cosmiq.qiskit", "cosmiq.qiskit.*"]
+disallow_subclassing_any = false
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
@@ -141,6 +164,7 @@ filterwarnings = ["error"]
 markers = [
   "gpu: needs CUDA; skipped without it, run on the GPU box (docs/dev/stage-2.md)",
   "pennylane: needs the pennylane extra; skipped without it (docs/dev/stage-3.md)",
+  "qiskit: needs the qiskit extra; skipped without it (docs/qiskit.md)",
 ]
 
 [tool.coverage.run]
@@ -149,7 +173,11 @@ branch = true
 # _triton_kernel runs only with Triton (Linux): proven by CI's triton-interpret job and the
 # GPU session. COSMIQ_COVERAGE_OMIT adds a pattern: tools/check_all.sh sets it to the plugin
 # where PennyLane can't be installed (the Intel Mac); CI's jobs with the extra cover it.
-omit = ["*/cosmiq/emulator/_triton_kernel.py", "${COSMIQ_COVERAGE_OMIT-}"]
+omit = [
+  "*/cosmiq/emulator/_triton_kernel.py",
+  "${COSMIQ_COVERAGE_OMIT-}",
+  "${COSMIQ_COVERAGE_OMIT_QISKIT-}",
+]
 
 [tool.coverage.report]
 show_missing = true

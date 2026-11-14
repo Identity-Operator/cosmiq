@@ -51,7 +51,7 @@ from typing import Any
 import pydantic
 
 SNAPSHOT = Path(__file__).resolve().parent.parent / "api" / "public_api.txt"
-OPTIONAL = {"cosmiq.pennylane": "pennylane"}
+OPTIONAL = {"cosmiq.pennylane": "pennylane", "cosmiq.qiskit": "qiskit"}
 """Subpackages that need an extra, and the distribution each one needs. Asked of the installed
 metadata, not the import system, which a directory named like it (tests/pennylane/, with
 tests/ on sys.path under pytest) would fool."""
