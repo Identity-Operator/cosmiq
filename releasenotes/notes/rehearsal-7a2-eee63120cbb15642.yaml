@@ -1,0 +1,29 @@
+---
+features:
+  - |
+    Rehearsal (docs/runtime.md, "Rehearsal"): ``train.local(cfg, rehearse="vqpu:cosmiq-ref-1",
+    rehearse_seed=None, rehearse_snapshot=None)`` runs the function locally, and every
+    ``cq.remote.session`` of that target in it is a rehearsed session. Each job is checked
+    against the site's modelled rules (the job's own rules, the site's caps of 256 rows and
+    100,000 shots x rows, and the target's atom cap), booked with the site's projected seconds,
+    and run at once on this machine along the virtual QPU's own path. No job leaves the machine,
+    and nothing is priced. ``LocalRun.rehearsal`` (a ``cq.runtime.Rehearsal``, also
+    ``rehearsal.json``) gives the jobs, shots and projected seconds, with each job's booking and
+    outcome lines in ``rehearsal-jobs.jsonl``. The snapshot of the target is fetched once (``GET /v1/targets``), or
+    supplied as a ``TargetStatus`` or as a run's ``rehearsal-snapshot.json``, and checked.
+  - |
+    New refusals: ``REHEARSAL_TARGET``, ``REHEARSAL_SNAPSHOT``, ``REHEARSAL_NO_SITE``, and
+    ``REHEARSAL_UNVERIFIED`` (no longer reserved): an emulator call that bypassed a refusal
+    anywhere in a rehearsal ends it ``failed`` with a ``refused`` report. ``rehearse=`` with
+    ``resume_from=`` is ``NOT_IN_V1``.
+  - |
+    ``cq.remote.session("vqpu:...")`` checks its keywords (``max_minutes``, ``idle_minutes``,
+    ``tier``, ``keep``) before the runtime's hook, so a rehearsed session refuses exactly what a
+    real one does.
+other:
+  - |
+    Rehearsal's totals are the site's formula applied to the jobs the run sent (tested); they
+    have not yet been compared with the vQPU pool (exit E4). Only the job's rules, the row and
+    shots-total caps and the atom cap are modelled: no queue, window, credential, plan limit,
+    wall-time limit, cancellation or money figure. CUDA is untested: on a GPU machine a rehearsal's jobs run on CUDA, where nothing is
+    claimed.

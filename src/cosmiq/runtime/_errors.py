@@ -49,12 +49,17 @@ CODES = frozenset(
         "RUN_NOT_FOUND",
         "RUN_ENDED_WITHOUT_RESULT",
         "CHECKPOINT_UNREACHABLE",
+        # Rehearsal (7a-2): `train.local(cfg, rehearse=...)`.
+        "REHEARSAL_TARGET",
+        "REHEARSAL_SNAPSHOT",
+        "REHEARSAL_UNVERIFIED",
+        "REHEARSAL_NO_SITE",
     }
 )
-"""The codes the runtime raises: 7a-1's, and the remote runtime's (7b)."""
+"""The codes the runtime raises: 7a-1's, the remote runtime's (7b) and rehearsal's (7a-2)."""
 
-RESERVED = frozenset({"REHEARSAL_UNVERIFIED"})
-"""Named for rehearsal (7a-2); nothing raises it yet."""
+RESERVED: frozenset[str] = frozenset()
+"""Codes named before anything raises them: none now."""
 
 
 class RefusedError(CosmiqError):

@@ -358,16 +358,35 @@ cosmiq.runtime.Checkpoint.header: field
 cosmiq.runtime.Checkpoint.rng: field
 cosmiq.runtime.Checkpoint.state: field
 cosmiq.runtime.LocalRun: class
-cosmiq.runtime.LocalRun.__init__: method(status, exit_code, result, run_dir, events, unverified)
+cosmiq.runtime.LocalRun.__init__: method(status, exit_code, result, run_dir, events, unverified, rehearsal=...)
 cosmiq.runtime.LocalRun.checkpoint: method()
 cosmiq.runtime.LocalRun.events: field
 cosmiq.runtime.LocalRun.exit_code: field
+cosmiq.runtime.LocalRun.rehearsal: field=...
 cosmiq.runtime.LocalRun.result: field
 cosmiq.runtime.LocalRun.run_dir: field
 cosmiq.runtime.LocalRun.status: field
 cosmiq.runtime.LocalRun.unverified: field
 cosmiq.runtime.RefusedError: class
 cosmiq.runtime.RefusedError.__init__: method(code, detail)
+cosmiq.runtime.Rehearsal: class
+cosmiq.runtime.Rehearsal.__init__: method(target, snapshot, cosmiq, seed, seed_source, status, code, jobs, jobs_completed, jobs_failed, shots, projected_seconds, executed_calibration_ids, priced, path_dependent, log)
+cosmiq.runtime.Rehearsal.code: field
+cosmiq.runtime.Rehearsal.cosmiq: field
+cosmiq.runtime.Rehearsal.executed_calibration_ids: field
+cosmiq.runtime.Rehearsal.jobs: field
+cosmiq.runtime.Rehearsal.jobs_completed: field
+cosmiq.runtime.Rehearsal.jobs_failed: field
+cosmiq.runtime.Rehearsal.log: field
+cosmiq.runtime.Rehearsal.path_dependent: field
+cosmiq.runtime.Rehearsal.priced: field
+cosmiq.runtime.Rehearsal.projected_seconds: field
+cosmiq.runtime.Rehearsal.seed: field
+cosmiq.runtime.Rehearsal.seed_source: field
+cosmiq.runtime.Rehearsal.shots: field
+cosmiq.runtime.Rehearsal.snapshot: field
+cosmiq.runtime.Rehearsal.status: field
+cosmiq.runtime.Rehearsal.target: field
 cosmiq.runtime.RemoteCheckpoint: class
 cosmiq.runtime.RemoteCheckpoint.__init__: method(run, step, sha256, nbytes, unverified)
 cosmiq.runtime.RemoteCheckpoint.load: method()
@@ -405,7 +424,7 @@ cosmiq.runtime.RemoteRun.unverified_bypass_count: property
 cosmiq.runtime.Runtime: class
 cosmiq.runtime.Runtime.__call__: method(*args, **kwargs)
 cosmiq.runtime.Runtime.__init__: method(function, target, max_minutes, include)
-cosmiq.runtime.Runtime.local: method(cfg, *, run_dir=..., resume_from=..., rehearse=...)
+cosmiq.runtime.Runtime.local: method(cfg, *, run_dir=..., resume_from=..., rehearse=..., rehearse_seed=..., rehearse_snapshot=...)
 cosmiq.runtime.Runtime.submit: method(cfg, *, session=..., tier=..., idempotency_key=..., api_key=..., url=..., rehearse=..., resume_from=...)
 cosmiq.runtime.Stopped: class
 cosmiq.runtime.Stopped.__init__: method(step, committed, sha256)

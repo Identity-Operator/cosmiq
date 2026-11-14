@@ -4,8 +4,10 @@
 that a stop, a crash or a killed process can resume from. `train.local(cfg)` packs your function's
 source exactly as a remote run ships it and runs it in a fresh process on this machine;
 `train.submit(cfg)` runs it on your own GPU box, through the site (below, "Remote runs").
-Rehearsal against the virtual QPU comes in a later release. `train.local` never talks to the
-network.
+`train.local(cfg, rehearse="vqpu:cosmiq-ref-1")` rehearses a loop that uses the virtual QPU,
+here (below, "Rehearsal"). `train.local` itself never talks to the network, except for a
+rehearsal's one `GET /v1/targets`, in the parent, when it fetches its snapshot; what your function
+does in the run (a real `cq.remote.session`, say) is its own.
 
 ```python
 import torch
@@ -62,7 +64,8 @@ if __name__ == "__main__":
 
 ## What runs, and where
 
-`train.local(cfg, *, run_dir=None, resume_from=None)`:
+`train.local(cfg, *, run_dir=None, resume_from=None, rehearse=None, rehearse_seed=None,
+rehearse_snapshot=None)` (the last three: "Rehearsal", below):
 
 1. checks `cfg`: JSON, at most 64 KiB (`NOT_JSON`, `TOO_LARGE`);
 2. packs the source (below) and prints the file list and what was excluded to stderr;
@@ -84,10 +87,12 @@ has no network through it.
 line; anything the child's interpreter printed to stdout before the entry took it over, a
 `sitecustomize` say, is copied as is and left out of `LocalRun.events`), `log.txt` (everything the
 function printed, its warnings and tracebacks), `.ckpt/` (the checkpoints), `result.json` and
-`status.json`.
+`status.json`; a rehearsal's also `rehearsal-snapshot.json`, `rehearsal-jobs.jsonl` and
+`rehearsal.json`.
 
-**`LocalRun`**: `status`, `exit_code`, `result`, `run_dir`, `events`, `unverified`, and
-`checkpoint()` (the latest committed checkpoint, decoded on the CPU, or None).
+**`LocalRun`**: `status`, `exit_code`, `result`, `run_dir`, `events`, `unverified`, `rehearsal`
+(a rehearsal's report, else None), and `checkpoint()` (the latest committed checkpoint, decoded on
+the CPU, or None).
 
 | The function | Exit code | `status` |
 | --- | --- | --- |
@@ -257,16 +262,158 @@ device:
   too), with no request sent.
 - When an emulator call in the run bypasses a refusal, its checkpoints, its `status` event and
   `LocalRun.unverified` say so, and an `unverified` event marks the first time.
+- In a rehearsal, `cq.remote.session(<its target>)` is a rehearsed session (below), and another
+  `vqpu:*` target is `REHEARSAL_TARGET`.
 
 ## Events
 
 One JSON object per line, at most 4 KiB, `{"seq", "t", "type", ...}`, in order: `start`, `log`
 (`{"fields": {...}}`), `checkpoint_saved` (`step`, `sha256`, `bytes`, and the digests of the state
-and generators it holds), `checkpoint_committed`, `checkpoint_fallback`, `unverified`,
+and generators it holds), `checkpoint_committed`, `checkpoint_fallback`, `rehearsal` (right after
+`start` in a rehearsal: `target`, `snapshot_id`, `seed`), `unverified`,
 `slow_step`, and `status` last (`status`, `exit_code`, `code`, `message`, `last_save`,
 `final_commit`, `committed`, `unverified`, `deterministic`, `events_dropped`). After 20,000 events
 the rest are dropped, with one `events_dropped`; the `status` event is written whenever the
 process lives to write it (not when it's killed).
+
+## Rehearsal: a virtual QPU loop, here
+
+`train.local(cfg, rehearse="vqpu:cosmiq-ref-1")` runs the function as above, and every
+`cq.remote.session("vqpu:cosmiq-ref-1")` in it is a rehearsed session: each job is checked
+against the site's modelled rules (below: the job's own rules, the site's caps on rows and on
+shots × rows, and the target's atom cap), booked with the site's projected seconds, and run at
+once on this machine, along
+the virtual QPU's own path (the pool box's `execute`, with a lease). **No job leaves this
+machine, and nothing is priced.** It tells you, before you queue a loop on the virtual QPU, how
+many jobs and shots it sends and how long the site would project them to take.
+
+```python
+run = train.local({"steps": 20}, rehearse="vqpu:cosmiq-ref-1")
+print(run.rehearsal.jobs, run.rehearsal.shots, run.rehearsal.projected_seconds)
+again = train.local(
+    {"steps": 20},
+    rehearse="vqpu:cosmiq-ref-1",
+    rehearse_seed=int(run.rehearsal.seed),
+    rehearse_snapshot=run.run_dir / "rehearsal-snapshot.json",
+)
+```
+
+- `rehearse`: any of `vqpu:cosmiq-ref-1`, `vqpu:cosmiq-ref-1-ideal` and `vqpu:cosmiq-ref-1-future`.
+- `rehearse_snapshot`, the target's numbers the rehearsal runs under:
+  - None (the default) fetches them: one `GET /v1/targets` in the parent, with your key, its
+    errors raised as `cq.remote.session` raises them;
+  - a `cq.remote.TargetStatus` (yours, say from an earlier `session.status()`);
+  - or a snapshot file, a run's `rehearsal-snapshot.json`, for an offline, repeatable rehearsal.
+    It's checked whole: exactly its keys at both levels, their types, and its `snapshot_id` the
+    digest of its values (a file whose numbers were edited is refused). Only its six values are
+    kept.
+
+  Each source's values are checked as the site's columns are: the target is the one rehearsed,
+  a known status, `shot_rate_hz` a finite number > 0, `job_overhead_s` a finite number ≥ 0 and
+  `max_atoms` a whole number from 1 to 64 (`REHEARSAL_SNAPSHOT` otherwise). The snapshot keeps
+  `target`, `status`, `calibration_id`, `shot_rate_hz`, `job_overhead_s` and `max_atoms`, and no
+  queue, window or key: a rehearsal makes no queue, window or receipt claim.
+- `rehearse_seed`: the root of the jobs' shots, an int in [0, 2⁶³). Default: drawn, printed and
+  recorded in the report, so passing it back repeats the run.
+
+The parent prints one line to stderr, "rehearsing <target> under <snapshot_id> (seed <n>): no job
+leaves this machine, and nothing is priced", and the run emits a `rehearsal` event after `start`.
+
+**A rehearsed session** takes what a real vQPU session takes (`shots`, `clock`), and refuses the
+rest with the same error and text, `session()`'s keywords and a bad `url=` included. Each job, in
+order:
+
+1. a closed session refuses it (`session_closed`), as a real one does;
+2. any bypass so far in the run refuses it (`REHEARSAL_UNVERIFIED`, below);
+3. the job's own rules, as the client and the box check them;
+4. the site's request caps on a vQPU job: more than 256 rows, or more than 100,000 shots × rows,
+   is a `RemoteError` with code `invalid_job` and the site's text;
+5. the target's atom cap: more atoms than the snapshot's `max_atoms` is a `RemoteError` with code
+   `invalid_job`, the site's answer. A job refused at steps 1-5 isn't booked;
+6. it's booked: `projected_seconds = job_overhead_s + shots × rows / shot_rate_hz`, the site's
+   formula in the same float64 operations, and its booking line goes to `rehearsal-jobs.jsonl`:
+   `k` (the job's number in the run, from 0), `session`, `target`, `clock`, `rows`, `shots`,
+   `shots_total`, `projected_seconds`, `lease_seed`, `job_digest` and `outcome` "booked";
+7. it runs at once, whatever its clock: a `clock="realistic"` job is recorded, never waited on.
+   The global generators (Python's, NumPy's, torch's) are saved before it and set back after, so
+   your random streams continue as they would after a real remote job;
+8. its outcome line: `k`, `job_digest`, `outcome` ("completed" or the job's error code), and the
+   result's `shots_total` and `calibration_id`.
+
+A failed job raises as a real one does and stays booked: the site books at submit. So does a job
+cut short while it runs (a kill, or a second Ctrl+C): it's in the totals with outcome "booked",
+among `jobs_failed`. Its
+`status()` is the snapshot, with no network. A submitted job's `receipt()` and `cancel()` are
+`REHEARSAL_NO_SITE`: no site saw it, and no queue holds it.
+
+**The report**, `run.rehearsal` (a `cq.runtime.Rehearsal`) and `rehearsal.json`
+(`cosmiq.rehearsal/1`): `target`, `snapshot`, `cosmiq`, `seed`, `seed_source` ("given" or
+"drawn"), `status`, `code`, `jobs` (the jobs booked), `jobs_completed`, `jobs_failed` (every other
+outcome), `shots` (shots × rows, over the jobs), `projected_seconds` (summed exactly, `math.fsum`), `executed_calibration_ids` (shown,
+not checked against the snapshot's), `priced` (always false), `path_dependent` (always true: when
+the loop's jobs depend on its results, the totals cover this run's path only) and `log`.
+
+| `status` | When |
+| --- | --- |
+| `complete` | the run completed |
+| `partial` | it was stopped, failed or lost (the totals cover the jobs booked; a last log line a kill cut short is dropped) |
+| `refused` | an emulator call bypassed a refusal (`code` `REHEARSAL_UNVERIFIED`) |
+
+The totals are always numbers: they count the jobs booked up to the end, or up to the refusal.
+
+**Any bypass refuses the rehearsal.** An emulator call that bypassed a refusal (`unverified=`)
+anywhere in the run makes the next rehearsed job `REHEARSAL_UNVERIFIED`, before it's booked, and
+the run's end checks once more, so a bypass after the last job counts too, and so does a refusal
+the function caught. The run ends `failed`, exit 2, code `REHEARSAL_UNVERIFIED`, with the
+`unverified` event; the report is `refused`, its totals over the jobs booked before. A
+`result.json` the function wrote stays. A run with no bypass is never affected.
+
+**What is claimed.** Rehearsal's totals are the site's formula applied to the jobs this run sent
+(tested). They have not yet been compared with the vQPU pool. ⏳ (That comparison, exit E4, runs
+against the site's local stack; until it passes, nothing is claimed about the site's stored
+numbers.)
+
+- **The same run, again:** the same seed, snapshot and single-threaded order of jobs give a
+  byte-identical job log on the CPU, on the same machine, thread count and versions (tested: two
+  runs, seed 11, the same supplied snapshot; a third with seed 12 gives other lease seeds).
+  Jobs sent from several threads are booked one at a time, in no promised order.
+- **A process your function starts** (multiprocessing, a subprocess) inherits the rehearsal and
+  runs its own: its job numbers start at 0 again, so its lease seeds repeat the main process's,
+  its lines go to the same log, and its bypass count is its own. Rehearse from one process.
+- **CUDA is untested.** The virtual QPU's path runs on `cuda:0` whenever CUDA is available, so on
+  a GPU machine a rehearsal's jobs run on CUDA, where nothing is claimed, the same run again
+  included.
+- The generators' restore also rewinds torch's global generator for any other thread that drew
+  from it during a job, and CUDA's generators are saved only if CUDA was initialised before the
+  job.
+- A rehearsal's shots are never the virtual QPU's: the pool draws its own seed on the site.
+
+**Not modelled, so not claimed:**
+
+- of the site's submit rules, exactly these are modelled: the job's own rules, the caps of 256
+  rows and of 100,000 shots × rows a job, and the atom cap;
+- not modelled: `no_target`, the per-key queued cap, the realistic clock's per-user backlog cap
+  (`backlog_full`) and the daily cap;
+- queue waits, maintenance windows and the target's status;
+- credentials and plan limits;
+- the pool box's wall-time limit;
+- CUDA (above);
+- any money figure;
+- cancellation.
+
+`cq.remote.local()` inside a rehearsed run isn't hooked and isn't counted.
+
+| Code | When |
+| --- | --- |
+| `REHEARSAL_TARGET` | `rehearse` isn't a `vqpu:*` target; or, in the run, a session opens another `vqpu:*` target |
+| `REHEARSAL_SNAPSHOT` | the snapshot fails its checks, or its file can't be read, has a key too many or too few, a wrong type or a stale `snapshot_id`; in the run, the snapshot file is gone |
+| `REHEARSAL_UNVERIFIED` | any bypass in the run: at a rehearsed job, or at the run's end |
+| `REHEARSAL_NO_SITE` | a rehearsed job's `receipt()` or `cancel()` |
+| `NOT_IN_V1` | `rehearse=` with `resume_from=` (the job counter and seeds aren't in checkpoints); `submit(rehearse=)` |
+| `RUNTIME_LOCAL_ONLY` | an `emu:*` session in a rehearsal, as in any run |
+| `FormatError` | a target `session()` doesn't know, as anywhere; `rehearse_seed` not an int in [0, 2⁶³) (or a bool); `rehearse_seed` or `rehearse_snapshot` without `rehearse` |
+| `RemoteError` `invalid_job` | a job with more than 256 rows, more than 100,000 shots × rows, or more atoms than the snapshot's `max_atoms` |
+| `RemoteError` `session_closed` | a job on a closed rehearsed session |
 
 ## Remote runs, on your own GPU box
 

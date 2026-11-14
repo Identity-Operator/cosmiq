@@ -42,18 +42,50 @@ def test_the_bypass_count_is_the_emulators() -> None:
 
 def test_remote_emu_sessions_are_refused_inside_a_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(_env.RUNTIME, raising=False)
+    monkeypatch.delenv(_env.REHEARSE, raising=False)
     assert _env.session_hook("emu:gpu") is None
+    assert _env.session_hook("emu:gpu", keep=True) is None  # keep is the rehearsal's only
     monkeypatch.setenv(_env.RUNTIME, "local")
     for target in ("emu:gpu", "emu:cpu"):
         with pytest.raises(RefusedError, match="RUNTIME_LOCAL_ONLY"):
             cq.remote.session(target, max_minutes=1)
+        with pytest.raises(RefusedError, match="RUNTIME_LOCAL_ONLY"):
+            cq.remote.session(target, max_minutes=1, keep=True)
     assert _env.session_hook("vqpu:cosmiq-ref-1") is None
+    assert _env.session_hook("vqpu:cosmiq-ref-1", keep=True) is None
 
 
 def test_session_returns_what_the_hook_gives(monkeypatch: pytest.MonkeyPatch) -> None:
     sentinel: Any = object()
-    monkeypatch.setattr(_env, "session_hook", lambda target: sentinel)
+    monkeypatch.setattr(_env, "session_hook", lambda target, keep=False: sentinel)
     assert cq.remote.session("emu:gpu", max_minutes=1) is sentinel
+
+
+def test_session_passes_keep_to_the_hook(monkeypatch: pytest.MonkeyPatch) -> None:
+    """7a-2: the hook gets `keep`, after a vQPU session's own keyword checks; an emu session's
+    hook is asked first, as before."""
+    asked: list[tuple[str, bool]] = []
+
+    def hook(target: str, *, keep: bool = False) -> None:
+        asked.append((target, keep))
+
+    monkeypatch.setattr(_env, "session_hook", hook)
+    monkeypatch.delenv("COSMIQ_URL", raising=False)
+    monkeypatch.setenv("COSMIQ_API_KEY", "cq_abcd1234_" + "x" * 20)
+    for keep in (False, True):
+        found = cq.remote.session("vqpu:cosmiq-ref-1", keep=keep)
+        assert isinstance(found, cq.remote.RemoteSession)
+    with pytest.raises(TypeError, match="takes no max_minutes"):
+        cq.remote.session("vqpu:cosmiq-ref-1", max_minutes=1)
+    with pytest.raises(cq.FormatError, match="keep must be True or False"):
+        cq.remote.session("vqpu:cosmiq-ref-1", keep=1)  # type: ignore[arg-type]
+    with pytest.raises(cq.FormatError, match="target is one of"):
+        cq.remote.session("emu:tpu", max_minutes=1, keep=True)  # type: ignore[arg-type]
+    assert asked == [
+        ("vqpu:cosmiq-ref-1", False),
+        ("vqpu:cosmiq-ref-1", True),
+        ("emu:tpu", True),
+    ]
 
 
 def test_the_decorator_and_its_refusals(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -88,8 +120,10 @@ def test_the_decorator_and_its_refusals(monkeypatch: pytest.MonkeyPatch) -> None
     with pytest.raises(RefusedError, match="ALREADY_ON_A_BOX"):
         train.local({})
     monkeypatch.delenv(_env.RUNTIME)
-    with pytest.raises(RefusedError, match="NOT_IN_V1"):
-        train.local({}, rehearse="vqpu:cosmiq-ref-1")
+    with pytest.raises(RefusedError, match="NOT_IN_V1"):  # 7a-2: only with resume_from=
+        train.local({}, rehearse="vqpu:cosmiq-ref-1", resume_from="/nowhere")
+    with pytest.raises(RefusedError, match="REHEARSAL_TARGET"):
+        train.local({}, rehearse="emu:gpu")
     assert repr(_local._NO_DEPS) == "<no deps>"
 
 

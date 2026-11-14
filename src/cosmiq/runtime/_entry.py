@@ -14,6 +14,10 @@ with the cfg. Its exit code and `status` event:
 | raised anything else | 1 | failed |
 | raised `Stopped` or KeyboardInterrupt | 130 | stopped |
 
+In a rehearsal (7a-2), a `rehearsal` event follows `start`, and an emulator call that bypassed
+a refusal anywhere in the run ends it `failed`, exit 2, with REHEARSAL_UNVERIFIED (H5), whatever
+the function did.
+
 Before the `status` event it lets the uploader finish (10 s at most). A process killed, or one
 that ends with no `status` event, is `lost` to the parent. On a box (a remote run, 7b), `run`
 hands over to `_box.run`: the same function, statuses and exit codes, with the site's uploader,
@@ -42,7 +46,7 @@ import torch
 
 from cosmiq import _entry as _early
 from cosmiq._version import __version__
-from cosmiq.runtime import _context, _env, _store
+from cosmiq.runtime import _context, _env, _rehearse, _store
 from cosmiq.runtime._checkpoint import write_bytes
 from cosmiq.runtime._errors import RefusedError
 from cosmiq.runtime._events import Events
@@ -112,6 +116,7 @@ def run(entry: str, cfg: Path, run_dir: Path, events_fd: int | None) -> int:
         _early.held_at.clear()
     code_dir = str(run_dir / "code")
     sys.path.insert(0, code_dir)
+    _rehearse.reset()
     try:
         resume = _resume_record(run_dir)
         events.emit(
@@ -131,12 +136,12 @@ def run(entry: str, cfg: Path, run_dir: Path, events_fd: int | None) -> int:
             events.emit("checkpoint_fallback", fields)
         events.start_flusher()
         status, exit_code, code, message = _call(entry, cfg, run_dir, process)
-        _finish(process, committer, status, exit_code, code, message)
-        return exit_code
+        return _finish(process, committer, status, exit_code, code, message)
     finally:
         with contextlib.suppress(ValueError):  # the function may have taken it off itself
             sys.path.remove(code_dir)
         _context.reset()
+        _rehearse.reset()
 
 
 def _resume_record(run_dir: Path) -> dict[str, Any]:
@@ -156,6 +161,7 @@ def _call(
     """Call the function: (status, exit code, refusal code, message)."""
     try:
         value = json.loads(cfg.read_text(encoding="utf-8"))
+        _rehearse.announce(process.events)
         _calling[0] = True
         try:
             function = _resolve(entry)
@@ -212,12 +218,17 @@ def _finish(
     exit_code: int,
     code: str | None,
     message: str | None,
-) -> None:
-    """The uploader's last commits, then the `status` event (R4.5). A SIGINT now changes
-    nothing (`_on_sigint`): the function is done, and the parent gets its status."""
+) -> int:
+    """The uploader's last commits, then the `status` event (R4.5); the exit code. A SIGINT now
+    changes nothing (`_on_sigint`): the function is done, and the parent gets its status. In a
+    rehearsal, any bypass ends the run `failed` with REHEARSAL_UNVERIFIED (H5's end check)."""
     process.close(CLOSE_TIMEOUT)
     count = _env.bypass_count()
     process.note_unverified(count)
+    if count > 0 and _rehearse.active() is not None:
+        if code != "REHEARSAL_UNVERIFIED":
+            message = _short(str(_rehearse.unverified(count)))
+        status, exit_code, code = "failed", 2, "REHEARSAL_UNVERIFIED"
     committed = [record.step for record in committer.committed()]
     process.events.emit(
         "status",
@@ -235,6 +246,7 @@ def _finish(
             "events_dropped": process.events.dropped,
         },
     )
+    return exit_code
 
 
 if __name__ == "__main__":  # pragma: no cover (run as a process: tests/runtime/test_local.py)
