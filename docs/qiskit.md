@@ -97,8 +97,54 @@ EstimatorV2(
   raises at `run()`, before any simulation.
 - The circuit's global phase is dropped: it changes no probability and no expectation value.
 
+## Remote
+
+Stage 8.1b. `SamplerV2(session=...)` and `EstimatorV2(session=...)` send the circuit to the
+virtual QPU's box path:
+
+```python
+with cq.remote.session("vqpu:cosmiq-ref-1") as qpu:
+    res = SamplerV2(session=qpu, register=reg).run([(qc_t, theta_1000x8)], shots=100).result()
+    # 4 jobs of 256, 256, 256 and 232 rows, the circuit once in each
+```
+
+- **Tested against `cq.remote.local()` and the in-process box path, not on the virtual QPU's
+  boxes.** The site keeps digital vQPU jobs switched off until a real-box run passes: such a job
+  is refused with `RemoteError(code="VQPU_DIGITAL_DISABLED")`.
+- **Sessions:** a `vqpu:*` session (the device is its target's), or `cq.remote.local()` with
+  `device=` (`"cosmiq-ref-1"` or `"cosmiq-ref-1-ideal"`), which runs the same box path in this
+  process. An `emu:*` session is refused (`DIGITAL_TARGET`), and so is a device with no digital
+  profile (`DIGITAL_DEVICE`). `register=` is required: the box checks each CZ's range on its
+  atoms.
+- **Jobs:** each job carries the native circuit once, with at most min(256, ⌊100,000 / shots⌋)
+  of the pub's parameter rows (the site's caps: 256 rows, and 100,000 shots × rows). So 1,000
+  rows are 4 jobs at 100 shots, and 10 jobs of 100 rows at 1,000 (exit B1). Parameters stay
+  unbound on the wire, and the box binds each row itself, without Qiskit.
+- **Physics:** the box's own. That is the profile's full noise with its readout errors, one
+  trajectory per shot, at 1 to 1,000 shots a row. `noise`, `trajectories`, `max_memory` and, on
+  a vQPU session, `seed` aren't taken.
+- **Seeds:** on the virtual QPU the site draws each job's seed and keeps it. In `local()`, `seed=`
+  is the root (`None`: a fresh one per pub, in the metadata). A pub's first job runs on the seed
+  itself and job k on `child_seed(seed, "digital-job", k)`. So a pub of one job gives exactly the
+  counts of the local `SamplerV2(..., noise=True, seed=seed)` (exit B2: 10 pubs, bit for bit,
+  through `execute`, the vQPU session on the fake site, `local()` and the local sampler).
+- **The remote `EstimatorV2`** (`default_precision=0.05`) measures each pub's Pauli terms in
+  qubit-wise commuting groups, formed greedily in the order the terms come. Each group runs as
+  sampler jobs at shots = ⌈1/precision²⌉, and a precision below about 0.0317 (over 1,000 shots)
+  is refused. As in Qiskit's `BackendEstimatorV2`, `evs` = Σ cᵢ⟨Pᵢ⟩ and
+  `stds` = √(Σ cᵢ²(1 − ⟨Pᵢ⟩²)/shots). Readout errors enter, as on hardware.
+- **Results** have the local primitives' shapes. The metadata gives the target, the
+  `profile_version` the box ran, the seed (`None` on the virtual QPU) and the number of jobs.
+  The box's result names its `profile_version`, and `cq.remote.verify` checks that a digital
+  job's receipt signs it.
+- **Rehearsals** (`train.local(cfg, rehearse=...)`) refuse a digital job before booking it
+  (`REHEARSAL_DIGITAL`): rehearsing digital jobs is deferred.
+- **Not offered:** `emu:*` digital jobs, loss flags in results, mitigation and receipts from
+  the primitives (`verify` takes a digital job's view).
+
 ## Not claimed
 
 No gradients through the primitives (qiskit-machine-learning's gradients are deferred), no
-mitigation, no mid-circuit measurement, no moves or zones, no remote runs yet, and no CUDA. See
-[digital.md](digital.md) for the noise model, the limits and every exit.
+mitigation, no mid-circuit measurement, no moves or zones, no remote runs on the virtual QPU's
+boxes (see [Remote](#remote)), and no CUDA. See [digital.md](digital.md) for the noise model, the
+limits and every exit.

@@ -24,6 +24,10 @@ seed and the emulated-atom cap): the schedule is rounded onto the device's grid 
 samples-only, one trajectory per shot, seeded `child_seed(lease seed, "group", k)`. Its result
 holds shots without seeds, the reports' whitelist (`REPORT_WHITELIST`) and a `vqpu` block.
 
+A digital job (Stage 8.1b, `payload.digital`, a `vqpu:*` target) goes to `remote/_digital.py`:
+the native circuit bound to its rows on the CPU, with the lease's seed (in `local()`, the
+payload's), without Qiskit.
+
 It never raises for a bad job: errors come back as `{"error": {"code", "message",
 "details"}}` with the codes of contracts §4.4, the message a first line, without tracebacks or
 file paths. Only a signal (KeyboardInterrupt) gets through, for the job process to handle.
@@ -70,6 +74,7 @@ from cosmiq.formats._jobs import (
     finite_or_none,
 )
 from cosmiq.formats._models import ScheduleDocument
+from cosmiq.remote import _digital
 
 MAX_MESSAGE = 2000
 """Characters of an error message."""
@@ -134,7 +139,10 @@ def execute(
             checked = validated(doc)
             schedule = checked.payload.schedule
             vqpu = checked.is_vqpu
-            if vqpu and schedule is not None:  # a vQPU job's payload is a schedule
+            if checked.payload.digital is not None:  # Stage 8.1b: remote/_digital.py
+                fix = "fewer rows or shots per job"
+                result = _digital.run(checked, digest, lease)
+            elif vqpu and schedule is not None:  # a vQPU job's payload is a schedule
                 fix = "fewer rows or shots per job"
                 result = _vqpu(checked, schedule, digest, lease)
             elif schedule is None:

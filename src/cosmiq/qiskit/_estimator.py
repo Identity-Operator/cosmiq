@@ -47,7 +47,18 @@ class EstimatorV2(BaseEstimatorV2):
     - `device`, `register`, `seed`, `max_memory`: as `SamplerV2`'s.
     - `noise`: False for exact values, True for the trajectory mean and its standard error.
     - `trajectories`: per parameter point with noise (at least 2; default 4096).
-    - `default_precision`: recorded, never applied (no shot noise)."""
+    - `default_precision`: recorded, never applied (no shot noise).
+
+    With `session=` (a vqpu:* session or `cq.remote.local()`) it's the remote estimator instead
+    (Stage 8.1b, `cosmiq.qiskit._remote`): `EstimatorV2(session=..., register=..., device=None,
+    seed=None, default_precision=0.05)`, with shot noise."""
+
+    def __new__(cls, *args: Any, session: object = None, **kwargs: Any) -> "EstimatorV2":
+        if session is not None:  # Stage 8.1b: the remote estimator
+            from cosmiq.qiskit._remote import RemoteEstimatorV2
+
+            return super().__new__(RemoteEstimatorV2)
+        return super().__new__(cls)
 
     def __init__(
         self,

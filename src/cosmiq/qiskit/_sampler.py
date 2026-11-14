@@ -9,6 +9,7 @@ digital profile; with `noise=False`, from the ideal state."""
 import math
 from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 import numpy.typing as npt
@@ -85,7 +86,18 @@ class SamplerV2(BaseSamplerV2):
     - `max_memory`: a planning budget in bytes for the states that run together, from a memory
       model; not a bound on the process (default 2 GiB).
 
-    Circuits must be native (`cosmiq.qiskit.target`), measured at the end only."""
+    Circuits must be native (`cosmiq.qiskit.target`), measured at the end only.
+
+    With `session=` (a vqpu:* session or `cq.remote.local()`) it's the remote sampler instead
+    (Stage 8.1b, `cosmiq.qiskit._remote`): `SamplerV2(session=..., register=..., device=None,
+    seed=None, default_shots=1024)`."""
+
+    def __new__(cls, *args: Any, session: object = None, **kwargs: Any) -> "SamplerV2":
+        if session is not None:  # Stage 8.1b: the remote sampler
+            from cosmiq.qiskit._remote import RemoteSamplerV2
+
+            return super().__new__(RemoteSamplerV2)
+        return super().__new__(cls)
 
     def __init__(
         self,

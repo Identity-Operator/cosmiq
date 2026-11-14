@@ -1,0 +1,24 @@
+---
+features:
+  - |
+    The digital path, remote (docs/qiskit.md, "Remote"): ``SamplerV2(session=...)``
+    and ``EstimatorV2(session=...)`` on a ``vqpu:*`` session or
+    ``cq.remote.local()``. A pub goes as one job per chunk of
+    min(256, 100,000 // shots) parameter rows, each carrying the native circuit
+    once (the ``digital`` payload of ``cosmiq.job/1``); the box binds the rows
+    itself, without Qiskit, at the digital profile's full noise. The remote
+    estimator measures qubit-wise commuting groups at
+    shots = ceil(1 / precision²), at most 1,000.
+  - |
+    A digital result's ``vqpu`` block names its ``profile_version``, and
+    ``cq.remote.verify`` checks that a digital job's receipt signs it.
+  - |
+    New refusals: ``DIGITAL_TARGET`` (a digital job on an ``emu:*`` session)
+    and, in a rehearsal, ``REHEARSAL_DIGITAL`` (rehearsing digital jobs is
+    deferred).
+other:
+  - |
+    Tested against ``local()`` and the in-process box path, not on the virtual
+    QPU's boxes. Digital vQPU jobs are switched off on the site
+    (``VQPU_DIGITAL_DISABLED``) until a real-box run passes. Not offered:
+    ``emu:*`` digital jobs, loss flags in results, mitigation.

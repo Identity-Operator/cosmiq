@@ -54,6 +54,8 @@ CODES = frozenset(
         "REHEARSAL_SNAPSHOT",
         "REHEARSAL_UNVERIFIED",
         "REHEARSAL_NO_SITE",
+        # Stage 8.1b: a digital job in a rehearsal (rehearsing one is deferred).
+        "REHEARSAL_DIGITAL",
     }
 )
 """The codes the runtime raises: 7a-1's, the remote runtime's (7b) and rehearsal's (7a-2)."""

@@ -37,7 +37,8 @@ from pydantic import (
 from cosmiq._errors import FormatError
 from cosmiq._version import __version__
 from cosmiq.devices._spec import DeviceSpec
-from cosmiq.formats import _canonical, _ndarray
+from cosmiq.formats import _canonical, _digital, _ndarray
+from cosmiq.formats._digital import DigitalOutputs, DigitalPayload
 from cosmiq.formats._models import MAX_ATOMS, MAX_ROWS, ScheduleDocument
 
 JOB_FORMAT = "cosmiq.job/1"
@@ -491,17 +492,21 @@ def _tree(root: Any, where: str) -> None:
 
 
 class PayloadModel(BaseModel):
-    """What to run: a `cosmiq.schedule/1` document, or circuits (contracts §10): one of the
-    two."""
+    """What to run: a `cosmiq.schedule/1` document, circuits (contracts §10) or a digital
+    circuit (Stage 8.1b, `_digital`): one of the three."""
 
     model_config = _JOB
     schedule: ScheduleDocument | None = None
     circuits: list[CircuitModel] | None = Field(default=None, min_length=1, max_length=MAX_CIRCUITS)
+    digital: DigitalPayload | None = None
 
     @model_validator(mode="after")
     def _one(self) -> "PayloadModel":
-        both = {"schedule", "circuits"} <= self.model_fields_set  # even one of them null
-        if both or (self.schedule is None) == (self.circuits is None):
+        named = {"schedule", "circuits", "digital"} & self.model_fields_set  # even if null
+        given = [v for v in (self.schedule, self.circuits, self.digital) if v is not None]
+        if len(named) != 1 or len(given) != 1:
+            if "digital" in named:
+                raise ValueError("the payload is a schedule, circuits or digital: one of the three")
             raise ValueError("the payload is a schedule or circuits: one of the two")
         return self
 
@@ -648,14 +653,17 @@ class JobDocument(BaseModel):
 
     @model_validator(mode="after")
     def _rules(self) -> "JobDocument":
-        if self.is_vqpu:
+        digital = self.payload.digital is not None  # Stage 8.1b: `_digital` checks the job
+        if digital:
+            _digital.check_job(self)
+        elif self.is_vqpu:
             _check_vqpu(self)
         elif self.vqpu is not None:
             raise ValueError(f"vqpu: only a vqpu:* target takes it (this job's is {self.target})")
         schedule = self.payload.schedule
-        if schedule is None:
+        if schedule is None and not digital:
             _check_circuits(self)
-        else:
+        elif schedule is not None:
             rows = len(schedule.rows)
             _check_groups(self.groups, rows)
             if self.shots is not None and self.shots * rows > MAX_TOTAL_SHOTS:
@@ -923,6 +931,7 @@ class OutputsModel(BaseModel):
     standard_error: dict[Name, NDArray] = Field(default_factory=dict)
     shots: list[ShotsModel] | None = None
     circuits: list[CircuitValues] | None = Field(default=None, max_length=MAX_CIRCUITS)
+    digital: DigitalOutputs | None = None
 
 
 class CircuitJacobian(BaseModel):
@@ -1010,6 +1019,8 @@ class VqpuResult(BaseModel):
     emulator: str = Field(max_length=128)
     shots_total: int = Field(ge=0)
     run_seconds: float = Field(ge=0)
+    profile_version: str | None = Field(default=None, max_length=64)
+    """A digital job's: the digital profile it ran (Stage 8.1b); absent on an analog one."""
 
 
 class ResultDocument(BaseModel):
@@ -1030,7 +1041,7 @@ class ResultDocument(BaseModel):
 
     @model_validator(mode="after")
     def _reported(self) -> "ResultDocument":
-        if self.outputs.circuits is None and not self.reports:
+        if self.outputs.circuits is None and self.outputs.digital is None and not self.reports:
             raise ValueError("a schedule's result has a report per row group: at least one")
         if self.vqpu is None:  # only a vQPU result's box and reports are whitelisted
             if self.box.torch is None or self.box.torch_device is None:

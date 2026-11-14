@@ -87,6 +87,8 @@ SITES: dict[tuple[str, str, str], int] = {
     ("DIGITAL_PARAM_EXPR", "qiskit._convert", "_angle"): 1,
     ("DIGITAL_RANGE", "digital._check", "check"): 5,
     ("DIGITAL_SIZE", "digital._check", "check_size"): 1,
+    # Stage 8.1b, the digital path remote (appended)
+    ("DIGITAL_TARGET", "qiskit._remote", "_target"): 1,
     # Stage 8.3, the algorithm library (appended)
     ("LIB_CZ_GRAPH", "library._iqp", "iqp_map"): 1,
     ("LIB_MARGIN", "library._graphs", "_refuse_margin"): 1,
