@@ -73,9 +73,9 @@ def check_options(options: EngineOptions, samples_only: bool, bond_dim: object) 
     if bond_dim is not None and (
         isinstance(bond_dim, bool)
         or not isinstance(bond_dim, int)
-        or bond_dim not in cells.BOND_DIMS
+        or bond_dim != cells.BOND_DIM
     ):
-        refuse("TN_BOND", bond_dim=bond_dim, tested="32 (N <= 12) or 64 (N >= 16)")
+        refuse("TN_BOND", bond_dim=bond_dim, tested="32")
     if options.precision == "single":
         refuse("TN_PRECISION")
     for name, value in (("method", options.method), ("backend", options.backend)):
@@ -149,9 +149,7 @@ def run(
         refuse("TN_DEVICE", device=str(device))
     # 2. The register, its size, each row's program and cell.
     n = check_register(schedule.register.positions, spec.species.c6)
-    chi = cells.bond(n)
-    if emulator.bond_dim is not None and emulator.bond_dim != chi:
-        refuse("TN_BOND", bond_dim=emulator.bond_dim, tested=f"{chi} at N = {n}")
+    chi = cells.BOND_DIM
     grad = (
         torch.is_grad_enabled()
         and emulator.options.gradient != "none"

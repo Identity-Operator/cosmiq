@@ -140,11 +140,8 @@ def test_the_held_out_draws_are_fixed_and_in_range() -> None:
 def test_the_constructor_takes_the_tested_options_only(fake: Fake) -> None:
     assert Emulator(space="tensor", bond_dim=32).bond_dim == 32
     assert run(chain(8, sweep()), Emulator(space="tensor", bond_dim=32)) is not None
-    for bad in (16, 128, True, "32"):
+    for bad in (16, 64, True, "32"):
         refused("TN_BOND", lambda bad=bad: Emulator(space="tensor", bond_dim=bad))
-    wide = Emulator(space="tensor", bond_dim=64)  # χ = 64 is N >= 16's (revision 2)
-    refused("TN_BOND", lambda: run(chain(8, sweep()), wide), "bond_dim 32 at N = 8, not 64")
-    assert (cells.bond(12), cells.bond(16)) == (32, 64)
     with pytest.raises(FormatError, match="bond_dim= is for space='tensor'"):
         Emulator(bond_dim=32)
     refused("TN_PRECISION", lambda: Emulator(space="tensor", precision="single"))

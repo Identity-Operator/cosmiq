@@ -46,15 +46,8 @@ KNOT_TOLERANCE = 1e-9
 """rad/µs: how far a knot vector may be from a tested program's to be that program (B5)."""
 
 BOND_DIM = 32
-"""χ at N <= 12, as first tested."""
-BOND_DIMS = (32, 64)
-"""The bond dimensions a cell may run at (revision 2, D90: 64 at N >= 16)."""
-
-
-def bond(n: int) -> int:
-    """A cell's χ: 32 at N <= 12, 64 above (revision 2, D90: at χ = 32 the truncation guard
-    tripped at N = 16-32 by about 0.03%)."""
-    return BOND_DIM if n <= 12 else 64
+"""χ: the only bond dimension tested and claimed (revision 2's χ = 64 retest at N = 16 left no
+record, so it ships nothing: 8.2 code audit M1)."""
 
 
 def reach(n: int) -> int:

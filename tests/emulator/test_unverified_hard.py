@@ -94,6 +94,13 @@ def tensor_on_cuda() -> Any:
     return emulator.run(chain(8, sweep()), spec=REF)
 
 
+def tensor_lanczos(monkeypatch: pytest.MonkeyPatch) -> Callable[[], Any]:
+    from cosmiq.emulator import _tensor_tdvp
+
+    monkeypatch.setattr(_tensor_tdvp, "LANCZOS_MAX", 2)  # far above 1e-9 at m = 2
+    return site(tensor_guard)(monkeypatch)
+
+
 def tensor_guard() -> Any:
     import numpy as np
 
@@ -335,6 +342,7 @@ HARD: list[tuple[str, Callable[[pytest.MonkeyPatch], Callable[[], Any]]]] = [
     ("TN_OPTIONS", plain(lambda: tensor(method="split"))),
     ("TN_PATH", site(lambda: tensor().vjp(None, [density()], {}))),  # type: ignore[arg-type,unused-ignore]
     ("TN_TRUNCATION", site(tensor_guard)),
+    ("TN_LANCZOS", tensor_lanczos),
 ]
 """Every code `unverified=` doesn't open, and how a call meets it (PL_UNVERIFIED and
 GE_UNVERIFIED are exit 5's: tests/plugin and tests/gradients)."""

@@ -921,7 +921,10 @@ emu.last_report.tensor  # bond_dim, max_bond_used, n_sub, discarded_weight, cell
 Hamiltonian is an exact MPO holding every pair, Vᵢⱼ = C6/|rᵢ - rⱼ|⁶ from the actual positions
 (r_c = N - 1, so nothing is dropped). Time runs on the emulator's 20 ns cells with H at each
 cell's midpoint, one symmetric two-site TDVP sweep pair per cell. Local exponentials are Lanczos
-to a residual of 1e-12 (at most 40 vectors). Truncation keeps sᵢ/s₁ >= 1e-10, at most χ = 32.
+to a residual of 1e-12 (at most 40 vectors). A stop at 40 vectors above 1e-12 warns and is
+recorded in the report. Above 1e-9, about 20 times the worst recorded passing stop
+(4.38368553219427e-11, N = 12, r3), the run is refused (`TN_LANCZOS`). That is a convergence guard: the accuracy
+claims rest on E2 and E3 at the tested programs, not on the residual. Truncation keeps sᵢ/s₁ >= 1e-10, at most χ = 32.
 Gradients are reverse-mode autograd through this discrete map, checkpointed cell by cell; the
 SVD's backward is the exact derivative of the truncated forward, for complex matrices,
 Lorentzian-broadened only at degenerate values. A run whose summed discarded weight passes
@@ -944,7 +947,7 @@ class a) and Q1's `r1`, `r2` and `r3`; its envelope is those plus any knots in �
 | --- | --- | --- | --- | --- |
 | class A forward | 8, 12 | the envelope | densities, the full correlation matrix | E1 (N = 8), E2 (N = 12), E3 |
 | class B forward | 12 | the constant drive | densities, correlations | E2, E3 |
-| class A gradients | 8, 12 | the envelope | ∂(densities)/∂(6 knots) | E4 |
+| class A gradients | 8, 12 | the envelope (tested on `sweep` and `r1`) | ∂(densities)/∂(6 knots) | E4 |
 
 **Not claimed (refused), with why:**
 - N = 16, 20, 28 and 32: at each, a χ = 32 run tripped the truncation guard. The summed
@@ -953,7 +956,10 @@ class a) and Q1's `r1`, `r2` and `r3`; its envelope is those plus any knots in �
   1.0009871714249896e-06 (r1, gradient run) at N = 20; 1.0035946700895294e-06 (sweep) at 28;
   and 1.0002644498714979e-06 (r1, gradient run) at 32, all against 1e-6. A miss fails the cell.
 - Class B at N = 8: E1 missed its 1e-6 rule, at 3.2458225981413236e-06 (densities and
-  correlations). Class A at N = 8 passed at 1.4378858381736137e-09 or below.
+  correlations). Class A at N = 8 passed at 1.4378858381736137e-09 or below. Class B is
+  claimed at N = 12 with a similar difference (1.78e-6) because E2's rule there is 1e-4: E1
+  holds N <= 10 to 1e-6. At both sizes the difference comes from 2TDVP's projection while the
+  bonds are still rank-deficient after the sudden drive from |g…g⟩.
 - N = 10: tested (E1), but not a cell.
 - N = 24 and 48: their full-space references cost too much to run.
 
@@ -995,7 +1001,7 @@ E8, wall time and peak RSS per claimed cell's runs (one process each, 2 threads)
 | N = 12 forward, sweep / r1 / r2 / r3 / class B | 131.3 / 144.9 / 128.2 / 86.9 / 166.4 | 274552 / 272556 / 270984 / 271708 / 272960 | 32 |
 | N = 12 gradient, sweep / r1 | 677.3 / 737.4 | 5803476 / 6107804 | 32 |
 
-Anything else: not measured. In the N = 12 class B and r3 runs (and r3 at N = 10), a Lanczos
+Anything else, including other machines and thread counts: not measured. In the N = 12 class B and r3 runs (and r3 at N = 10), a Lanczos
 step reached m = 40 above the 1e-12 residual (worst 4.38368553219427e-11). The run warned, and
 its report records the worst residual. Their exits passed as shown.
 

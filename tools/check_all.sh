@@ -25,6 +25,8 @@ if ! uv run python -c "import stim, networkx" >/dev/null 2>&1; then
   echo "no Stim or networkx here: cosmiq/qec/ is left out of coverage (docs/qec.md)"
   export COSMIQ_COVERAGE_OMIT_QEC="*/cosmiq/qec/*"
 fi
+# 6c-2's two N = 13 cells run at every gate (8.2 audit m1): 0 skips them only when set by hand.
+export COSMIQ_EXIT_M="${COSMIQ_EXIT_M-1}"
 uv run pytest --cov --cov-report=term --cov-report=json
 uv run python -m tools.check_coverage coverage.json
 uv run python -m tools.api_snapshot

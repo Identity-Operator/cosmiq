@@ -618,6 +618,14 @@ _TABLE: tuple[Refusal, ...] = (
         alternative="run Emulator(space='tensor') here, or use space='full'",
     ),
     Refusal(
+        "TN_LANCZOS",
+        "INVALID",
+        "space='tensor' stopped a Lanczos exponential at m = 40 with its residual estimate "
+        "{residual!r}, above {limit!r} (about 20 times the worst recorded passing stop, 4.38e-11)",
+        RuntimeError,
+        alternative="space='full'",
+    ),
+    Refusal(
         "TN_TRUNCATION",
         "INVALID",
         "space='tensor' dropped a summed weight of {weight!r} in its truncations, above w_max = "

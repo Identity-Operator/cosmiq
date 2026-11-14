@@ -205,9 +205,11 @@ def test_lanczos_stops_at_40_and_reports_its_residual() -> None:
     h = hermitian(64, 300.0, 4)
     v = random_state(6, 5)
     trace, stats = _tensor_tdvp.CellTrace(), _tensor_tdvp.Stats()
-    _tensor_tdvp.expm(lambda x: h @ x, v, 1.0, _tensor_tdvp._Cursor(trace, stats))
+    with pytest.raises(Refused) as info:  # far above 1e-9: refused (8.2 audit m2)
+        _tensor_tdvp.expm(lambda x: h @ x, v, 1.0, _tensor_tdvp._Cursor(trace, stats))
+    assert info.value.codes == ("TN_LANCZOS",)
     assert trace.lengths == [_tensor_tdvp.LANCZOS_MAX]
-    assert stats.residual > _tensor_tdvp.LANCZOS_TOL
+    assert stats.residual > _tensor_tdvp.LANCZOS_REFUSE
 
 
 def test_lanczos_stops_on_an_invariant_subspace() -> None:
@@ -339,6 +341,7 @@ def test_the_guard_trips_on_the_summed_discarded_weight() -> None:
 
 def test_a_lanczos_stop_above_its_residual_warns(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_tensor_tdvp, "LANCZOS_MAX", 2)
+    monkeypatch.setattr(_tensor_tdvp, "LANCZOS_REFUSE", 1e6)  # the warning's band only
     mpo = _tensor_mpo.static(chain(3, 6.0), C6, 2)
     omega, delta = drive(1)
     with pytest.warns(RuntimeWarning, match="stopped at m = 2"):
