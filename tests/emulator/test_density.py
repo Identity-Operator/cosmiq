@@ -779,6 +779,7 @@ PROBE = r"""
 import json, os, sys, tempfile
 import torch
 from torch.profiler import ProfilerActivity, profile
+from cosmiq._errors import Accepted
 from cosmiq.emulator import _density, _engine, _memory
 from cosmiq.emulator._contracts import Channels, EngineOptions, Problem
 
@@ -803,8 +804,9 @@ p = Problem(
     ),
 )
 options = EngineOptions(method="density_matrix", backend=cfg["backend"])
+gate = Accepted(frozenset(cfg.get("accepted", [])))  # exit M (6c-2): the bypassed sizes
 def run():
-    e = _engine.evolve(p, options)
+    e = _engine.evolve(p, options, gate)
     loss = (_density.populations(e.state) * torch.arange(1 << atoms)).sum()
     if grad:
         loss.backward()
@@ -826,7 +828,9 @@ engine = _memory.estimate(
     atoms, batch, method="density_matrix", backend=cfg["backend"], dtype=torch.complex128,
     n_steps=e.info.n_sub, **sizes,
 )
-front = _engine.memory_estimate(atoms, batch, options=options, device=torch.device("cpu"), **sizes)
+front = _engine.memory_estimate(
+    atoms, batch, options=options, device=torch.device("cpu"), gate=gate, **sizes
+)
 print(json.dumps({
     "measured": top, "engine": engine - _memory.OVERHEAD, "front": front - _memory.OVERHEAD,
     "n_sub": e.info.n_sub,
@@ -855,21 +859,55 @@ print(json.dumps({
         },
         {"atoms": 6, "cells": 6, "batch": 2, "grad": True, "shared": True, "backend": "torch-kron"},
         {"atoms": 5, "cells": 6, "batch": 2, "grad": True, "shared": False, "backend": "torch-ref"},
+        # Exit M (6c-2): at the bypassed sizes, the engine called with the code accepted.
+        {
+            "atoms": 13,
+            "cells": 2,
+            "batch": 1,
+            "grad": False,
+            "shared": True,
+            "backend": "torch-kron",
+            "accepted": ["DM_SIZE"],
+            "timeout": 1200,
+        },
+        {
+            "atoms": 11,
+            "cells": 2,
+            "batch": 1,
+            "grad": True,
+            "shared": True,
+            "backend": "torch-kron",
+            "accepted": ["DM_GRAD_SIZE"],
+        },
     ],
 )
 def test_the_estimate_bounds_the_measured_peak(cfg: dict[str, Any]) -> None:
+    """The torch allocator's peak (the profiler's memory events, OMP 1, not RSS) against the
+    engine's estimate and the front end's. The last two cells are exit M of 6c-2: N = 13 forward
+    (DM_SIZE) and N = 11 with a gradient (DM_GRAD_SIZE), 2 cells, batch 1; the N = 13 cell may
+    take twice its 10-minute estimate before it's stopped."""
     out = subprocess.run(  # noqa: S603 (our own interpreter and code)
         [sys.executable, "-c", PROBE, json.dumps(cfg)],
         capture_output=True,
         text=True,
-        timeout=600,
+        timeout=cfg.get("timeout", 600),
         env={**os.environ, "OMP_NUM_THREADS": "1"},
         check=True,
     )
     result = json.loads(out.stdout.strip().splitlines()[-1])
+    exit_m(cfg, result)
     assert result["measured"] <= result["engine"], (cfg, result)
     if not cfg["grad"] or result["n_sub"] <= _memory.DENSITY_SUBSTEPS:
         assert result["engine"] <= result["front"], (cfg, result)
+
+
+def exit_m(cfg: dict[str, Any], result: dict[str, Any]) -> None:
+    """With COSMIQ_EXIT_M_OUT set (the 6c-2 box run), each probe's numbers, unrounded, as one
+    JSON line in that file: the gate's evidence, written by the gate's own run."""
+    path = os.environ.get("COSMIQ_EXIT_M_OUT")
+    if path:
+        with open(path, "a", encoding="utf-8") as out:
+            out.write(json.dumps({"probe": "density", "cfg": cfg, **result}) + "\n")
 
 
 # --- gradients: exit A4.4 -------------------------------------------------------------------------

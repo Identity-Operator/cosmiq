@@ -10,7 +10,7 @@ import pytest
 import torch
 
 import cosmiq as cq
-from cosmiq._errors import FormatError
+from cosmiq._errors import STRICT, FormatError
 from cosmiq.devices import get
 from cosmiq.emulator import (
     Emulator,
@@ -510,9 +510,9 @@ def test_detuning_noise_and_crosstalk_reach_the_problem(monkeypatch: pytest.Monk
     seen: list[Problem] = []
     real = _engine.evolve
 
-    def spy(problem: Problem, options: Any = None) -> Any:
+    def spy(problem: Problem, options: Any = None, gate: Any = STRICT) -> Any:
         seen.append(problem)
-        return real(problem, options)
+        return real(problem, options, gate)
 
     monkeypatch.setattr(_engine, "evolve", spy)
     model = NoiseModel(

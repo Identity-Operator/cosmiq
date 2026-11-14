@@ -42,7 +42,7 @@ from typing import Any
 import torch
 from torch.utils.checkpoint import checkpoint
 
-from cosmiq._errors import FormatError, refuse
+from cosmiq._errors import STRICT, Accepted, FormatError, Gate, refuse
 from cosmiq.emulator import _kron, _split
 from cosmiq.emulator._contracts import EngineInfo, EngineOptions, Problem
 from cosmiq.emulator._hamiltonian import interaction_diagonal, phase_factor
@@ -84,11 +84,11 @@ def check_options(options: EngineOptions) -> None:
         refuse("DM_OPTIONS", why=why)
 
 
-def check_problem(problem: Problem, grad: bool) -> None:
+def check_problem(problem: Problem, grad: bool, gate: Accepted = STRICT) -> None:
     """FormatError for a problem `density_matrix` refuses: too many atoms (forward or
-    gradient, `check_size`), or the state vector's damping and callback in place of
-    `channels`."""
-    check_size(problem.n_atoms, grad)
+    gradient, `check_size`, unless `gate` accepts the code), or the state vector's damping and
+    callback in place of `channels`."""
+    check_size(problem.n_atoms, grad, gate)
     if problem.open:
         raise FormatError(
             "method='density_matrix' takes T2 and losses as Problem.channels, not damping or a"
@@ -96,18 +96,20 @@ def check_problem(problem: Problem, grad: bool) -> None:
         )
 
 
-def check_size(atoms: int, grad: bool) -> None:
+def check_size(atoms: int, grad: bool, gate: Gate = STRICT) -> None:
     """FormatError above `MAX_ATOMS`, or above `GRADIENT_ATOMS` with a gradient: the front
     end and `memory_estimate` call it before they size any chunk, so that a run too large
-    always meets this error, never a MemoryError (contracts §A1)."""
+    always meets this error, never a MemoryError (contracts §A1). Each is a `gate.hit`
+    (6c-2): the front end's `Checks` records it under `unverified=`, and the engine's
+    `Accepted` lets through only what the front end recorded."""
     if atoms > MAX_ATOMS:
-        refuse("DM_SIZE", limit=MAX_ATOMS, mib=_matrix_bytes(MAX_ATOMS) / 2**20, atoms=atoms)
+        gate.hit("DM_SIZE", limit=MAX_ATOMS, mib=_matrix_bytes(MAX_ATOMS) / 2**20, atoms=atoms)
     if grad and atoms > GRADIENT_ATOMS:
         why = (
             f"; this problem has {atoms}, with inputs that require grad; fix: run it forward"
             " (torch.no_grad()), or with fewer atoms"
         )
-        refuse("DM_GRAD_SIZE", limit=GRADIENT_ATOMS, why=why)
+        gate.hit("DM_GRAD_SIZE", limit=GRADIENT_ATOMS, why=why)
 
 
 def populations(state: torch.Tensor) -> torch.Tensor:

@@ -1,11 +1,16 @@
 """`gradient="trajectory"` (Stage 6a, contracts §A2, experimental): the surface and its
 refusals; the record; the replay against the record pass; log p(record) against an independent
 computation; gradcheck of the replay; the estimator; the gradient against the density method's
-(a small exit A4.5 case; the full one is `bench/stage6a/exit5.py`)."""
+(a small exit A4.5 case; the full one is `bench/stage6a/exit5.py`); and the replay's memory
+estimate against the measured peak at N = 10 (Stage 6c-2, exit M)."""
 
 import dataclasses
+import json
 import math
+import os
 import re
+import subprocess
+import sys
 import typing
 from typing import Any
 
@@ -565,3 +570,106 @@ def test_the_memory_term() -> None:
         n_cells=10,
     )
     assert front >= a
+
+
+# --- exit M (6c-2): the replay's estimate at a bypassed size ---------------------------------
+
+PROBE = r"""
+import json, math, os, sys, tempfile
+import torch
+from torch.profiler import ProfilerActivity, profile
+from cosmiq._errors import Accepted
+from cosmiq.devices import get
+from cosmiq.emulator import _engine, _hardware, _memory, _split
+from cosmiq.emulator._contracts import EngineOptions, Problem
+
+cfg = json.loads(sys.argv[1])
+torch.set_num_threads(1)
+F64, CPU = torch.float64, torch.device("cpu")
+ref = get("cosmiq-ref-1")
+atoms, rows, cells = cfg["atoms"], cfg["rows"], cfg["cells"]
+lost = torch.zeros(rows, atoms, dtype=torch.bool)
+lost[:, atoms - 1] = True
+jumps = _hardware.Trajectories(
+    range(rows), rows, 7, atoms=atoms, cells=cells, rates=_hardware.Rates(1 / 0.2, 2.0),
+    lost=lost, device=CPU, recording=True,
+)
+omega = jumps.masked(torch.full((rows, cells, atoms), 2 * math.pi * 1.5, dtype=F64))
+p = Problem(
+    dt=ref.timing.clock_period,
+    omega=omega.requires_grad_(True),
+    phase=torch.zeros(rows, cells, dtype=F64),
+    detuning=torch.full((rows, cells, atoms), 1.0, dtype=F64),
+    positions=torch.tensor([[(9.0 * i, 0.0) for i in range(atoms)]], dtype=F64),
+    c6=ref.species.c6,
+    damping=jumps.damping(CPU),
+    boundary=jumps.boundary,
+    record=jumps.record,
+)
+options = EngineOptions(method="split", backend="torch-kron", gradient="trajectory")
+gate = Accepted(frozenset(cfg["accepted"]))
+weights = torch.arange(1 << atoms, dtype=F64)
+def run():
+    e = _engine.evolve(p, options, gate)
+    loss = ((e.state.real ** 2 + e.state.imag ** 2) * weights).sum() + e.score.sum()
+    loss.backward()
+    return e
+with profile(activities=[ProfilerActivity.CPU], profile_memory=True) as prof:
+    e = run()
+with tempfile.TemporaryDirectory() as folder:
+    path = os.path.join(folder, "trace.json")
+    prof.export_chrome_trace(path)
+    with open(path) as f:
+        events = json.load(f)["traceEvents"]
+records = sorted((x for x in events if x.get("name") == "[memory]"), key=lambda x: x["ts"])
+live = top = 0
+for record in records:
+    live += record["args"]["Bytes"]
+    top = max(top, live)
+info = e.info
+dtype = torch.complex128 if info.dtype == "complex128" else torch.complex64
+strang = _split.STRANG
+forward = _engine._need(p, "split", str(info.backend), dtype, False)  # the record pass's
+replay = _memory.trajectory(  # the replay's need, as _evolve_trajectory computes it
+    atoms, rows, shared_positions=True, backend=str(info.backend), dtype=dtype, n_cells=cells,
+    steps=int(info.n_sub or 1) * strang.stages, phase_arrays=len(strang.phase_weights),
+    rotation_weights=len(strang.rotation_weights),
+)
+front = _engine.memory_estimate(
+    atoms, rows, shared_positions=True, requires_grad=True,
+    options=EngineOptions(method="split", gradient="trajectory"), device=CPU, n_cells=cells,
+)
+print(json.dumps({
+    "measured": top, "engine": max(forward, replay) - _memory.OVERHEAD,
+    "front": front - _memory.OVERHEAD, "forward": forward - _memory.OVERHEAD,
+    "replay": replay - _memory.OVERHEAD, "n_sub": info.n_sub, "dtype": info.dtype,
+    "backend": info.backend, "events": sum(map(len, jumps.record.events)),
+}))
+"""
+
+
+def test_the_replay_estimate_bounds_the_measured_peak_at_10_atoms() -> None:
+    """Exit M (6c-2): N = 10, K = 4,096 rows, batch 1, 2 cells, split on torch-kron in
+    complex128, T2 and a loss, with TRAJ_SIZE accepted. At N = 10 a state is 64 MiB, so the
+    estimate's array terms dominate its 64 MiB OVERHEAD (left out of both sides, as in
+    test_density's probe). The torch allocator's peak (OMP 1, the profiler's memory events, not
+    RSS) is at most the engine's estimate (the larger of the record pass's forward and the
+    replay's need, at the run's n_sub), which is at most the front end's when n_sub <= 8."""
+    cfg = {"atoms": 10, "rows": 4096, "cells": 2, "accepted": ["TRAJ_SIZE"]}
+    out = subprocess.run(  # noqa: S603 (our own interpreter and code)
+        [sys.executable, "-c", PROBE, json.dumps(cfg)],
+        capture_output=True,
+        text=True,
+        timeout=600,
+        env={**os.environ, "OMP_NUM_THREADS": "1"},
+        check=True,
+    )
+    result = json.loads(out.stdout.strip().splitlines()[-1])
+    path = os.environ.get("COSMIQ_EXIT_M_OUT")
+    if path:  # the 6c-2 box run's evidence, unrounded
+        with open(path, "a", encoding="utf-8") as record:
+            record.write(json.dumps({"probe": "trajectory", "cfg": cfg, **result}) + "\n")
+    assert (result["dtype"], result["backend"]) == ("complex128", "torch-kron")
+    assert result["measured"] <= result["engine"], result
+    if result["n_sub"] <= _memory.DENSITY_SUBSTEPS:
+        assert result["engine"] <= result["front"], result

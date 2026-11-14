@@ -17,7 +17,7 @@ import dataclasses
 import math
 import numbers
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Literal, cast
@@ -27,7 +27,7 @@ import numpy.typing as npt
 import torch
 from torch.utils.checkpoint import checkpoint, set_checkpoint_early_stop
 
-from cosmiq._errors import Checks, FormatError, refuse, through
+from cosmiq._errors import Accepted, Checks, FormatError, Hit, Refused, refuse, through
 from cosmiq._schedule import Samples, Schedule
 from cosmiq._wire import CHANNEL_ORDER, ScheduleData
 from cosmiq.devices._registry import cached
@@ -54,7 +54,7 @@ from cosmiq.emulator._contracts import (
 )
 from cosmiq.emulator._noise import Draws, NoiseModel, Value
 from cosmiq.emulator._observables import Observable, Readout, refuse_large
-from cosmiq.emulator._report import EmulationReport
+from cosmiq.emulator._report import UNVERIFIED_NOTE, EmulationReport
 from cosmiq.results import Shots
 
 K_DEFAULT = 100
@@ -85,6 +85,10 @@ FORWARD_ONLY = (
     f" gradient='trajectory' (experimental, at most {_trajectory.MAX_ATOMS} atoms)"
 )
 """NOISE_HW_GRAD's text at the front end (its fix: one of those, or noise='device')."""
+TRAJECTORY_DOUBLE = "precision auto: complex128 (the trajectory gradient's tested precision)"
+"""The note of a trajectory gradient off the CPU under precision="auto" (6c-2 ruling 1): there
+it runs in complex128, never in the complex64 "auto" would pick on CUDA (TRAJ_C64's untested
+case). Only a call that bypassed ENG_CPU gets there."""
 
 
 class EmulationResult:
@@ -156,13 +160,15 @@ class Emulator(torch.nn.Module):
     - `space`: "full" (the 2^N state space) or "blockade", the blockade fast mode: allowed
       only on the registers, programs and observables round 5 tested (docs/emulator.md),
       everything else refused; `blockade="kings"` blockades the diagonals of a square lattice.
-    - `unverified`: None, or the reason you run past refusals for lack of evidence (Stage 6c-1,
-      docs/emulator.md "Unverified mode"): in `space="blockade"`, an untested or failed cell
-      then warns (`cq.UnverifiedWarning`) and runs, and its report says `verified=False`. Hard
-      refusals stay hard, and remote sessions, `cq.remote.local()`, PennyLane and
-      `cq.gradients.estimate` refuse such an emulator. Read-only; logged at WARNING when built
-      and when unpickled. No accuracy claim of any kind applies to a result that bypassed a
-      refusal.
+    - `unverified`: None, or the reason you run past refusals for lack of evidence (Stages 6c-1
+      and 6c-2, docs/emulator.md "Unverified mode"): an untested or failed cell then warns
+      (`cq.UnverifiedWarning`) and runs, and its report says `verified=False`. In
+      `space="blockade"`, the cells outside its table; in the full space, the density matrix
+      above 12 atoms (gradients above 10), the trajectory gradient above 6 atoms or in
+      complex64, and either off the CPU. Hard refusals stay hard, and remote sessions,
+      `cq.remote.local()`, PennyLane and `cq.gradients.estimate` refuse such an emulator.
+      Read-only; logged at WARNING when built and when unpickled. No accuracy claim of any kind
+      applies to a result that bypassed a refusal.
 
     `last_report` is the report of this emulator's last successful call (`run`, `forward` or
     `vjp`), None before one or after a refused call. Shared across threads, the last writer
@@ -189,6 +195,7 @@ class Emulator(torch.nn.Module):
         self._unverified = reason
         self._unverified_site = None if reason is None else _provenance.site()
         self._last_report: EmulationReport | None = None
+        self._built_hits: tuple[Hit, ...] = ()
         with through(reason is not None):
             self.device = _torch_device(device)
             for name, value, allowed in (
@@ -218,7 +225,11 @@ class Emulator(torch.nn.Module):
                 raise FormatError(f"max_memory is a number of bytes >= 1, not {max_memory!r}")
             self.options = EngineOptions(method, backend, precision, gradient, tol, max_memory)
             _density.check_options(self.options)
-            _trajectory.check_options(self.options)
+            # TRAJ_C64 (6c-2 §1.4): strict, it raises here, as before; unverified, it's stored
+            # and replayed into each call, which then reports it.
+            built = Checks(allow_unverified=reason is not None, eager=True)
+            _trajectory.check_options(self.options, built)
+            self._built_hits = built.close()
             if gradient == "trajectory" and (method in ("krylov", "dense") or backend == "triton"):
                 why = (
                     "runs on method='split' (or 'auto') with backend torch-kron or torch-ref, not"
@@ -252,7 +263,8 @@ class Emulator(torch.nn.Module):
         return self._last_report
 
     def __getstate__(self) -> dict[str, Any]:
-        """Pickling and copying leave the last call's report out."""
+        """Pickling and copying leave the last call's report out (and keep the construction's
+        stored hits)."""
         state = self.__dict__.copy()
         state["_last_report"] = None
         return state
@@ -263,6 +275,7 @@ class Emulator(torch.nn.Module):
         super().__setstate__(state)  # type: ignore[no-untyped-call,unused-ignore]
         self.__dict__.setdefault("_unverified", None)
         self.__dict__.setdefault("_unverified_site", None)
+        self.__dict__.setdefault("_built_hits", ())  # an old pickle holds no unverified TRAJ_C64
         self._last_report = None
         _provenance.built(self, "unpickled")
 
@@ -315,43 +328,78 @@ class Emulator(torch.nn.Module):
           [2^N] for every row or [B, 2^N], in `CONVENTIONS.state_order`, each row of norm 1.
           Gradients flow back to it, so runs and gates chain into one torch graph.
 
-        Through an `Emulator(..., unverified=...)`, a blockade call that bypasses a refusal
-        warns (`cq.UnverifiedWarning`) and reports `verified=False`.
+        Through an `Emulator(..., unverified=...)`, a call that bypasses a refusal warns
+        (`cq.UnverifiedWarning`) and reports `verified=False`.
         """
         self._last_report = None
-        checks = Checks(allow_unverified=self._unverified is not None)
-        with through(self._unverified is not None):
-            if self.space == "blockade":
-                result = _blockade_api.run(
-                    self,
-                    schedule,
-                    observables=observables,
-                    shots=shots,
-                    noise=noise,
-                    trajectories=trajectories,
-                    seed=seed,
-                    spec=spec,
-                    dt=dt,
-                    keep_state=keep_state,
-                    initial=initial,
-                    checks=checks,
-                )
-            else:
-                checks.close()  # the full space bypasses nothing in 6c-1 (contracts C5.2, C12)
-                result = self._full(
-                    schedule,
-                    observables,
-                    shots,
-                    noise,
-                    trajectories,
-                    seed,
-                    spec,
-                    dt,
-                    keep_state,
-                    initial,
-                )
+        checks = self._checks()
+        with through(self._unverified is not None), _disclosed(checks, self.space == "full"):
+            result = self._call(
+                schedule,
+                observables,
+                shots,
+                noise,
+                trajectories,
+                seed,
+                spec,
+                dt,
+                keep_state,
+                initial,
+                checks,
+            )
         self._last_report = result.report
         return result
+
+    def _checks(self) -> Checks:
+        """One call's `Checks`: eager in the full space (6c-2 audit M1), so that a strict call
+        stops at its first bypassable hit, as before 6c-2."""
+        return Checks(allow_unverified=self._unverified is not None, eager=self.space == "full")
+
+    def _call(
+        self,
+        schedule: Schedule | ScheduleData,
+        observables: Sequence[Observable],
+        shots: int | None,
+        noise: Noise,
+        trajectories: int | None,
+        seed: int | None,
+        spec: DeviceSpec | None,
+        dt: float | None,
+        keep_state: bool,
+        initial: torch.Tensor | None,
+        checks: Checks,
+    ) -> EmulationResult:
+        """`run`'s and `vjp`'s call (6c-2 §1.3): the construction's stored hits first (§1.4),
+        then the space's run, all with the call's `checks`."""
+        checks.replay(self._built_hits)
+        if self.space == "blockade":
+            return _blockade_api.run(
+                self,
+                schedule,
+                observables=observables,
+                shots=shots,
+                noise=noise,
+                trajectories=trajectories,
+                seed=seed,
+                spec=spec,
+                dt=dt,
+                keep_state=keep_state,
+                initial=initial,
+                checks=checks,
+            )
+        return self._full(
+            schedule,
+            observables,
+            shots,
+            noise,
+            trajectories,
+            seed,
+            spec,
+            dt,
+            keep_state,
+            initial,
+            checks,
+        )
 
     def _full(
         self,
@@ -365,8 +413,9 @@ class Emulator(torch.nn.Module):
         dt: float | None,
         keep_state: bool,
         initial: torch.Tensor | None,
+        checks: Checks,
     ) -> EmulationResult:
-        """`run` in the full space."""
+        """`run` in the full space: the pre-run phase's checks (6c-2 §1.3), then `_run`."""
         start = time.perf_counter()
         observables = _observables(observables)
         shots = _optional_count(shots, "shots")
@@ -392,7 +441,7 @@ class Emulator(torch.nn.Module):
             refuse("DM_OPTIONS", why=why)
         trajectory = self.options.gradient == "trajectory"
         if trajectory:
-            _trajectory_rules(model, len(schedule.register))
+            _trajectory_rules(model, len(schedule.register), checks)
         if model.hardware:
             _hardware_method(self.options)
             forward_only = not (density or trajectory or detach)
@@ -420,6 +469,7 @@ class Emulator(torch.nn.Module):
                 keep_state,
                 initial,
                 start,
+                checks,
             )
 
     def vjp(
@@ -440,7 +490,10 @@ class Emulator(torch.nn.Module):
 
         `data` is a loaded document's ScheduleData; its slots (the `free` values, in wire
         order) become leaf tensors. `cotangents` has one [B, ...] array per observable, by
-        name, shaped like its value."""
+        name, shaped like its value.
+
+        Through an `Emulator(..., unverified=...)`, a call that bypasses a refusal warns
+        (`cq.UnverifiedWarning`) and reports `verified=False` in `last_report`."""
         self._last_report = None
         if self.samples_only:
             raise FormatError("samples-only mode exposes no gradient, so no vjp")
@@ -448,54 +501,63 @@ class Emulator(torch.nn.Module):
             raise FormatError("this Emulator has gradient='none', so no vjp; fix: drop it")
         density = self.options.method == "density_matrix"
         trajectory = self.options.gradient == "trajectory"
-        if not (density or trajectory) and (
-            (isinstance(noise, str) and noise == "hardware")
-            or (isinstance(noise, NoiseModel) and noise.hardware)
-        ):
-            refuse("NOISE_HW_GRAD", why=FORWARD_ONLY)
-        if not isinstance(data, ScheduleData):
-            raise TypeError(f"vjp needs a ScheduleData (formats.loads), not {type(data).__name__}")
-        if density and len(data.labels) > _density.GRADIENT_ATOMS:
-            why = f", so no vjp for this document's {len(data.labels)}"
-            refuse("DM_GRAD_SIZE", limit=_density.GRADIENT_ATOMS, why=why)
-        observables = _observables(observables)
-        if not observables:
-            raise FormatError("vjp needs at least one observable to take the gradient of")
-        if not isinstance(cotangents, Mapping):
-            raise TypeError(
-                f"cotangents is a mapping of name to array, not {type(cotangents).__name__}"
-            )
-        names = [o.name for o in observables]
-        if set(cotangents) != set(names):
-            raise FormatError(
-                f"cotangents must have one entry per observable, {sorted(names)}; got "
-                f"{sorted(map(str, cotangents))}"
-            )
-        try:
-            # The leaf slots go into the schedule inside enable_grad too, so that a call under
-            # torch.no_grad() (or from a backward pass) still differentiates.
-            with torch.enable_grad():  # type: ignore[no-untyped-call,unused-ignore]  # typed in torch >= 2.5 stubs
-                schedule, slots = _leaf_slots(data)
-                result = self.run(
-                    schedule,
-                    observables=observables,
-                    noise=noise,
-                    trajectories=trajectories,
-                    seed=seed,
-                    spec=spec,
-                    dt=dt,
+        checks = self._checks()
+        with through(self._unverified is not None), _disclosed(checks, self.space == "full"):
+            if not (density or trajectory) and (
+                (isinstance(noise, str) and noise == "hardware")
+                or (isinstance(noise, NoiseModel) and noise.hardware)
+            ):
+                refuse("NOISE_HW_GRAD", why=FORWARD_ONLY)
+            if not isinstance(data, ScheduleData):
+                raise TypeError(
+                    f"vjp needs a ScheduleData (formats.loads), not {type(data).__name__}"
                 )
-                total = slots.new_zeros(())
-                for name in names:
-                    value = result.expectations[name]
-                    weight = _cotangent(cotangents[name], value, name)
-                    total = total + (weight * value).sum()
-                grad = None
-                if total.requires_grad:  # not when the document has no slots
-                    (grad,) = torch.autograd.grad(total, [slots], allow_unused=True)
-        except BaseException:  # a failure after the run leaves no report
-            self._last_report = None
-            raise
+            if density and len(data.labels) > _density.GRADIENT_ATOMS:
+                why = f", so no vjp for this document's {len(data.labels)}"
+                checks.hit("DM_GRAD_SIZE", limit=_density.GRADIENT_ATOMS, why=why)
+            observables = _observables(observables)
+            if not observables:
+                raise FormatError("vjp needs at least one observable to take the gradient of")
+            if not isinstance(cotangents, Mapping):
+                raise TypeError(
+                    f"cotangents is a mapping of name to array, not {type(cotangents).__name__}"
+                )
+            names = [o.name for o in observables]
+            if set(cotangents) != set(names):
+                raise FormatError(
+                    f"cotangents must have one entry per observable, {sorted(names)}; got "
+                    f"{sorted(map(str, cotangents))}"
+                )
+            try:
+                # The leaf slots go into the schedule inside enable_grad too, so that a call
+                # under torch.no_grad() (or from a backward pass) still differentiates.
+                with torch.enable_grad():  # type: ignore[no-untyped-call,unused-ignore]  # typed in torch >= 2.5 stubs
+                    schedule, slots = _leaf_slots(data)
+                    result = self._call(
+                        schedule,
+                        observables,
+                        None,
+                        noise,
+                        trajectories,
+                        seed,
+                        spec,
+                        dt,
+                        False,
+                        None,
+                        checks,
+                    )
+                    self._last_report = result.report
+                    total = slots.new_zeros(())
+                    for name in names:
+                        value = result.expectations[name]
+                        weight = _cotangent(cotangents[name], value, name)
+                        total = total + (weight * value).sum()
+                    grad = None
+                    if total.requires_grad:  # not when the document has no slots
+                        (grad,) = torch.autograd.grad(total, [slots], allow_unused=True)
+            except BaseException:  # a failure after the run leaves no report
+                self._last_report = None
+                raise
         return (torch.zeros_like(slots) if grad is None else grad).detach().cpu()
 
     def extra_repr(self) -> str:
@@ -538,6 +600,7 @@ class Emulator(torch.nn.Module):
         keep_state: bool,
         initial: torch.Tensor | None,
         start: float,
+        checks: Checks,
     ) -> EmulationResult:
         samples = schedule.sample(step)
         device = self.device or samples.amplitude.device
@@ -592,16 +655,35 @@ class Emulator(torch.nn.Module):
         kept = (batch * size * 16 if keep_state else 0) + held
         n_cells = int(samples.t.shape[0])
         if density:  # its limits name themselves before any chunk is sized (contracts §A1)
-            _density.check_size(n_atoms, grad)
-            _engine.check_cpu(device, "method='density_matrix'")
+            _density.check_size(n_atoms, grad, checks)
+            _engine.check_cpu(device, "method='density_matrix'", checks)
         if trajectory and grad:
-            _engine.check_cpu(device, "gradient='trajectory'")
+            _engine.check_cpu(device, "gradient='trajectory'", checks)
+        # The pre-run phase ends here (6c-2 §1.3): a strict call has raised at its first hit
+        # (the full space's Checks is eager); an unverified one passes the engine what it hit.
+        hits = checks.close()
+        accepted = Accepted.of(hits)
+        run_options = self.options
+        if trajectory and grad:  # off the CPU, only once ENG_CPU is bypassed (6c-2 ruling 1)
+            run_options = _tested_precision(run_options, device, notes)
         chunk = self._chunk(
-            n_atoms, total, n_cells, draws.positions is None, grad, device, extra, kept
+            n_atoms,
+            total,
+            n_cells,
+            draws.positions is None,
+            grad,
+            device,
+            extra,
+            kept,
+            run_options,
+            accepted,
         )
         bounds = [(r0, min(total, r0 + chunk)) for r0 in range(0, total, chunk)]
         if trajectory and grad and len(bounds) > 1:
             refuse("TRAJ_CHUNK", total=total, chunks=len(bounds))
+        # The point of record (contracts C5.2): a call that bypassed a refusal is counted and
+        # warned about here, once; a refusal from here on leaves the count as it is.
+        reason = _provenance.bypassed(self, hits) if hits else None
         checkpointed = grad and len(bounds) > 1
         if len(bounds) > 1:
             notes.append(
@@ -618,7 +700,7 @@ class Emulator(torch.nn.Module):
             false_negative=_float(readout[1]),
             samples_only=self.samples_only,
         )
-        engine = _engine_options(self.options, model)
+        engine = _engine_options(run_options, model)
         presence = cells.present if hardware.lost is None else hardware.presence(cells.present)
 
         for index, (r0, r1) in enumerate(bounds):
@@ -634,7 +716,7 @@ class Emulator(torch.nn.Module):
                 # settle on another n_sub or order where the arithmetic isn't reproducible.
                 first = infos[index]
                 options = engine if first is None else _engine.repeat(engine, first)
-                evolution = _engine.evolve(problem, options)
+                evolution = _engine.evolve(problem, options, accepted)
                 if first is None:
                     infos[index] = evolution.info
                 hardware.count(jumps)
@@ -701,6 +783,8 @@ class Emulator(torch.nn.Module):
                 " plus a score-function term over the records, with a leave-one-out baseline"
                 f" ({k} trajectories); its variance is statistical"
             )
+        if hits:
+            notes.append(UNVERIFIED_NOTE)
         report = EmulationReport(
             device=spec.ref,
             torch_device=str(device),
@@ -721,6 +805,9 @@ class Emulator(torch.nn.Module):
             wall_seconds=time.perf_counter() - start,
             notes=tuple(notes),
             infos=infos,
+            verified=not hits,
+            bypassed=_blockade_api._codes(hits),
+            reason=reason,
         )
         return EmulationResult(
             torch.cat(states) if keep_state else None,
@@ -741,11 +828,14 @@ class Emulator(torch.nn.Module):
         device: torch.device,
         extra: int,
         kept: int,
+        options: EngineOptions,
+        gate: Accepted,
     ) -> int:
         """The most trajectories one `evolve` may take: the engine's estimate plus `extra`
         bytes per trajectory (the observables), inside the budget less `kept` (states the
-        result keeps)."""
-        limit = self.options.max_memory
+        result keeps). `options` are the run's (the emulator's, but a trajectory gradient's
+        precision off the CPU), and `gate` what the call bypassed (6c-2)."""
+        limit = options.max_memory
         budget = (_memory.default_max_memory(device) if limit is None else limit) - kept
 
         def need(rows: int) -> int:
@@ -754,18 +844,18 @@ class Emulator(torch.nn.Module):
                 rows,
                 shared_positions=shared_positions,
                 requires_grad=requires_grad,
-                options=self.options,
+                options=options,
                 device=device,
                 n_cells=n_cells,
+                gate=gate,
             )
             return estimate + rows * extra
 
         if need(total) <= budget:
             return total
         if need(1) > budget:
-            complex128 = self.options.method == "density_matrix" or (
-                self.options.gradient == "trajectory"
-            )  # neither takes complex64
+            # neither takes complex64
+            complex128 = options.method == "density_matrix" or options.gradient == "trajectory"
             single = "" if complex128 else " (precision='single' would take about half)"
             why = (
                 f"one trajectory of {n_atoms} atoms needs about {_size(need(1))}, above the "
@@ -1298,10 +1388,11 @@ def _initial(
     return initial
 
 
-def _trajectory_rules(model: NoiseModel, atoms: int) -> None:
+def _trajectory_rules(model: NoiseModel, atoms: int, checks: Checks) -> None:
     """`gradient="trajectory"` (contracts §A2): only with noise="hardware" (or a NoiseModel
     with hardware=True) whose T2 or loss during the sequence acts, and N ≤ `_trajectory.MAX_ATOMS`
-    (6)."""
+    (6; a hit, which `unverified=` bypasses, 6c-2). It's met by every call through such an
+    emulator, forward ones too, as before 6c-2."""
     if not model.hardware or (_hardware.rates(model) is None and _hardware.mid_loss(model) == 0):
         why = (
             "is the gradient through noise='hardware''s quantum jumps and losses: it needs"
@@ -1310,7 +1401,34 @@ def _trajectory_rules(model: NoiseModel, atoms: int) -> None:
         )
         refuse("TRAJ_SCOPE", why=why)
     if atoms > _trajectory.MAX_ATOMS:
-        refuse("TRAJ_SIZE", limit=_trajectory.MAX_ATOMS, what="schedule", atoms=atoms)
+        checks.hit("TRAJ_SIZE", limit=_trajectory.MAX_ATOMS, what="schedule", atoms=atoms)
+
+
+def _tested_precision(
+    options: EngineOptions, device: torch.device, notes: list[str]
+) -> EngineOptions:
+    """The trajectory gradient's options on `device` (6c-2 ruling 1): off the CPU,
+    precision="auto" becomes "double", with `TRAJECTORY_DOUBLE` in `notes`, so that a call
+    that bypassed ENG_CPU runs in the tested complex128. CPU calls keep their options."""
+    if device.type == "cpu" or options.precision != "auto":
+        return options
+    notes.append(TRAJECTORY_DOUBLE)
+    return dataclasses.replace(options, precision="double")
+
+
+@contextlib.contextmanager
+def _disclosed(checks: Checks, full: bool) -> Iterator[None]:
+    """Around a full-space call (6c-2 §1.3): a refusal after a bypassed hit ends with "this
+    call had bypassed: <codes>", before the point of record (the call isn't counted) or after
+    it (the count stands). A strict call holds no hit (its `Checks` is eager), and a plain
+    error passes as it is. `space="blockade"` names its own (`_blockade_api.run`)."""
+    try:
+        yield
+    except Refused as error:
+        hits = checks.recorded()
+        if full and hits:
+            error._add(f"this call had bypassed: {', '.join(_blockade_api._codes(hits))}")
+        raise
 
 
 def _trajectories(

@@ -9,7 +9,7 @@ from typing import Literal, cast
 
 import torch
 
-from cosmiq._errors import FormatError, refuse
+from cosmiq._errors import STRICT, Accepted, FormatError, Gate, refuse
 from cosmiq.emulator import _density, _memory, _split, _trajectory, _triton
 from cosmiq.emulator._adjoint import Run, SplitFunction
 from cosmiq.emulator._contracts import (
@@ -55,7 +55,9 @@ _PRECISIONS = ("auto", "single", "double")
 _GRADIENTS = ("auto", "adjoint", "checkpoint", "none", "trajectory")
 
 
-def evolve(problem: Problem, options: EngineOptions | None = None) -> Evolution:
+def evolve(
+    problem: Problem, options: EngineOptions | None = None, gate: Accepted = STRICT
+) -> Evolution:
     """ψ(T) for every row of `problem`, on the problem's torch device.
 
     - Gradients: when any of `omega`, `phase`, `detuning` or `initial` requires grad, the
@@ -70,28 +72,31 @@ def evolve(problem: Problem, options: EngineOptions | None = None) -> Evolution:
       `max_memory`.
     - `method="density_matrix"` evolves rho (`_density`), with `Problem.channels`; every other
       method refuses channels.
+    - `gate`: the codes the front end's call bypassed through `unverified=` (6c-2), from its
+      `Checks.close()`. The engine re-checks DM_SIZE, DM_GRAD_SIZE, TRAJ_SIZE, TRAJ_C64 and
+      ENG_CPU against it, and refuses any it doesn't hold: `STRICT`, the default, holds none.
     """
     options = EngineOptions() if options is None else options
-    _check_options(options)
+    _check_options(options, gate)
     start = time.perf_counter()
     device = problem.omega.device
     grad = _needs_grad(problem)
     if options.method == "density_matrix":
-        return _evolve_density(problem, options, grad, start)
+        return _evolve_density(problem, options, grad, start, gate)
     if problem.channels is not None:
         raise FormatError(
             f"Problem.channels are method='density_matrix''s, not {options.method!r}'s"
         )
     dtype = storage_dtype(options.precision, device)
     if problem.open:
-        _check_open(options, grad, problem)
+        _check_open(options, grad, problem, gate)
     if grad and options.gradient == "trajectory":
         if not problem.open:
             raise FormatError(
                 "gradient='trajectory' is for noise='hardware' (damping and a per-cell callback,"
                 " with its Record); this problem has neither"
             )
-        return _evolve_trajectory(problem, options, start)
+        return _evolve_trajectory(problem, options, start, gate)
     if grad and options.gradient == "none":
         raise FormatError("gradient='none', but some of the problem's inputs require grad")
     if grad and options.method == "krylov":
@@ -155,6 +160,7 @@ def memory_estimate(
     options: EngineOptions,
     device: torch.device,
     n_cells: int | None = None,
+    gate: Accepted = STRICT,
 ) -> int:
     """Bytes `evolve` would need for a problem of this size, with the method, backend and
     precision that `options` resolve to on `device`. The front end chunks its batch with it,
@@ -165,12 +171,13 @@ def memory_estimate(
     dense's autograd graph; without it, they aren't counted. `gradient="checkpoint"` stores at
     most `_memory.CHECKPOINT_SLOTS` states (`_memory.checkpoint_plan`); n_sub comes from the
     error control on the problem's values, so this counts the cap, and `evolve` checks the
-    exact figure."""
-    _check_options(options)
+    exact figure. `gate`: as `evolve`'s (6c-2); a size or option it doesn't accept is refused
+    here too, before any chunk is sized."""
+    _check_options(options, gate)
     dtype = storage_dtype(options.precision, device)
     method = options.method
     if method == "density_matrix":
-        _density.check_size(n_atoms, requires_grad)
+        _density.check_size(n_atoms, requires_grad, gate)
     if method in ("dense", "density_matrix"):
         dtype = torch.complex128
     elif method == "auto":
@@ -187,6 +194,7 @@ def memory_estimate(
             options=options,
             device=device,
             n_cells=n_cells,
+            gate=gate,
         )
         strang = _split.STRANG
         return max(
@@ -219,17 +227,17 @@ def memory_estimate(
 
 
 def _evolve_density(
-    problem: Problem, options: EngineOptions, grad: bool, start: float
+    problem: Problem, options: EngineOptions, grad: bool, start: float, gate: Accepted = STRICT
 ) -> Evolution:
     """`method="density_matrix"`: rho(T) at the n_sub split's error control picks on the full
     problem (channels and losses included), or at `options.n_sub`; with a gradient, a run of
     its own at that n_sub under autograd (`_density`)."""
     if grad and options.gradient == "none":
         raise FormatError("gradient='none', but some of the problem's inputs require grad")
-    _density.check_problem(problem, grad)
+    _density.check_problem(problem, grad, gate)
     device = problem.omega.device
     storage_dtype(options.precision, device)  # refuses "mps"
-    check_cpu(device, "method='density_matrix'")
+    check_cpu(device, "method='density_matrix'", gate)
     tol = default_tol(C128) if options.tol is None else options.tol
     if not tol >= finest_tol(C128):
         refuse("ENG_TOL_FLOOR", floor=finest_tol(C128), dtype="complex128", tol=tol)
@@ -306,12 +314,14 @@ def _evolve_density(
     return Evolution(state, info)
 
 
-def _evolve_trajectory(problem: Problem, options: EngineOptions, start: float) -> Evolution:
+def _evolve_trajectory(
+    problem: Problem, options: EngineOptions, start: float, gate: Accepted = STRICT
+) -> Evolution:
     """`gradient="trajectory"` (`_trajectory`, contracts §A2): the record pass, the problem's
     own forward without autograd (its callback fills `problem.record`), then the replay under
     autograd at that pass's n_sub, scheme, backend and dtype, with each row's log p(record)."""
     record = cast(Record, problem.record)  # `_check_open` checked it
-    check_cpu(problem.omega.device, "gradient='trajectory'")
+    check_cpu(problem.omega.device, "gradient='trajectory'", gate)
     with torch.no_grad():
         detached = replace(
             problem,
@@ -320,7 +330,7 @@ def _evolve_trajectory(problem: Problem, options: EngineOptions, start: float) -
             detuning=problem.detuning.detach(),
             initial=None if problem.initial is None else problem.initial.detach(),
         )
-        info = evolve(detached, options).info
+        info = evolve(detached, options, gate).info
     if record.deferred:
         refuse("TRAJ_DEFERRAL")
     budget = _Memory.of(options, problem.omega.device)
@@ -854,14 +864,15 @@ def _peak(device: torch.device) -> int | None:
     return None
 
 
-def check_cpu(device: torch.device, what: str) -> None:
+def check_cpu(device: torch.device, what: str, gate: Gate = STRICT) -> None:
     """FormatError off the CPU for `what` (`method="density_matrix"`, `gradient="trajectory"`):
-    they ran only on CPUs, in complex128, so far."""
+    they ran only on CPUs, in complex128, so far. A `gate.hit` (6c-2): the front end's
+    `Checks` records it under `unverified=`; the engine's `Accepted` lets through only that."""
     if device.type != "cpu":
-        refuse("ENG_CPU", what=what, device=device.type)
+        gate.hit("ENG_CPU", what=what, device=device.type)
 
 
-def _check_options(options: EngineOptions) -> None:
+def _check_options(options: EngineOptions, gate: Accepted = STRICT) -> None:
     for name, value, allowed in (
         ("method", options.method, _METHODS),
         ("backend", options.backend, _BACKENDS),
@@ -896,10 +907,12 @@ def _check_options(options: EngineOptions) -> None:
                 f" tol={options.tol!r}; fix: drop tol, or n_sub and order for the error control"
             )
     _density.check_options(options)
-    _trajectory.check_options(options)
+    _trajectory.check_options(options, gate)
 
 
-def _check_open(options: EngineOptions, grad: bool, problem: Problem) -> None:
+def _check_open(
+    options: EngineOptions, grad: bool, problem: Problem, gate: Accepted = STRICT
+) -> None:
     """An open problem (damping or a per-cell callback) runs forward, on split, on torch;
     with a gradient only under `gradient="trajectory"` (`_trajectory.check`)."""
     if grad and options.gradient != "trajectory":
@@ -919,7 +932,7 @@ def _check_open(options: EngineOptions, grad: bool, problem: Problem) -> None:
         why = "backend='triton' doesn't run damping or a per-cell callback (noise='hardware')"
         refuse("ENG_OPEN", why=why)
     if grad:
-        _trajectory.check(problem)
+        _trajectory.check(problem, gate)
 
 
 def _needs_grad(problem: Problem) -> bool:

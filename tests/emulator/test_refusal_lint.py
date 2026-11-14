@@ -1,19 +1,23 @@
-"""The refusal registry's lint (Stage 6c-1, contracts C4, exit 1): every raise site in the
-emulator maps to a registered code through a helper, or is an argument check on the MISUSE
-allowlist, and nothing outside the emulator object can switch `unverified=` on.
+"""The refusal registry's lint (Stage 6c-1, contracts C4, exit 1; Stage 6c-2, exit 2g): every
+raise site in the emulator maps to a registered code through a helper, or is an argument check
+on the MISUSE allowlist, and nothing outside the emulator object can switch `unverified=` on.
 
 1. `cosmiq/emulator/*.py`: a raise of CapabilityError, FormatError, MemoryError, RuntimeError,
    TypeError, ValueError or NotImplementedError fails, unless the allowlist has its function
    with the exact count, or it's an abstract stub.
 2. The same files: `raise <variable>` fails, except a bare `raise`.
 3. `cosmiq/`: a `hit`/`fail`/`refuse` code that isn't a registered literal; a registered code
-   with no site; a bypassable `refuse`; a `hit`/`fail` outside the pre-run functions; any
-   difference from refusal_sites.py.
+   with no site; a bypassable `refuse`; a `hit`/`fail` outside the pre-run functions (6c-2: the
+   full space's gate sites too); any difference from refusal_sites.py; a `Checks.replay(...)`
+   outside `Emulator._call` (`_trajectory.replay` is the trajectory gradient's, not this).
 4. `cosmiq/emulator/`: a read of `.unverified` or `._unverified` outside `Emulator` and
    `_provenance.py`. 4b: `cosmiq/`: a read of `._unverified` outside those.
 5. `cosmiq/`: a module-level assignment whose name holds "unverified" or "hatch" with a non-str
    value (but `_provenance._BYPASSES` and `_LOCK`); an environment read whose key holds
    UNVERIFIED or HATCH.
+6. `cosmiq/` (6c-2; tests build `Accepted` too): `Accepted(` or `Accepted.of(` outside
+   `_errors.py` (`STRICT`) and `emulator/_api.py` (from `Checks.close()`'s return); an import of
+   `Checks` in the engine (`_engine.py`, `_density.py`, `_trajectory.py`).
 
 `python -m tests.emulator.test_refusal_lint` (from the checkout) prints the current site list in
 refusal_sites.py's format.
@@ -55,9 +59,24 @@ PRE_RUN = frozenset(
         ("emulator._blockade_envelope", "_allowed"),
         ("emulator._blockade_envelope", "_cuda_allowed"),
         ("emulator._blockade_envelope", "_check_gradient"),
+        # 6c-2 (exit 2g): the full space's gate sites, each a `gate.hit` that the front end's
+        # Checks records and the engine's Accepted re-checks.
+        ("emulator._api", "Emulator.vjp"),
+        ("emulator._api", "_trajectory_rules"),
+        ("emulator._density", "check_size"),
+        ("emulator._trajectory", "check"),
+        ("emulator._trajectory", "check_options"),
+        ("emulator._engine", "check_cpu"),
     }
 )
-"""The pre-run functions of contracts C1's phase table, where `Checks` collects."""
+"""The pre-run functions of contracts C1's phase table, where `Checks` collects, and the full
+space's gate sites (6c-2)."""
+REPLAY = ("emulator._api", "Emulator._call")
+"""Where `Checks.replay` may be called (6c-2 m2): the construction's stored hits, into a call."""
+BUILDERS = frozenset({"_errors", "emulator._api"})
+"""Where `Accepted(` and `Accepted.of(` may appear (rule 6)."""
+ENGINE = frozenset({"emulator._engine", "emulator._density", "emulator._trajectory"})
+"""The engine modules, which never import `Checks` (rule 6)."""
 READERS = frozenset({("emulator._api", "Emulator"), ("emulator._provenance", None)})
 """Where `.unverified` and `._unverified` may be read inside the emulator (rule 4): the
 `Emulator` class (its construction and call setup), and `_provenance.py` anywhere."""
@@ -80,6 +99,12 @@ class Scan:
     assigns: list[tuple[str, bool]] = field(default_factory=list)
     """(module-level name, its value is a str literal)."""
     environ: list[str] = field(default_factory=list)
+    replays: list[tuple[str, str]] = field(default_factory=list)
+    """(the receiver's source, qualname) of each `.replay(...)` call."""
+    accepted: list[str] = field(default_factory=list)
+    """The qualname of each `Accepted(...)` or `Accepted.of(...)` call."""
+    imports: list[str] = field(default_factory=list)
+    """The names imported from `cosmiq._errors`."""
 
 
 class _Walker(ast.NodeVisitor):
@@ -156,6 +181,15 @@ class _Walker(ast.NodeVisitor):
                 else None
             )
             self.scan.calls.append((helper, code, self.qualname))
+        if isinstance(func, ast.Attribute) and func.attr == "replay":
+            self.scan.replays.append((ast.unparse(func.value), self.qualname))
+        built = isinstance(func, ast.Name) and func.id == "Accepted"
+        if built or (
+            isinstance(func, ast.Attribute)
+            and func.attr == "of"
+            and ast.unparse(func.value) == "Accepted"
+        ):
+            self.scan.accepted.append(self.qualname)
         key = None
         if isinstance(func, ast.Attribute) and node.args:
             owner = ast.unparse(func.value)
@@ -163,6 +197,11 @@ class _Walker(ast.NodeVisitor):
                 key = node.args[0]
         if isinstance(key, ast.Constant) and isinstance(key.value, str):
             self.scan.environ.append(key.value)
+        self.generic_visit(node)
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        if node.module == "cosmiq._errors":
+            self.scan.imports += [alias.name for alias in node.names]
         self.generic_visit(node)
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
@@ -264,6 +303,9 @@ def rule_3(scans: list[Scan], listed: dict[tuple[str, str, str], int]) -> list[s
                 findings.append(f"{where}: refuse() of {code}, which unverified= bypasses")
             if helper in HELPERS and (scan.module, qualname) not in PRE_RUN:
                 findings.append(f"{where}: {helper}() outside the pre-run functions")
+        for owner, qualname in scan.replays:
+            if owner != "_trajectory" and (scan.module, qualname) != REPLAY:
+                findings.append(f"{scan.module}.{qualname}: {owner}.replay() outside {REPLAY[1]}")
     found = sites(scans)
     used = {code for code, _, _ in found}
     findings += [f"{code}: registered, no site" for code in sorted(set(REFUSALS) - used)]
@@ -299,6 +341,16 @@ def rule_5(scans: list[Scan]) -> list[str]:
     return findings
 
 
+def rule_6(scans: list[Scan]) -> list[str]:
+    findings = []
+    for scan in scans:
+        if scan.module not in BUILDERS:
+            findings += [f"{scan.module}.{q}: builds an Accepted" for q in scan.accepted]
+        if scan.module in ENGINE and "Checks" in scan.imports:
+            findings.append(f"{scan.module}: imports Checks")
+    return findings
+
+
 def test_rule_1_every_raise_is_registered_or_on_the_allowlist() -> None:
     assert rule_1(EMULATOR, misuse_allowlist.MISUSE) == []
     assert sum(s.stubs for s in EMULATOR) == 2  # Observable.shape and .bind
@@ -318,6 +370,12 @@ def test_rule_4_only_the_emulator_reads_its_flag() -> None:
 
 def test_rule_5_no_global_switch() -> None:
     assert rule_5(SCANS) == []
+
+
+def test_rule_6_only_the_front_end_builds_the_engines_gate() -> None:
+    assert rule_6(SCANS) == []
+    assert any(s.module == "emulator._api" and s.accepted for s in SCANS)  # not vacuous
+    assert any(s.module == "emulator._api" and s.replays for s in SCANS)
 
 
 def test_every_allowlist_entry_names_its_wrong_argument() -> None:
@@ -350,9 +408,12 @@ def engine(checks, code, error):
     refuse(code)
     checks.hit("BLK_DT")
     checks.fail("NOT_A_CODE")
+    checks.replay(())
+    _trajectory.replay(code, error)
     if error:
         raise error
     print(checks.unverified)
+    return Accepted.of(()), Accepted()
 
 def stub():
     """Abstract."""
@@ -367,7 +428,7 @@ def test_the_rules_flag_a_bad_module() -> None:
         "('_bad', 'engine', 'NotImplementedError'): 1 raise(s), the allowlist says 0",
     ]
     assert bad.stubs == 1
-    assert rule_2([bad]) == ["emulator._bad:24 error"]
+    assert rule_2([bad]) == ["emulator._bad:26 error"]
     found = rule_3([bad], {})
     assert "emulator._bad.engine: refuse() of BLK_SIZE, which unverified= bypasses" in found
     assert "emulator._bad.engine: refuse() of None, not a registered literal" in found
@@ -392,6 +453,16 @@ def test_the_rules_flag_a_bad_module() -> None:
     assert rule_1([bad], {("_bad", "gone", "FormatError"): (1, "x")})[0].startswith(
         "('_bad', 'engine', 'FormatError')"
     )
+    assert "emulator._bad.engine: checks.replay() outside Emulator._call" in found
+    assert not any("_trajectory.replay" in line for line in found)
+    assert rule_6([bad]) == [
+        "emulator._bad.engine: builds an Accepted",
+        "emulator._bad.engine: builds an Accepted",
+    ]
+    engine = scan_source("from cosmiq._errors import STRICT, Checks\n", "emulator._engine")
+    assert rule_6([engine]) == ["emulator._engine: imports Checks"]
+    front = scan_source("from cosmiq._errors import Checks\nAccepted.of(())\n", "emulator._api")
+    assert rule_6([front]) == []
 
 
 def test_the_codes_unverified_names_are_strings() -> None:

@@ -3,13 +3,17 @@ emulator's refusal registry (Stage 6c-1, notes/stage-6c-contracts.md C1-C3).
 
 **The registry** (`REFUSALS`): every refusal the emulator raises on purpose has a stable code
 and a kind (`Kind`). UNTESTED and FAILED refusals are *bypassable*: an
-`Emulator(..., unverified="reason")` warns and runs past them (in 6c-1, only the blockade codes
-of contracts C3.1). Every other kind stays hard. A refusal is raised through one of two helpers:
+`Emulator(..., unverified="reason")` warns and runs past them (the blockade codes of contracts
+C3.1 since 6c-1, and the full space's DM_SIZE, DM_GRAD_SIZE, TRAJ_SIZE, TRAJ_C64 and ENG_CPU
+since 6c-2). Every other kind stays hard. A refusal is raised through one of three helpers:
 
-- `Checks`, one per call, collects the pre-run checks of `space="blockade"`: `hit` records a
+- `Checks`, one per call, collects the pre-run checks of either space: `hit` records a
   bypassable code and returns (the site then continues per contracts C3.2), or raises at once
   for a hard one; `close` raises one error listing every hit, unless the emulator is
-  unverified, when it returns them.
+  unverified, when it returns them. An eager strict `Checks` (the full space's, 6c-2) raises a
+  bypassable hit at once instead, as `refuse` would.
+- `Accepted`, the engine's gate (6c-2): the codes one call bypassed, from `Checks.close`; its
+  `hit` returns for those and raises any other, as `refuse` does. `STRICT` holds none.
 - `refuse` raises a hard code anywhere else: at construction, in the engines, in a backward
   pass.
 
@@ -110,8 +114,6 @@ Kind = Literal["UNTESTED", "FAILED", "NOT_IMPLEMENTED", "INVALID", "LIMIT", "MIS
 HARD_KINDS: frozenset[str] = frozenset({"NOT_IMPLEMENTED", "INVALID", "LIMIT", "MISUSE"})
 """The kinds `unverified=` never bypasses; their line names the fix (`Refusal.alternative`)."""
 CODE_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]{2,40}$")
-DEFERRED_NOTE = "not yet bypassable by unverified= (planned for 6c-2)"
-"""Added to a deferred code's line when the emulator is unverified (contracts C12)."""
 NOT_BYPASSABLE = "not bypassable by unverified="
 """The last line of an error raised through an unverified emulator: the codes it can't open."""
 
@@ -136,13 +138,11 @@ class Refusal:
     """FAILED only: the rule it missed."""
     record: str | None = None
     """The note or record behind it."""
-    deferred: bool = False
-    """UNTESTED in kind, but not bypassable until 6c-2 (contracts C12)."""
 
     @property
     def bypassable(self) -> bool:
-        """True when `unverified=` warns and runs past it: UNTESTED or FAILED, not deferred."""
-        return self.kind in ("UNTESTED", "FAILED") and not self.deferred
+        """True when `unverified=` warns and runs past it: UNTESTED or FAILED."""
+        return self.kind in ("UNTESTED", "FAILED")
 
 
 _NEAREST = (
@@ -374,28 +374,25 @@ _TABLE: tuple[Refusal, ...] = (
         MemoryError,
         alternative="max_memory=, a smaller register or a bigger machine",
     ),
-    # --- the full space: every code hard in 6c-1 (contracts C3, the full-space table) --------
+    # --- the full space (contracts C3, the full-space table; the first five bypassable since 6c-2)
     Refusal(
         "DM_SIZE",
         "UNTESTED",
         "method='density_matrix' takes at most {limit} atoms (rho is {mib:.0f} MiB a row "
         "there); this problem has {atoms}",
         FormatError,
-        deferred=True,
     ),
     Refusal(
         "DM_GRAD_SIZE",
         "UNTESTED",
         "method='density_matrix' takes gradients for at most {limit} atoms{why}",
         FormatError,
-        deferred=True,
     ),
     Refusal(
         "TRAJ_SIZE",
         "UNTESTED",
         "gradient='trajectory' takes at most {limit} atoms; this {what} has {atoms}",
         FormatError,
-        deferred=True,
     ),
     Refusal(
         "TRAJ_C64",
@@ -403,7 +400,6 @@ _TABLE: tuple[Refusal, ...] = (
         "gradient='trajectory' is tested on CPU only, in complex128: precision='single' is "
         "refused; fix: precision='auto' or 'double'",
         FormatError,
-        deferred=True,
     ),
     Refusal(
         "ENG_CPU",
@@ -411,7 +407,6 @@ _TABLE: tuple[Refusal, ...] = (
         "{what} is tested on CPU only, not on {device}; fix: run it on the CPU (device='cpu')",
         FormatError,
         alternative="device='cpu'",
-        deferred=True,
     ),
     Refusal(
         "DM_C64",
@@ -556,11 +551,10 @@ class Hit:
     detail: Mapping[str, object]
 
 
-def line(hit: Hit, *, flagged: bool = False) -> str:
-    """The hit's line: `[CODE] <message>`, the measured value against the rule (FAILED), the fix
-    (a hard kind: the registry's alternative, or the site's own `fix=` detail where the
-    registry's doesn't apply there), and with `flagged` (through an unverified emulator) the
-    deferred note."""
+def line(hit: Hit) -> str:
+    """The hit's line: `[CODE] <message>`, the measured value against the rule (FAILED), and the
+    fix (a hard kind: the registry's alternative, or the site's own `fix=` detail where the
+    registry's doesn't apply there)."""
     refusal = REFUSALS[hit.code]
     text = f"[{refusal.code}] {refusal.message.format(**hit.detail)}"
     if refusal.kind == "FAILED":
@@ -568,8 +562,6 @@ def line(hit: Hit, *, flagged: bool = False) -> str:
     fix = hit.detail.get("fix", refusal.alternative)
     if refusal.kind in HARD_KINDS and fix:
         text += f"; fix: {fix}"
-    if refusal.deferred and flagged:
-        text += f"; {DEFERRED_NOTE}"
     return text
 
 
@@ -593,7 +585,7 @@ class Refused(Exception):  # noqa: N818 (the contract's names, contracts C1)
         self.codes = _codes(hits)
         self.refusals = tuple(REFUSALS[code] for code in self.codes)
         self._flagged, self._extra = flagged, tuple(extra)
-        lines = list(dict.fromkeys(line(hit, flagged=flagged) for hit in self.hits))
+        lines = list(dict.fromkeys(line(hit) for hit in self.hits))
         hard = [code for code in self.codes if not REFUSALS[code].bypassable]
         if flagged and hard:
             lines.append(f"{NOT_BYPASSABLE}: {', '.join(hard)}")
@@ -647,20 +639,29 @@ def _hit(code: str, detail: Mapping[str, object]) -> Hit:
 
 
 class Checks:
-    """One call's pre-run checks of `space="blockade"` (contracts C1): bypassable hits are
-    recorded, and `close` raises them, or returns them when the emulator is unverified."""
+    """One call's pre-run checks (contracts C1; 6c-2 §1.1): bypassable hits are recorded, and
+    `close` raises them, or returns them when the emulator is unverified.
 
-    def __init__(self, allow_unverified: bool) -> None:
+    `eager` (the full space's, 6c-2 audit M1): a strict `Checks` raises a bypassable hit at
+    once, with the type and text `refuse` gives it, so a strict call stops where it stopped
+    before 6c-2. An unverified one records it either way. `space="blockade"` keeps
+    `eager=False`: every hit first, then one error at `close`."""
+
+    def __init__(self, allow_unverified: bool, eager: bool = False) -> None:
         self._allow = bool(allow_unverified)
+        self._eager = bool(eager)
         self._hits: list[Hit] = []
         self._closed = False
 
     def hit(self, code: str, **detail: object) -> None:
         """Records a bypassable code (the site then continues), or raises at once for a hard
-        one, listing it first and then every hit recorded so far."""
+        one, listing it first and then every hit recorded so far. An eager strict `Checks`
+        raises a bypassable one at once too, alone."""
         if not REFUSALS[code].bypassable:
             self.fail(code, **detail)
         self._open()
+        if self._eager and not self._allow:
+            raise _error([_hit(code, detail)], False)
         self._hits.append(_hit(code, detail))
 
     def fail(self, code: str, **detail: object) -> NoReturn:
@@ -669,6 +670,16 @@ class Checks:
         if REFUSALS[code].bypassable:
             raise RuntimeError(f"internal: {code} is bypassable; it goes through Checks.hit")
         raise _error([_hit(code, detail), *self._hits], self._allow)
+
+    def replay(self, hits: Sequence[Hit]) -> None:
+        """`hit` once for each of `hits`, in order: the construction's stored hits, replayed
+        into each call (6c-2 §1.4)."""
+        for stored in hits:
+            self.hit(stored.code, **stored.detail)
+
+    def recorded(self) -> tuple[Hit, ...]:
+        """The hits recorded so far, before or after `close`."""
+        return tuple(self._hits)
 
     def close(self) -> tuple[Hit, ...]:
         """No hits: (). Hits: one error listing them all, or, when the emulator is unverified,
@@ -685,6 +696,35 @@ class Checks:
             raise RuntimeError("internal: check after close")
 
 
+@dataclass(frozen=True)
+class Accepted:
+    """The engine's gate (6c-2 §1.1): the codes one call bypassed, never the flag. The front
+    end builds it from `Checks.close()`'s return; the engine re-checks every one of its sites
+    against it, so a hit the front end missed still refuses."""
+
+    codes: frozenset[str] = frozenset()
+
+    @classmethod
+    def of(cls, hits: Sequence[Hit]) -> "Accepted":
+        """The codes of `hits` (`Checks.close()`'s return)."""
+        return cls(frozenset(hit.code for hit in hits))
+
+    def hit(self, code: str, **detail: object) -> None:
+        """Returns for a code this call bypassed; raises any other as `refuse` would."""
+        if code in self.codes:
+            return
+        raise _error([_hit(code, detail)], False)
+
+
+STRICT = Accepted()
+"""The engine's default gate: it accepts nothing, so a direct engine call refuses as before
+6c-2."""
+
+Gate = Checks | Accepted
+"""What a check site of the five full-space codes takes (6c-2 §1.1): the call's `Checks` in the
+front end, an `Accepted` in the engine."""
+
+
 def refuse(code: str, **detail: object) -> NoReturn:
     """Raises a hard code where no `Checks` collects (construction, the engines, a backward
     pass). Never a bypassable code."""
@@ -696,7 +736,7 @@ def refuse(code: str, **detail: object) -> NoReturn:
 @contextlib.contextmanager
 def through(unverified: bool) -> Iterator[None]:
     """Around an unverified emulator's construction and calls: a refusal raised inside names
-    the codes `unverified=` can't open (deferred ones with their note)."""
+    the codes `unverified=` can't open."""
     try:
         yield
     except Refused as error:

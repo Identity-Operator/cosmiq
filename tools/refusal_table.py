@@ -83,8 +83,6 @@ REFUSES = {
 
 
 def bypassable(refusal: Refusal) -> str:
-    if refusal.deferred:
-        return "not yet (6c-2)"
     return "yes" if refusal.bypassable else "no"
 
 

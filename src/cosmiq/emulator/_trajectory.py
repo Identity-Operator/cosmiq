@@ -37,7 +37,7 @@ from typing import cast
 import torch
 from torch.utils.checkpoint import checkpoint
 
-from cosmiq._errors import FormatError, refuse
+from cosmiq._errors import STRICT, Accepted, FormatError, Gate, refuse
 from cosmiq.emulator import _density, _kron, _split
 from cosmiq.emulator._contracts import (
     DEPHASING,
@@ -66,24 +66,26 @@ Events = dict[int, list[tuple[int, int, int]]]
 """Boundary k → (row, atom, kind), in the record's order."""
 
 
-def check_options(options: EngineOptions) -> None:
+def check_options(options: EngineOptions, gate: Gate = STRICT) -> None:
     """FormatError for the options `gradient="trajectory"` doesn't take: order 4 (the record
     pass and the replay are tested at Strang only) and complex64 (tested on CPU only, in
-    complex128)."""
+    complex128; a `gate.hit`, 6c-2: the emulator's construction records it under
+    `unverified=`, and the engine's `Accepted` lets it through only for such an emulator's
+    calls)."""
     if options.gradient != "trajectory":
         return
     if options.order == 4:
         refuse("TRAJ_ORDER4")
     if options.precision == "single":
-        refuse("TRAJ_C64")
+        gate.hit("TRAJ_C64")
 
 
-def check(problem: Problem) -> None:
+def check(problem: Problem, gate: Accepted = STRICT) -> None:
     """FormatError unless an open problem with inputs that require grad, on split and torch
     (`_engine._check_open` refuses the rest), can take the trajectory gradient: N ≤
-    `MAX_ATOMS`, with its record."""
+    `MAX_ATOMS` (unless `gate` accepts TRAJ_SIZE, 6c-2), with its record."""
     if problem.n_atoms > MAX_ATOMS:
-        refuse("TRAJ_SIZE", limit=MAX_ATOMS, what="problem", atoms=problem.n_atoms)
+        gate.hit("TRAJ_SIZE", limit=MAX_ATOMS, what="problem", atoms=problem.n_atoms)
     if problem.record is None:
         raise FormatError(
             "gradient='trajectory' needs the problem's Record, which its callback fills (the"

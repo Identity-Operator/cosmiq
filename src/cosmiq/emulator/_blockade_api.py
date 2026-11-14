@@ -55,7 +55,7 @@ from cosmiq.emulator._observables import (
     _Projector,
     refuse_large,
 )
-from cosmiq.emulator._report import EmulationReport
+from cosmiq.emulator._report import UNVERIFIED_NOTE, EmulationReport
 from cosmiq.results import GROUND, RYDBERG, Shots
 
 if TYPE_CHECKING:
@@ -70,10 +70,6 @@ DENSITY_ONLY = (
 NO_ESTIMATE = (
     "no error estimate: space='blockade' shows none (round 5's P4 found the self-check isn't a "
     "bound, D64); its accuracy is the tested cell's, in docs/emulator.md"
-)
-UNVERIFIED_NOTE = (
-    "no accuracy claim (unverified): this call bypassed refusals through unverified=, so no "
-    "tested cell covers it"
 )
 MAX_MEMORY_NOTE = "max_memory= not applied: the guard is for bypassing calls only"
 """A tested call through an unverified emulator with max_memory= (D75, re-check N1)."""

@@ -1,5 +1,6 @@
-"""The refusal registry and its helpers (Stage 6c-1, contracts C1-C4): the codes, kinds and
-numbers; `Checks`, `refuse` and the errors they raise; the docs table against the registry."""
+"""The refusal registry and its helpers (Stage 6c-1, contracts C1-C4; Stage 6c-2 §1.1): the
+codes, kinds and numbers; `Checks` (eager or not), `Accepted`, `refuse` and the errors they
+raise; the docs table against the registry."""
 
 import pickle
 import re
@@ -11,8 +12,9 @@ import cosmiq as cq
 from cosmiq import CapabilityError, FormatError
 from cosmiq._errors import (
     CODE_PATTERN,
-    DEFERRED_NOTE,
     REFUSALS,
+    STRICT,
+    Accepted,
     CapabilityRefusal,
     Checks,
     FormatRefusal,
@@ -27,9 +29,9 @@ from cosmiq._errors import (
     through,
 )
 
-DEFERRED = {"DM_SIZE", "DM_GRAD_SIZE", "TRAJ_SIZE", "TRAJ_C64", "ENG_CPU"}
-"""contracts C12: UNTESTED, hard until 6c-2."""
-BYPASSABLE = {
+FULL = {"DM_SIZE", "DM_GRAD_SIZE", "TRAJ_SIZE", "TRAJ_C64", "ENG_CPU"}
+"""6c-2: the full space's five codes the hatch opens, and nothing else there."""
+BLOCKADE = {
     "BLK_SIZE",
     "BLK_CELL",
     "BLK_UNRUN",
@@ -44,7 +46,8 @@ BYPASSABLE = {
     "BLK_C6",
     "BLK_READOUT_CUDA",
 }
-"""contracts C3.1: what the hatch opens in 6c-1, and nothing else."""
+"""contracts C3.1: what the hatch opens in the blockade space (6c-1), and nothing else."""
+BYPASSABLE = BLOCKADE | FULL
 KINDS = {
     "BLK_REGISTER": "NOT_IMPLEMENTED",
     "BLK_BAND": "NOT_IMPLEMENTED",
@@ -166,11 +169,11 @@ def test_failed_iff_measured_and_rule() -> None:
     assert (tri.measured, tri.rule) == (1.0022708198137997e-3, 1e-3)
 
 
-def test_deferred_only_on_the_five_codes() -> None:
-    assert {code for code, r in REFUSALS.items() if r.deferred} == DEFERRED
-    for code in DEFERRED:
+def test_the_full_space_opens_its_five_untested_codes() -> None:
+    for code in FULL:
         assert REFUSALS[code].kind == "UNTESTED"
-        assert not REFUSALS[code].bypassable
+        assert REFUSALS[code].bypassable
+    assert not hasattr(REFUSALS["DM_SIZE"], "deferred")  # no code is deferred after 6c-2
 
 
 def test_every_hard_alternative_names_the_contracts() -> None:
@@ -214,10 +217,7 @@ def test_the_docs_table_is_the_registry() -> None:
     for code, (kind, bypassable) in rows.items():
         refusal = REFUSALS[code]
         assert kind == refusal.kind, code
-        if refusal.deferred:
-            assert bypassable == "not yet (6c-2)", code
-        else:
-            assert bypassable == ("yes" if refusal.bypassable else "no"), code
+        assert bypassable == ("yes" if refusal.bypassable else "no"), code
 
 
 # --- the lines and the errors (contracts C1) -------------------------------------------------
@@ -244,10 +244,10 @@ def test_a_line_per_kind() -> None:
     ).startswith(
         "[BLK_BAND] this register of 1 atoms (nearest neighbours 5.300 µm; the 5.15-5.45 µm band"
     )
-    deferred = Hit("ENG_CPU", {"what": "w", "device": "cuda"})
-    assert DEFERRED_NOTE not in line(deferred)
-    assert line(deferred, flagged=True).endswith(f"; {DEFERRED_NOTE}")
-    assert line(deferred).count("fix:") == 1  # an UNTESTED code's alternative isn't added
+    untested = Hit("ENG_CPU", {"what": "w", "device": "cuda"})
+    assert line(untested) == (
+        "[ENG_CPU] w is tested on CPU only, not on cuda; fix: run it on the CPU (device='cpu')"
+    )  # an UNTESTED code's alternative isn't added
     own = line(Hit("ENG_MEMORY", {"why": "one trajectory", "fix": "fewer atoms"}))
     assert own == "[ENG_MEMORY] one trajectory; fix: fewer atoms"  # a site's own (audit m5)
 
@@ -353,23 +353,81 @@ def test_the_raised_type_is_the_first_hard_hits() -> None:
 
 def test_through_an_unverified_emulator_an_error_names_what_it_cant_open() -> None:
     with pytest.raises(FormatRefusal) as info, through(True):
-        refuse("DM_SIZE", limit=12, mib=256.0, atoms=13)
+        refuse("DM_C64")
     lines = str(info.value).splitlines()
-    assert lines[0].endswith(f"this problem has 13; {DEFERRED_NOTE}")
-    assert lines[1] == "not bypassable by unverified=: DM_SIZE"
+    assert lines == [
+        "[DM_C64] method='density_matrix' runs in complex128 only (complex64 is untested); fix: "
+        "precision='auto' or 'double'",
+        "not bypassable by unverified=: DM_C64",
+    ]
     with pytest.raises(FormatRefusal) as strict, through(False):
-        refuse("DM_SIZE", limit=12, mib=256.0, atoms=13)
-    assert DEFERRED_NOTE not in str(strict.value)
+        refuse("DM_C64")
+    assert str(strict.value) == lines[0]
     with pytest.raises(ValueError, match="other"), through(True):
         raise ValueError("other")  # not a refusal: untouched
     error = strict.value
-    error._add("this call had bypassed: BLK_SIZE")
-    assert str(error).splitlines()[-1] == "this call had bypassed: BLK_SIZE"
+    error._add("this call had bypassed: DM_SIZE")
+    assert str(error).splitlines()[-1] == "this call had bypassed: DM_SIZE"
     error._flag()
     assert str(error).splitlines()[-2:] == [
-        "not bypassable by unverified=: DM_SIZE",
-        "this call had bypassed: BLK_SIZE",
+        "not bypassable by unverified=: DM_C64",
+        "this call had bypassed: DM_SIZE",
     ]
+
+
+# --- the gates of the full space (6c-2 §1.1) -------------------------------------------------
+
+DM_SIZE = {"limit": 12, "mib": 256.0, "atoms": 13}
+DM_SIZE_TEXT = (
+    "[DM_SIZE] method='density_matrix' takes at most 12 atoms (rho is 256 MiB a row there); "
+    "this problem has 13"
+)
+
+
+def test_an_eager_strict_check_raises_a_bypassable_hit_at_once_as_refuse_did() -> None:
+    checks = Checks(allow_unverified=False, eager=True)
+    with pytest.raises(FormatRefusal) as info:
+        checks.hit("DM_SIZE", **DM_SIZE)
+    assert (type(info.value).__name__, str(info.value)) == ("FormatRefusal", DM_SIZE_TEXT)
+    assert info.value.codes == ("DM_SIZE",)
+    assert checks.recorded() == ()
+    assert checks.close() == ()
+    lazy = Checks(allow_unverified=False)  # blockade's: every hit first
+    lazy.hit("DM_SIZE", **DM_SIZE)
+    assert [hit.code for hit in lazy.recorded()] == ["DM_SIZE"]
+    with pytest.raises(FormatRefusal):
+        lazy.close()
+
+
+def test_an_eager_unverified_check_records_and_replays() -> None:
+    checks = Checks(allow_unverified=True, eager=True)
+    stored = (Hit("TRAJ_C64", {}),)
+    checks.replay(stored)
+    checks.hit("DM_SIZE", **DM_SIZE)
+    assert [hit.code for hit in checks.recorded()] == ["TRAJ_C64", "DM_SIZE"]
+    hits = checks.close()
+    assert hits == checks.recorded()
+    assert dict(hits[1].detail) == DM_SIZE
+    checks.replay(())  # nothing to replay: no check, so no "check after close"
+    with pytest.raises(FormatRefusal):  # a strict replay raises at its first hit
+        Checks(allow_unverified=False, eager=True).replay(stored)
+    with pytest.raises(CapabilityRefusal) as hard:  # a hard code raises at once, eager or not
+        Checks(allow_unverified=True, eager=True).fail("BLK_STATE")
+    assert hard.value.codes == ("BLK_STATE",)
+
+
+def test_accepted_lets_through_only_its_codes() -> None:
+    hits = (Hit("DM_SIZE", DM_SIZE), Hit("DM_SIZE", DM_SIZE), Hit("ENG_CPU", {}))
+    accepted = Accepted.of(hits)
+    assert accepted.codes == frozenset({"DM_SIZE", "ENG_CPU"})
+    accepted.hit("DM_SIZE", **DM_SIZE)
+    with pytest.raises(FormatRefusal) as info:
+        accepted.hit("TRAJ_C64")
+    assert info.value.codes == ("TRAJ_C64",)
+    assert STRICT == Accepted() == Accepted.of(())
+    with pytest.raises(FormatRefusal) as strict:
+        STRICT.hit("DM_SIZE", **DM_SIZE)
+    assert str(strict.value) == DM_SIZE_TEXT
 
 
 def test_the_warning_lists_what_was_bypassed() -> None:

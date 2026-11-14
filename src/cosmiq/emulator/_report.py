@@ -16,6 +16,12 @@ from cosmiq.emulator._contracts import EngineInfo
 
 _N = TypeVar("_N", int, float)
 
+UNVERIFIED_NOTE = (
+    "no accuracy claim (unverified): this call bypassed refusals through unverified=, so no "
+    "tested cell covers it"
+)
+"""The note of a report whose call bypassed a refusal, in either space (6c-2 m4)."""
+
 
 @dataclass(frozen=True, eq=False)
 class EmulationReport:

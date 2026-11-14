@@ -13,6 +13,7 @@ import torch
 
 import cosmiq as cq
 from cosmiq import CapabilityError, FormatError, formats
+from cosmiq._errors import STRICT
 from cosmiq._wire import ScheduleData
 from cosmiq.devices import get
 from cosmiq.emulator import (
@@ -679,8 +680,8 @@ def test_a_checkpointed_chunk_recomputes_with_its_first_forwards_steps(
     controls: list[int] = []
     evolve, control = _engine.evolve, _split.control
 
-    def evolve_spy(problem: Any, options: Any = None) -> Any:
-        evolution = evolve(problem, options)
+    def evolve_spy(problem: Any, options: Any = None, gate: Any = STRICT) -> Any:
+        evolution = evolve(problem, options, gate)
         chunk = tuple(float(t.detach().sum()) for t in (problem.omega, problem.detuning))
         calls.append((chunk, options, evolution.info))
         return evolution

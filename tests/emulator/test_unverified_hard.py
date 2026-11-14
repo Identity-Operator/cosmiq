@@ -1,7 +1,9 @@
-"""Hard stays hard (Stage 6c-1, contracts C2-C3, exit 3): through an unverified emulator, every
-code `unverified=` doesn't open still raises, names its fix where contracts C3 gives one, and
-says it isn't bypassable (the deferred full-space codes: "not yet ... (planned for 6c-2)"). The
-argument checks (MISUSE) raise the same with and without the flag.
+"""Hard stays hard (Stage 6c-1, contracts C2-C3, exit 3; rerun by Stage 6c-2, exit 2f): through an
+unverified emulator, every code `unverified=` doesn't open still raises, names its fix where
+contracts C3 gives one, and says it isn't bypassable. The full space's five bypassable codes
+(DM_SIZE, DM_GRAD_SIZE, TRAJ_SIZE, TRAJ_C64, ENG_CPU) left this list in 6c-2: they're
+test_unverified_full.py's. The argument checks (MISUSE) raise the same with and without the
+flag.
 
 Most codes are met through `Emulator(..., unverified=...)`. A few sit where no call of an
 emulator reaches them on a CPU box (a CUDA-only check, an engine option the emulator doesn't
@@ -18,7 +20,7 @@ import torch
 
 import cosmiq as cq
 from cosmiq import UnverifiedWarning
-from cosmiq._errors import DEFERRED_NOTE, NOT_BYPASSABLE, REFUSALS, Refused, through
+from cosmiq._errors import NOT_BYPASSABLE, REFUSALS, Refused, through
 from cosmiq.devices import get
 from cosmiq.emulator import (
     Emulator,
@@ -229,21 +231,6 @@ HARD: list[tuple[str, Callable[[pytest.MonkeyPatch], Callable[[], Any]]]] = [
     ("BLK_DT_GRID", plain(lambda: blockade().run(chain(8), spec=REF, dt=0.03))),
     ("BLK_FRAME", frame_unconverged),
     ("BLK_MEMORY", plain(lambda: blockade(max_memory=10**6).run(chain(10), spec=REF))),
-    ("DM_SIZE", plain(lambda: full(method="density_matrix").run(short(13), spec=REF))),
-    (
-        "DM_GRAD_SIZE",
-        plain(
-            lambda: full(method="density_matrix").run(
-                short(11, grad=True), spec=REF, observables=[density()]
-            )
-        ),
-    ),
-    (
-        "TRAJ_SIZE",
-        plain(lambda: full(gradient="trajectory").run(short(7), spec=REF, noise="hardware")),
-    ),
-    ("TRAJ_C64", plain(lambda: full(gradient="trajectory", precision="single"))),
-    ("ENG_CPU", site(lambda: _engine.check_cpu(torch.device("cuda"), "method='density_matrix'"))),
     ("DM_C64", plain(lambda: full(method="density_matrix", precision="single"))),
     ("DM_OPTIONS", plain(lambda: full(method="density_matrix", backend="triton"))),
     (
@@ -355,8 +342,6 @@ def test_a_hard_code_stays_hard(
     if refusal.alternative and refusal.kind != "UNTESTED":
         own = [h.detail["fix"] for h in error.hits if h.code == code and "fix" in h.detail]
         assert f"; fix: {own[0] if own else refusal.alternative}" in text  # a site's own (m5)
-    if refusal.deferred:
-        assert any(line.startswith(f"[{code}]") and line.endswith(DEFERRED_NOTE) for line in lines)
     hard = [c for c in error.codes if not REFUSALS[c].bypassable]
     assert lines[-1] == f"{NOT_BYPASSABLE}: {', '.join(hard)}" or lines[-1].startswith(
         "this call had bypassed:"

@@ -592,7 +592,7 @@ claimed.**
 T3 readout is an exact classical map on bitstrings, checked in round 4 (full SW3, N <= 12).
 Chains run only at the lengths tested here (D67).
 
-## Unverified mode (Stage 6c-1)
+## Unverified mode (Stages 6c-1 and 6c-2)
 
 A refusal for lack of evidence means "not shown to be accurate", not "wrong". If you need to
 run such a cell anyway, for a study of your own, say so on the emulator:
@@ -610,9 +610,10 @@ through an unverified emulator keeps its claim, and reports `verified=True`.
 
 - **What it is:** `Emulator(..., unverified="reason")`, on the object only: a reason of 1 to 500
   characters, read-only afterwards, shown in the emulator's repr. There's no global switch, no
-  context manager and no environment variable. In 6c-1 it bypasses blockade refusals only, and
-  only the UNTESTED and FAILED ones marked "yes" in the table below; every other kind stays
-  hard.
+  context manager and no environment variable. It bypasses only the UNTESTED and FAILED
+  refusals marked "yes" in the table below: the blockade mode's (6c-1), and in the full space the
+  density matrix's and the trajectory gradient's five size, precision and device caps (6c-2).
+  Every other kind stays hard.
 - **What a bypassed call runs.** A family's shape at another size runs on the same blockade
   graph rule (chains, then triangles, then squares, built as `Register.chain`, `.triangular` and
   `.rectangular` build them, at 4.8 µm; kings only with `blockade="kings"`, at its three
@@ -622,6 +623,31 @@ through an unverified emulator keeps its claim, and reports `verified=True`.
   whose gradient would be 0). Another `dt=` must divide 2 µs (`BLK_DT_GRID`); it then sets every
   cell, the phase step's cell included. Another device C6 is used for the couplings, the regime
   check and the engine, while the programs are still matched against the tested constants.
+- **What a bypassed full-space call runs (6c-2).** No new engine code: the code that runs the
+  tested sizes runs the request as asked.
+  - `DM_SIZE` (the density matrix above 12 atoms) and `DM_GRAD_SIZE` (its gradients, or `vjp`,
+    above 10): the same engine on 2N atoms. ρ takes 16·4^N bytes a row (1 GiB at 13 atoms), and
+    a gradient is autograd checkpointed per cell, as at 10 atoms or fewer. A `vjp` above 10
+    atoms meets `DM_GRAD_SIZE` twice, at its own check and at the run's: the warning shows both
+    lines and the report lists the code once.
+  - `TRAJ_SIZE` (the trajectory gradient above 6 atoms): the record pass and its replay, as at 6
+    or fewer. Its ceiling is `TRAJ_CHUNK`, which stays hard: the batch's B·K rows must fit one
+    chunk.
+  - `TRAJ_C64` (the trajectory gradient in complex64): the record pass and the replay in
+    complex64 (the report's `dtype` says so); `ENG_TOL_FLOOR` stays hard at complex64's floor.
+  - `ENG_CPU` (the density matrix, or the trajectory gradient, off the CPU): the density matrix
+    runs there in complex128, as it always does. The trajectory gradient runs in complex128
+    too under `precision="auto"`, which on CUDA would otherwise pick complex64 (TRAJ_C64's
+    untested case), and the report notes "precision auto: complex128 (the trajectory
+    gradient's tested precision)". `precision="single"` bypasses TRAJ_C64 as well.
+  - **Every call through a TRAJ_SIZE or TRAJ_C64 emulator is labelled, forward calls
+    included.** TRAJ_SIZE is met where its strict refusal is, on any call through a
+    `gradient="trajectory"` emulator above 6 atoms; TRAJ_C64 is met when such an emulator is
+    built with `precision="single"`, stored, and replayed into each of its calls. A forward
+    call takes no trajectory gradient, so this over-discloses, on purpose: a strict emulator
+    stays exactly as it was.
+  - Two codes in one call give one warning that names both. A strict emulator raises the five
+    codes where and as it did before 6c-2: the same type, message and order.
 - **What you get:**
   - one `cq.UnverifiedWarning` per call that bypassed something (a `UserWarning`, so shown by
     default; `warnings.filterwarnings("ignore")` hides it, which is why the rest exists). It
@@ -635,7 +661,8 @@ through an unverified emulator keeps its claim, and reports `verified=True`.
   - `emu.last_report`, the report of the emulator's last successful call (`run`, `forward`,
     `vjp`), for `forward()` users; shared across threads, the last writer wins;
   - `cq.emulator.unverified_bypass_count()`, the number of calls in this process that bypassed
-    a refusal and passed their pre-run checks: it only grows and can't be reset. A forked child
+    a refusal, in either space, and passed their pre-run checks: it only grows and can't be
+    reset. A forked child
     starts from its parent's count at the fork; a spawned one from 0. The Stage 7 runtime reads
     it for a run's status; nothing that decides whether a call runs reads it.
 - **What stays refused, and why:**
@@ -648,9 +675,17 @@ through an unverified emulator keeps its claim, and reports `verified=True`.
   - the jump rule: the subspace drops the norm a phase step leaks out of it (2.5e-3 to 7.3e-3
     in round 3), and the rule caps the estimate of that leak at 1e-4. It is a design rule, not a
     measured break;
-  - every NOT_IMPLEMENTED, INVALID and LIMIT code, whose error names the fix;
-  - the full space's five size, precision and device caps, marked "not yet (6c-2)": they are
-    UNTESTED, but stay hard until 6c-2 (their error says so through an unverified emulator).
+  - every NOT_IMPLEMENTED, INVALID and LIMIT code, whose error names the fix. In the full space
+    that's DM_C64, DM_OPTIONS, TRAJ_ORDER4, TRAJ_SCOPE, TRAJ_CHUNK, TRAJ_DEFERRAL,
+    ENG_KRYLOV_GRAD, ENG_OPEN, NOISE_HW_GRAD, API_STATE_NOISE and API_MPS; ENG_TOL_FLOOR and
+    ENG_CONVERGE; ENG_MEMORY, ENG_NSUB, API_NO_CUDA, DENSE_SIZE and PROBS_LARGE. No code is
+    deferred any more;
+  - a refusal that comes after a bypassed one names it: its error ends with "this call had
+    bypassed: <codes>". One that comes before the call's point of record (a hard pre-run code,
+    or `ENG_MEMORY` sizing the chunks) leaves the count as it is; one in the run itself
+    (`ENG_TOL_FLOOR`, `ENG_MEMORY` in the engine, `ENG_NSUB`, ...) comes after the warning and
+    the count. A refusal in a later backward pass (a checkpoint's recompute) happens outside the
+    call and doesn't name the codes.
 - **Where it's refused:** a job carries no `unverified=` and its results no provenance, so
   remote sessions, `cq.remote.local()`, a run's `emulator=`, and the `cosmiq.remote` PennyLane
   device refuse an unverified emulator (`RemoteError`, code `unverified_local_only`); the local
@@ -658,8 +693,13 @@ through an unverified emulator keeps its claim, and reports `verified=True`.
   `[GE_UNVERIFIED]`), since their results carry no report; a vQPU session takes no `emulator=`
   at all; and Stage 7's rehearsal (`train.local(rehearse=...)`, not built yet) is to refuse it
   with `REHEARSAL_UNVERIFIED`.
-- **CUDA execution under the hatch was not run.** The CUDA codes are bypassed by the same code
-  path, checked on the CPU with the device check mocked.
+- **CUDA execution under the hatch was not run,** in either space: the blockade mode's CUDA
+  codes, and `ENG_CPU` (the density matrix and the trajectory gradient off the CPU), are
+  bypassed by the code paths the CPU runs, checked on the CPU with the device mocked. TRAJ_C64
+  on CUDA wasn't run either.
+- **The full space's memory guard is `ENG_MEMORY`,** on every call, tested or bypassed, as before
+  6c-2, and `max_memory=` keeps its meaning there. Above the tested sizes the estimate is the
+  only thing between a bypassed call and the system's out-of-memory kill. EXIT_M_PARAGRAPH
 
 #### The refusal codes
 
@@ -702,11 +742,11 @@ Every refusal the emulator raises on purpose has a code (generated from the regi
 | `BLK_DT_GRID` | INVALID | no | under unverified=, a dt that doesn't divide 2 µs | fix: a dt that divides 2 µs |
 | `BLK_FRAME` | INVALID | no | a frame series that doesn't converge | fix: space='full' |
 | `BLK_MEMORY` | LIMIT | no | an estimate above the memory budget | fix: max_memory=, a smaller register or a bigger machine |
-| `DM_SIZE` | UNTESTED | not yet (6c-2) | density matrix forward above 12 atoms |  |
-| `DM_GRAD_SIZE` | UNTESTED | not yet (6c-2) | density matrix gradients or vjp above 10 atoms |  |
-| `TRAJ_SIZE` | UNTESTED | not yet (6c-2) | the trajectory gradient above 6 atoms |  |
-| `TRAJ_C64` | UNTESTED | not yet (6c-2) | the trajectory gradient in complex64 |  |
-| `ENG_CPU` | UNTESTED | not yet (6c-2) | density matrix or trajectory gradient off the CPU | fix: device='cpu' |
+| `DM_SIZE` | UNTESTED | yes | density matrix forward above 12 atoms |  |
+| `DM_GRAD_SIZE` | UNTESTED | yes | density matrix gradients or vjp above 10 atoms |  |
+| `TRAJ_SIZE` | UNTESTED | yes | the trajectory gradient above 6 atoms |  |
+| `TRAJ_C64` | UNTESTED | yes | the trajectory gradient in complex64 |  |
+| `ENG_CPU` | UNTESTED | yes | density matrix or trajectory gradient off the CPU | fix: device='cpu' |
 | `DM_C64` | NOT_IMPLEMENTED | no | density matrix in complex64 | fix: precision='auto' or 'double' |
 | `DM_OPTIONS` | NOT_IMPLEMENTED | no | density matrix with triton, order 4, adjoint or checkpoint, keep_state |  |
 | `TRAJ_ORDER4` | NOT_IMPLEMENTED | no | order 4 with the trajectory gradient |  |
@@ -732,8 +772,9 @@ Every refusal the emulator raises on purpose has a code (generated from the regi
 
 #### The memory guard
 
-A call that bypassed a refusal meets a memory limit of its own (N1, `_blockade_memory`); a
-tested call, strict or through an unverified emulator, doesn't meet it and runs as in 6b (D75).
+In `space="blockade"`, a call that bypassed a refusal meets a memory limit of its own (N1,
+`_blockade_memory`; the full space's is `ENG_MEMORY`, above); a tested call, strict or through
+an unverified emulator, doesn't meet it and runs as in 6b (D75).
 Before anything of the subspace's size is allocated, the guard counts the subspace exactly (the
 independent sets of the blockade graph, and from them every size the build makes) without
 building a key, and estimates the call's bytes as a sum of bounds: the persistent structure,
