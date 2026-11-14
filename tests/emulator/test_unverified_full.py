@@ -87,6 +87,14 @@ def short(n: int, omega: Any = 3.0) -> cq.Schedule:
     return cq.Schedule.from_drive(cq.Register.chain(n, 8.0), cq.Drive(drive, None))
 
 
+def brief(n: int) -> cq.Schedule:
+    """Exit M's N = 13 forward cell as an emulator program (the lead's amendment to 2a's DM_SIZE
+    row, 14 Nov): n atoms at 8 µm, Ω = 3 rad/µs and Δ = 1 for 2 cells of the device's 4 ns
+    clock (`short`'s 0.2 µs at dt = 0.1 ran past twice its estimate at 13 atoms)."""
+    drive = cq.GlobalDrive(cq.pwl([0.0, 0.008], [3.0, 3.0]), cq.constant(0.008, 1.0))
+    return cq.Schedule.from_drive(cq.Register.chain(n, 8.0), cq.Drive(drive, None))
+
+
 def with_grad(n: int) -> tuple[cq.Schedule, torch.Tensor]:
     """`short(n)` with Ω a leaf that requires grad, and that leaf."""
     omega = torch.tensor(3.0, dtype=F64, requires_grad=True)
@@ -151,27 +159,21 @@ def finite(tensor: torch.Tensor | None) -> bool:
 
 
 def test_dm_size_runs_every_observable_and_shots() -> None:
-    """N = 13 under density_matrix, one rho row (trajectories=1, audit M3): density,
-    correlation, probabilities and 100 shots."""
+    """N = 13 under density_matrix, one rho row (trajectories=1, audit M3), on exit M's 2-cell
+    program (the lead's amendment): density, correlation, probabilities and 100 shots."""
     emulator = Emulator(method="density_matrix", unverified=REASON)
     observables = [density(), correlation(), probabilities()]
 
     def call(e: Emulator) -> Any:
         return e.run(
-            short(13),
-            spec=REF,
-            dt=0.1,
-            noise="device",
-            trajectories=1,
-            shots=100,
-            observables=observables,
+            brief(13), spec=REF, noise="device", trajectories=1, shots=100, observables=observables
         )
 
     result, warning = bypassed(lambda: call(emulator), "DM_SIZE")
     assert warning.codes == ("DM_SIZE",)
     reported(emulator, result, "DM_SIZE")
     assert result.report.bypassed == ("DM_SIZE",)
-    assert result.report.trajectories == 1
+    assert (result.report.trajectories, result.report.n_cells) == (1, 2)
     assert result.expectations["density"].shape == (1, 13)
     assert result.expectations["correlation"].shape == (1, 13, 13)
     assert result.expectations["probabilities"].shape == (1, 1 << 13)
