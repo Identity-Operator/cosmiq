@@ -3,7 +3,7 @@
 Build it (the docs group, every extra, warnings as errors; the tutorials run at each build):
 
     uv sync --extra pennylane --extra qiskit --extra qec --group docs
-    uv run sphinx-build -W --keep-going -b html docs docs/_build/html
+    uv run sphinx-build -W --keep-going -b html -d docs/_build/doctrees docs docs/_build/html
     uv run python docs/_ext/check_links.py docs/_build/html
 
 The site's sources are docs/*.md (used as they are), the pages written for the site, and the

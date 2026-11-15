@@ -116,8 +116,9 @@ qec-check = ["scipy>=1.11; sys_platform != 'darwin' or platform_machine != 'x86_
 # tool's licence, as its own package metadata gives it (checked on the build box, 15 Nov 2026):
 # Sphinx BSD-2-Clause (autodoc, autosummary, napoleon, intersphinx and mathjax are Sphinx's);
 # myst-nb BSD-3-Clause, which brings myst-parser (MIT) and runs the tutorials through ipykernel
-# (BSD-3-Clause); jupytext MIT; pydata-sphinx-theme BSD-3-Clause; sphinx-copybutton MIT; reno
-# Apache-2.0 (also in dev).
+# (BSD-3-Clause); jupytext MIT; pydata-sphinx-theme BSD (its classifier names no clause count);
+# sphinx-copybutton MIT; reno Apache-2.0 (also in dev). The 53 packages they add to the lock are
+# Apache-2.0, BSD, MIT, ISC or 0BSD by their own metadata.
 docs = [
   "sphinx>=8.1",
   "myst-nb>=1.2",

@@ -43,6 +43,8 @@ def check(root: Path) -> tuple[int, int, list[str]]:
     problems: list[str] = []
     internal = external = 0
     for html in sorted(root.rglob("*.html")):
+        if html.relative_to(root).parts[0] == "_static":
+            continue  # the theme's own assets (a Jinja macro file among them), not pages
         for tag, link in parse(html, cache).links:
             parts = urlsplit(link)
             if parts.scheme or link.startswith("//"):

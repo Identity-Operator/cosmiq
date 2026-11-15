@@ -332,8 +332,14 @@ def class_members(dotted: str, wanted: list[str]) -> list[str]:
 
 
 def module_page(
-    module: str, page: dict[str, Any], modules: dict[str, Any], entries: dict[str, str]
+    module: str,
+    page: dict[str, Any],
+    modules: dict[str, Any],
+    entries: dict[str, str],
+    indexed: set[int],
 ) -> str:
+    """One module's page. An object a page before this one documented (`cq.Emulator` is
+    `cosmiq.emulator.Emulator`) is documented again here with :no-index:."""
     names: dict[str, str] = page["names"]
     groups: dict[str, list[str]] = {"Submodules": [], "Classes": [], "Functions": [], "Values": []}
     for name, kind in names.items():
@@ -362,7 +368,7 @@ def module_page(
     listed = [f"{module}.{n}" for g in groups.values() for n in g]
     if listed:
         lines += [".. autosummary::", "   :nosignatures:", ""]
-        lines += [f"   {dotted}" for dotted in listed]
+        lines += [f"   {dotted[len(module) + 1 :]}" for dotted in listed]
         lines.append("")
     for group, members in groups.items():
         if not members:
@@ -375,16 +381,20 @@ def module_page(
             continue
         for name in members:
             dotted = f"{module}.{name}"
+            again = []
+            if group != "Values":
+                again = ["   :no-index:"] if id(resolve(dotted)) in indexed else []
+                indexed.add(id(resolve(dotted)))
             if group == "Classes":
                 wanted = class_members(dotted, page["members"].get(name, []))
-                lines.append(f".. autoclass:: {dotted}")
+                lines += [f".. autoclass:: {dotted}", *again]
                 if wanted:
                     lines += [f"   :members: {', '.join(wanted)}", "   :undoc-members:"]
                 else:
                     lines.append("   :no-members:")
                 lines += ["   :show-inheritance:", ""]
             elif group == "Functions":
-                lines += [f".. autofunction:: {dotted}", ""]
+                lines += [f".. autofunction:: {dotted}", *again, ""]
             else:
                 value = resolve(dotted)
                 lines.append(f".. autodata:: {dotted}")
@@ -426,8 +436,10 @@ def write_api_pages(app: Sphinx) -> None:
         if stale.name not in wanted:
             stale.unlink()
     write_if_changed(out / "index.md", "\n".join(index))
-    for module, page in modules.items():
-        write_if_changed(out / f"{module}.md", module_page(module, page, modules, entries))
+    indexed: set[int] = set()
+    for module in sorted(modules):
+        page = module_page(module, modules[module], modules, entries, indexed)
+        write_if_changed(out / f"{module}.md", page)
 
 
 # -- Generated tables -------------------------------------------------------------------------
