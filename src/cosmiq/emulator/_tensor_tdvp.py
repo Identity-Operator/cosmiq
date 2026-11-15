@@ -11,7 +11,7 @@ site 0, and ends it so.
 
 **Local exponentials** are Lanczos (Hochbruck & Lubich 1997), stopped once the residual
 estimate β_m·|[e^{-iτT_m}]_{m,1}| is at most 1e-12, with m <= 40; at m = 40 the run carries on
-up to 1e-9, warned about and reported (the lead's ruling, 14 Nov), and above 1e-9 it is refused
+up to 6.9e-8, warned about and reported (the lead's ruling, 14 Nov), and above it is refused
 (TN_LANCZOS, 8.2 audit m2). No
 reorthogonalisation (as TeNPy's default).
 
@@ -44,11 +44,12 @@ LANCZOS_TOL = 1e-12
 """The Lanczos residual estimate at which a local exponential stops."""
 LANCZOS_MAX = 40
 """The most Lanczos vectors per local exponential."""
-LANCZOS_REFUSE = 1e-9
-"""A stop at m = 40 above this residual is refused (TN_LANCZOS; 8.2 audit m2): about 20 times
-the worst recorded passing stop, 4.38368553219427e-11 (N = 12, r3). Between 1e-12 and this, the
-run warns. A convergence guard: the accuracy claims rest on E2 and E3 at the tested programs,
-not on the residual."""
+LANCZOS_REFUSE = 20 * 3.441643285379835e-09
+"""A stop at m = 40 above this residual is refused (TN_LANCZOS; 8.2 audit m2; the lead's rule):
+20 times the worst recorded passing stop among the graded runs, 3.441643285379835e-09 (class B
+at N = 16, χ = 64, whose E2 difference was 7.161967560675997e-07; review/stage-8-2/retest-n16/).
+Between 1e-12 and this, the run warns. A convergence guard: the accuracy claims rest on E2 and
+E3 at the tested programs, not on the residual."""
 W_MAX = 1e-6
 """The summed discarded weight above which a run raises TN_TRUNCATION."""
 N_SUB = 1
