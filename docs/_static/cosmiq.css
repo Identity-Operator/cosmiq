@@ -2134,3 +2134,39 @@ html body .editthispage a:hover {
   color: var(--io-fg);
   text-decoration: none;
 }
+
+
+/* ── The founder's third review (15 Nov): the page width, the right column, Sphinx leftovers ── */
+
+/* A wider page so the "On this page" column gets room on large screens: 88rem in all, with the
+   right column at 20rem and a clear gap from the article. */
+html body { --pst-sidebar-secondary: 20rem; }
+@media (min-width: 1200px) {
+  .bd-page-width { max-width: 88rem !important; }
+  .bd-sidebar-secondary { min-width: 20rem !important; width: 20rem !important; padding-left: 2.5rem !important; }
+}
+
+/* The right column lists the page's main sections only (h2), like the website's lesson pages; the
+   theme's nested, expanding sub-lists and their code-styled titles are gone. */
+.page-toc .section-nav ul,
+.page-toc .section-nav .section-nav { display: none !important; }
+.page-toc .nav-link code,
+.page-toc .nav-link .pre {
+  background: none !important;
+  border: 0 !important;
+  color: inherit !important;
+  font-family: inherit !important;
+  font-size: inherit !important;
+  font-weight: inherit !important;
+  padding: 0 !important;
+}
+/* No scrollbar track drawn beside the column. */
+.bd-sidebar-secondary,
+.bd-sidebar-secondary .sidebar-secondary-items { scrollbar-width: none; }
+.bd-sidebar-secondary::-webkit-scrollbar,
+.bd-sidebar-secondary .sidebar-secondary-items::-webkit-scrollbar { display: none; }
+
+/* Sphinx leftovers: the breadcrumb trail and the pilcrow anchors beside headings. */
+html body .bd-breadcrumbs,
+html body nav[aria-label="Breadcrumb"] { display: none !important; }
+html body a.headerlink { display: none !important; }
