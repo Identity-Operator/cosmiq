@@ -594,9 +594,12 @@ own remote run (`train.submit(cfg)`, above), with at most `k` of them at once:
 
 ```python
 sw = cq.runtime.sweep(train, [{"lr": 1e-3}, {"lr": 3e-3}, {"lr": 1e-2}], boxes=2, key="lr-scan-1")
-for i, event in sw.events(): ...     # tagged with the point's index; Ctrl+C detaches
-out = sw.results()                   # point order: each the run's result or its error
-sw.runs; sw.pending; sw.stop()       # RemoteRun | None per point; unstarted indices; stop started runs
+for i, event in sw.events():
+    ...  # tagged with the point's index; Ctrl+C detaches
+out = sw.results()  # point order: each the run's result or its error
+sw.runs
+sw.pending
+sw.stop()  # RemoteRun | None per point; unstarted indices; stop started runs
 ```
 
 It's client-side, over `submit`, `events`, `result` and `stop`: no site change, and no pool of

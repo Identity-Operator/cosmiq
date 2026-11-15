@@ -173,7 +173,7 @@ def test_a_real_session_and_a_rehearsed_one_refuse_alike(
     assert site.jobs == {}  # nothing was sent
     with rehearsing(tmp_path, monkeypatch):
         rehearsed = over_the_caps(session(REF))
-        with pytest.raises(RefusedError, match="NOT_IN_V1.*caps .* aren't rehearsed"):
+        with pytest.raises(RefusedError, match=r"NOT_IN_V1.*caps .* aren't rehearsed"):
             session(REF, max_shots=10)  # Q3
     assert real == capped == rehearsed
     rows_error = ("invalid_job", f"{ROWS_TEXT} (invalid_job)")

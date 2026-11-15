@@ -446,7 +446,7 @@ def test_what_a_sweep_refuses_before_anything_is_sent(
         with pytest.raises(RefusedError, match=code):
             sweep(*args, **kwargs)
 
-    with pytest.raises(TypeError, match="a @cq.runtime function"):
+    with pytest.raises(TypeError, match=r"a @cq\.runtime function"):
         sweep(toy.train.function, cfgs(1), boxes=1)  # type: ignore[arg-type]
     cpu = Runtime(toy.train.function, "emu:cpu", 10, ())
     refused("SWEEP_TARGET", cpu, cfgs(1), boxes=1)
