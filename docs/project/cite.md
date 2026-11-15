@@ -5,7 +5,7 @@ used (`cosmiq.__version__`):
 
 ```bibtex
 @software{cosmiq,
-  author  = {{Identity Operator}},
+  author  = {{Identity Quantum Computing}},
   title   = {cosmiq: hybrid quantum-classical algorithms on neutral atoms},
   url     = {https://github.com/Identity-Operator/cosmiq},
   version = {VERSION},

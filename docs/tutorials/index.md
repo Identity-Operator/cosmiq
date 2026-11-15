@@ -2,7 +2,7 @@
 
 Each tutorial is one Python script, `docs/tutorials/<name>.py` in cosmiq's repository, with
 jupytext percent cells (`# %%`). The site runs every one at each build, so its outputs are the
-code's own. On each page, **Open in Code Studio** opens the script in Identity Operator's IDE;
+code's own. On each page, **Open in Code Studio** opens the script in Identity Quantum Computing's IDE;
 **Open in Colab** is the fallback, a notebook generated from the same script. You can also
 download the script, or run it where you installed cosmiq:
 

@@ -65,7 +65,7 @@ for _ in range(5):
 [Your first program](get-started/first-program.md) runs this, and the same gradient from shots,
 at every build of this site.
 
-Made by [Identity Operator](https://identityoperator.com).
+Made by [Identity Quantum Computing](https://identityoperator.com).
 
 ```{toctree}
 :hidden:

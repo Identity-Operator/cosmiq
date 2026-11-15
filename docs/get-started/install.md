@@ -47,7 +47,7 @@ up to Python 3.12. So use Python 3.11 or 3.12: cosmiq then takes PyTorch 2.2 and
 **Windows.** Not tested: cosmiq's CI runs on Linux and macOS only, so nothing is claimed for
 Windows.
 
-**Code Studio.** Identity Operator's Code Studio runs PyTorch 2.8.0 and pydantic 2.11.4, inside
+**Code Studio.** Identity Quantum Computing's Code Studio runs PyTorch 2.8.0 and pydantic 2.11.4, inside
 cosmiq's ranges. The tutorials' "Open in Code Studio" buttons work once cosmiq is live there,
 which comes with the website's release.
 

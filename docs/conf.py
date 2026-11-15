@@ -24,8 +24,8 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE / "_ext"), str(HERE.parent)]  # cosmiq_docs, and tools/ for its tables
 
 project = "cosmiq"
-author = "Identity Operator"
-copyright = "2026, Identity Operator"
+author = "Identity Quantum Computing"
+copyright = "2026 Identity Quantum Computing"
 release = cosmiq.__version__
 version = ".".join(release.split(".")[:2])
 
@@ -129,7 +129,7 @@ html_css_files = [
     "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap",
     "cosmiq.css",
 ]
-# The logo and the icon are Identity Operator's, copied from the website repo (read-only):
+# The logo and the icon are Identity Quantum Computing's, copied from the website repo (read-only):
 # public/logo.png and public/logo-dark.png (the header's light and dark wordmarks),
 # public/logo-footer.png (the always-dark footer's wordmark), and src/app/icon.png as the
 # favicon. The colours in _static/cosmiq.css are its src/app/globals.css tokens.
@@ -152,7 +152,7 @@ html_theme_options = {
     "logo": {
         "image_light": "_static/logo.png",
         "image_dark": "_static/logo-dark.png",
-        "alt_text": "Identity Operator: cosmiq",
+        "alt_text": "Identity Quantum Computing: cosmiq",
         "text": "cosmiq",
     },
     # The website's header: the wordmark; the links; then the version (where the website has its

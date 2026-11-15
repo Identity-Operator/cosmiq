@@ -10,7 +10,7 @@ readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.11"
-authors = [{ name = "Identity Operator" }]
+authors = [{ name = "Identity Quantum Computing" }]
 keywords = ["quantum", "neutral atoms", "rydberg", "hybrid", "quantum machine learning", "pytorch"]
 classifiers = [
   "Development Status :: 3 - Alpha",
