@@ -290,6 +290,17 @@ def test_s4_in_process_a_changed_cfg_under_a_used_key(
 # --- S5: a failing point, and Ctrl+C -----------------------------------------------------------
 
 
+@pytest.fixture
+def ctrl_c() -> Iterator[None]:
+    """SIGINT raising KeyboardInterrupt, as CPython sets it up in a terminal: a process a
+    non-interactive shell starts in the background (a gate box's run) inherits it ignored."""
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+
 def interrupt_after(seconds: float) -> threading.Timer:
     timer = threading.Timer(seconds, lambda: os.kill(os.getpid(), signal.SIGINT))
     timer.start()
@@ -297,7 +308,7 @@ def interrupt_after(seconds: float) -> threading.Timer:
 
 
 def test_s5_a_failing_point_and_ctrl_c_in_events(
-    site: FakeRuntimeSite, worker: Worker, capsys: pytest.CaptureFixture[str]
+    site: FakeRuntimeSite, worker: Worker, capsys: pytest.CaptureFixture[str], ctrl_c: None
 ) -> None:
     points = cfgs(4)
     points[2]["fail"] = True
@@ -328,7 +339,7 @@ def test_s5_a_failing_point_and_ctrl_c_in_events(
 
 
 def test_ctrl_c_in_results_while_a_start_waits_for_the_plan(
-    site: FakeRuntimeSite, worker: Worker, capsys: pytest.CaptureFixture[str]
+    site: FakeRuntimeSite, worker: Worker, capsys: pytest.CaptureFixture[str], ctrl_c: None
 ) -> None:
     site.jobs_at_once = 1
     worker.paused.set()
