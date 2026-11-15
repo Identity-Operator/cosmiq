@@ -10,7 +10,8 @@ kings subgraphs with N = 8-12 in a 4 x 4 frame, the 4 µs sweep, 1,000 shots eac
 
 With COSMIQ_LIBRARY_EXITS=1, the same runs with ref-1's noise ("device"): reported, not
 graded, with the 1,000 shots spread over 20 noise trajectories (50 shots share each draw) for
-cost: one trajectory per shot took over 20 minutes on the gate box."""
+cost: one trajectory per shot took over 20 minutes on the gate box. The shots aren't iid there,
+so its binomial and Fisher p-values are labelled as not a valid test, and it has no pass flags."""
 
 import os
 from fractions import Fraction
@@ -29,6 +30,7 @@ SHOTS = 1000
 SEED = 83003
 ALPHA = 0.01
 NOISY_TRAJECTORIES = 20
+NOT_A_TEST = "not a valid test (shots correlated within trajectories)"
 
 
 def l3_graphs() -> list[tuple[cq.Register, Graph]]:
@@ -110,5 +112,8 @@ def test_l3_mis_on_the_emulator_noise_off() -> None:
 )
 def test_l3_with_ref_1_noise_is_reported() -> None:
     rows = run_l3("device")
+    for row in rows:
+        del row["a_pass"], row["b_pass"]
+        row["p_values"] = NOT_A_TEST
     write("L3-noise-device", rows)
     assert len(rows) == 10  # reported, not graded
