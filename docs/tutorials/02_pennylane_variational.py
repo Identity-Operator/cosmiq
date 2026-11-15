@@ -1,21 +1,23 @@
-"""Tutorial 2: a variational circuit in PennyLane, single-qubit gates around an analog block,
-trained with torch.
+# %% [markdown]
+# # Tutorial 2: a variational circuit in PennyLane
+#
+# Single-qubit gates around an analog block, trained with torch.
+#
+# Four atoms in a chain are close enough that neighbours block each other's excitation. A layer
+# of single-qubit rotations prepares them, a cosmiq drive (a `RydbergEvolution` block) evolves
+# them, and we train both, the rotation angles and the drive's parameters, to put the chain in
+# r g g r: its two ends excited. We'll
+#
+# 1. run the circuit on the PennyLane device "cosmiq.emulator";
+# 2. train it with torch, its gradients exact and computed by the device (cosmiq's adjoint,
+#    through the gates and the block alike: `diff_method="device", device_vjp=True`);
+# 3. estimate the same gradient the way hardware would have to, from shots (SPSA).
+#
+# It needs the extra: `pip install "cosmiq[pennylane]"`. Run it with
+# `python docs/tutorials/02_pennylane_variational.py`; `COSMIQ_TUTORIAL_QUICK=1` shrinks it to a
+# few seconds (CI runs it so: tests/test_tutorials.py).
 
-Four atoms in a chain are close enough that neighbours block each other's excitation. A layer
-of single-qubit rotations prepares them, a cosmiq drive (a `RydbergEvolution` block) evolves
-them, and we train both, the rotation angles and the drive's parameters, to put the chain in
-r g g r: its two ends excited. We'll
-
-1. run the circuit on the PennyLane device "cosmiq.emulator";
-2. train it with torch, its gradients exact and computed by the device (cosmiq's adjoint,
-   through the gates and the block alike: `diff_method="device", device_vjp=True`);
-3. estimate the same gradient the way hardware would have to, from shots (SPSA).
-
-It needs the extra: `pip install "cosmiq[pennylane]"`. Run it with
-`python docs/tutorials/02_pennylane_variational.py`; COSMIQ_TUTORIAL_QUICK=1 shrinks it to a
-few seconds (CI runs it so: tests/test_tutorials.py).
-"""
-
+# %%
 import os
 
 import pennylane as qml
@@ -31,10 +33,14 @@ ATOMS = 4
 TARGET = [1, 0, 0, 1]  # r g g r, atom 0 first
 OMEGA_MAX = 15.0  # rad/µs: inside cosmiq-ref-1's 15.079, on its 0.001 rad/µs grid
 
-# 1. The block. Its drive_fn takes cosmiq's named parameters, as a cq.program's function does.
-# PennyLane owns the values: one tensor, in `names` order. Ω goes through a sigmoid, so no
-# training step can take it past the device's maximum; the detuning sweeps between two values.
+# %% [markdown]
+# ## 1. The block
+#
+# Its drive_fn takes cosmiq's named parameters, as a cq.program's function does. PennyLane owns
+# the values: one tensor, in `names` order. Ω goes through a sigmoid, so no training step can
+# take it past the device's maximum; the detuning sweeps between two values.
 
+# %%
 register = cq.Register.chain(ATOMS, spacing=6.1 * um)
 times = [0.0, 0.2 * us, 1.3 * us, 1.5 * us]
 
@@ -50,11 +56,15 @@ def sweep(p: dict[str, torch.Tensor]) -> cq.GlobalDrive:
 names = ("omega", "start", "stop")
 device = qml.device("cosmiq.emulator", wires=ATOMS, seed=1)  # blocks target cosmiq-ref-1
 
-# 2. The circuit: rotations, the block, and the probability of the target bitstring, read as
-# the expectation of its projector. gradient_kwargs set SPSA for the shot runs of part 3; the
-# exact runs ignore them.
+# %% [markdown]
+# ## 2. The circuit
+#
+# Rotations, the block, and the probability of the target bitstring, read as the expectation of
+# its projector. gradient_kwargs set SPSA for the shot runs of part 3; the exact runs ignore
+# them.
 
 
+# %%
 @qml.qnode(
     device,
     interface="torch",
@@ -76,9 +86,13 @@ with torch.no_grad():
     before = float(circuit(angles, theta))
 print(f"P(rggr) before training: {before:.3f}")
 
-# Train. Each backward() asks the device for the vector-Jacobian product: one more run of the
-# circuit, then the reverse pass through the block's emulation and the gates.
+# %% [markdown]
+# ### Train
+#
+# Each backward() asks the device for the vector-Jacobian product: one more run of the circuit,
+# then the reverse pass through the block's emulation and the gates.
 
+# %%
 optimizer = torch.optim.Adam([{"params": [angles], "lr": 0.1}, {"params": [theta], "lr": 0.5}])
 for step in range(STEPS):
     optimizer.zero_grad()
@@ -94,10 +108,14 @@ omega = OMEGA_MAX * float(torch.sigmoid(trained[0]))
 print(f"P(rggr) after {STEPS} steps: {after:.3f}")
 print(f"Ω = {omega:.3f} rad/µs, sweep {float(trained[1]):.2f} → {float(trained[2]):.2f} rad/µs")
 
-# 3. With shots, the device can't take an exact gradient: it estimates it by SPSA (its seed=
-# fixes every direction and every shot). The same QNode with shots, and the exact gradient to
-# compare it with.
+# %% [markdown]
+# ## 3. With shots
+#
+# With shots, the device can't take an exact gradient: it estimates it by SPSA (its seed= fixes
+# every direction and every shot). The same QNode with shots, and the exact gradient to compare
+# it with.
 
+# %%
 exact_angles = angles.detach().clone().requires_grad_(True)
 exact_theta = theta.detach().clone().requires_grad_(True)
 circuit(exact_angles, exact_theta).backward()

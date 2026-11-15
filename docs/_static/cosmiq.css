@@ -1,0 +1,79 @@
+/* identityoperator.com's colours on the PyData theme. Each value is a token of the website's
+   src/app/globals.css (read-only), named in the comment: light mode from :root, dark from .dark. */
+
+html[data-theme="light"] {
+  --pst-color-primary: #840d0a; /* --primary-rgb 132 13 10 (the brand red) */
+  --pst-color-secondary: #b0140f; /* --primary-light-rgb 176 20 15 */
+  --pst-color-link: #840d0a;
+  --pst-color-link-hover: #5c0907; /* --primary-dark-rgb 92 9 7 */
+  --pst-color-text-base: #111827; /* --fg-rgb 17 24 39 */
+  --pst-color-text-muted: #6b7280; /* --fg-muted-rgb 107 114 128 */
+  --pst-color-background: #ffffff; /* --canvas-rgb */
+  --pst-color-on-background: #ffffff; /* --card-rgb */
+  --pst-color-surface: #f9fafb; /* --canvas-alt-rgb 249 250 251 */
+  --pst-color-border: #e5e7eb; /* --line-rgb 229 231 235 */
+}
+
+html[data-theme="dark"] {
+  --pst-color-primary: #f5281f; /* .dark --primary-rgb 245 40 31 */
+  --pst-color-secondary: #ff3a30; /* .dark --primary-light-rgb 255 58 48 */
+  --pst-color-link: #f5281f;
+  --pst-color-link-hover: #ff3a30;
+  --pst-color-text-base: #e8e8e8; /* .dark --fg-rgb 232 232 232 */
+  --pst-color-text-muted: #949494; /* .dark --fg-muted-rgb 148 148 148 */
+  --pst-color-background: #171717; /* .dark --canvas-rgb 23 23 23 */
+  --pst-color-on-background: #1f1f1f; /* .dark --card-rgb 31 31 31 */
+  --pst-color-surface: #272727; /* .dark --raised-rgb 39 39 39 */
+  --pst-color-border: #363636; /* .dark --line-rgb 54 54 54 */
+}
+
+html {
+  --pst-font-family-base: Inter, system-ui, -apple-system, "Segoe UI", sans-serif; /* the site's sans */
+}
+
+/* The run buttons (D94): Code Studio first and filled, Colab second and outlined. */
+.cosmiq-run,
+.cosmiq-home-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0.75rem 0 1.5rem;
+}
+
+.cosmiq-run a,
+.cosmiq-home-buttons a {
+  border: 1px solid var(--pst-color-primary);
+  border-radius: 0.5rem;
+  padding: 0.35rem 0.85rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.cosmiq-run a.cosmiq-run-studio,
+.cosmiq-home-buttons a.cosmiq-run-studio {
+  background: var(--pst-color-primary);
+  color: #ffffff;
+}
+
+.cosmiq-run a.cosmiq-run-colab,
+.cosmiq-home-buttons a.cosmiq-run-colab {
+  color: var(--pst-color-primary);
+}
+
+.cosmiq-run a.cosmiq-run-file {
+  border-color: var(--pst-color-border);
+  color: var(--pst-color-text-muted);
+  font-weight: 400;
+}
+
+.cosmiq-pitch {
+  font-size: 1.35rem;
+  font-weight: 600;
+}
+
+/* The refusal and claims tables are wide: let them scroll rather than squeeze. */
+.cosmiq-refusals table,
+.bd-article table {
+  display: block;
+  overflow-x: auto;
+}
