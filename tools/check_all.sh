@@ -17,8 +17,9 @@ if ! uv run python -c "import pennylane" >/dev/null 2>&1; then
 fi
 # Qiskit can't be installed there either (numpy >= 2): cosmiq/qiskit/ leaves coverage the same way.
 if ! uv run python -c "import qiskit" >/dev/null 2>&1; then
-  echo "no Qiskit here: cosmiq/qiskit/ is left out of coverage (docs/qiskit.md)"
+  echo "no Qiskit here: cosmiq/qiskit/ and library/_iqp.py are left out of coverage (docs/qiskit.md)"
   export COSMIQ_COVERAGE_OMIT_QISKIT="*/cosmiq/qiskit/*"
+  export COSMIQ_COVERAGE_OMIT_IQP="*/cosmiq/library/_iqp.py"
 fi
 # Nor the qec extra (Stim, networkx): cosmiq/qec/ leaves coverage the same way (docs/qec.md).
 if ! uv run python -c "import stim, networkx" >/dev/null 2>&1; then

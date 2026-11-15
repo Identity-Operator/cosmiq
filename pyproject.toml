@@ -192,6 +192,7 @@ omit = [
   "*/cosmiq/emulator/_triton_kernel.py",
   "${COSMIQ_COVERAGE_OMIT-}",
   "${COSMIQ_COVERAGE_OMIT_QISKIT-}",
+  "${COSMIQ_COVERAGE_OMIT_IQP-}",
   "${COSMIQ_COVERAGE_OMIT_QEC-}",
 ]
 
