@@ -17,8 +17,7 @@ A request is matched in three steps:
    whose test wasn't run, is refused by name (`REFUSED`; on CUDA, `CUDA_REFUSED`), and on CUDA
    a step runs only inside the base program it was tested in (`CUDA_STEP_BASES`).
 
-The numbers are round 5's (its raw records, `bench/stage6b-feasibility-5/programs5.json` and
-`results_box/results/*.json`) and the 6b exits'.
+The numbers are round 5's (its raw records of programs and box results) and the 6b exits'.
 
 **Stage 6c-1** (contracts C1-C3): every refusal here has a registered code and goes through the
 call's `Checks`. A bypassable one (UNTESTED or FAILED: a size outside the table, a cell, a
@@ -218,10 +217,10 @@ F_FREE_OMEGA = frozenset({1, 2, 3})
 F_FREE_DELTA = frozenset({0, 1, 2})
 F_RANGES = {
     # Chains, triangles, squares: min/max over the Q1 pulses' knots (sweep, r1-r3),
-    # bench/stage6b-feasibility-5/refs4q1/q1_*.json and results_box/results/p3fd_square*.json
-    # "theta0", exactly (the tested pulses themselves must pass).
+    # round 5's recorded "theta0" of those pulses, and of its square runs, exactly (the tested
+    # pulses themselves must pass).
     "nearest": ((6.2127201606066995, OMEGA_MAX), (-89.59489001081295, 113.0)),
-    # Kings at (4.8, 3.4): results_box/results/p3fd_kings*.json "theta0" (25.5 is the
+    # Kings at (4.8, 3.4): round 5's recorded kings runs' "theta0" (25.5 is the
     # energy-scaled sweep's last knot).
     "kings": ((1.4007789251102427, 3.4), (-99.21035395202898, 25.5)),
 }
@@ -241,8 +240,8 @@ class Caps:
 
 
 FEATURE_CAPS: Mapping[tuple[str, float], Caps] = {
-    # bench/stage6b-feasibility-5/programs5.json (the GoverOm_min equal the results JSON's),
-    # exactly: set p2, class dev, tri 32 (20 programs).
+    # round 5's recorded programs (their GoverOm_min equal its results'), exactly: set p2,
+    # class dev, tri 32 (20 programs).
     ("tri", SPACING): Caps(
         (-109.28081767806789, 110.81103049219308), 13.895108369684367, 25.329780854399598
     ),

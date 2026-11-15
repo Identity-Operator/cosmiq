@@ -3,8 +3,8 @@ counted without building it, every size the build makes counted exactly or bound
 above the budget refused before anything of the subspace's size is allocated, and every
 allowed 6b CPU cell within a 24 GiB budget. Since D75 the guard meets only a call that
 bypassed a refusal: a tested call, strict or unverified, runs as in 6b. Exit 7c and D75's
-held-out check (the estimate against the measured peak RSS) run on the gate box:
-bench/stage6c/memory_peaks.py."""
+held-out check (the estimate against the measured peak RSS) run on the gate box,
+through a separate memory-peaks script."""
 
 import math
 import os

@@ -1,4 +1,4 @@
-"""The `digital` payload of `cosmiq.job/1` (Stage 8.1b, notes/stage-8-contracts-a.md): one native
+"""The `digital` payload of `cosmiq.job/1` (Stage 8.1b): one native
 circuit, sent **once**, with up to 256 parameter rows that the box binds itself (no Qiskit
 there), and its result's `digital` block.
 

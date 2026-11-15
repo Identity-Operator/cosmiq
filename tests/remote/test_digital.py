@@ -1,4 +1,4 @@
-"""The digital path, remote (Stage 8.1b, notes/stage-8-contracts-a.md): the `digital` payload,
+"""The digital path, remote (Stage 8.1b): the `digital` payload,
 the box's branch, `SamplerV2(session=...)` and `EstimatorV2(session=...)`.
 
 - B1: a 1,000x8 binding is sent unbound, the circuit once per job, in chunks of

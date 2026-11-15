@@ -1,4 +1,4 @@
-"""A vQPU session's caps and the site's request caps (Stage 8.5, notes/stage-8-contracts-b.md
+"""A vQPU session's caps and the site's request caps (Stage 8.5, contracts
 §8.5 S2), against the in-process fake site:
 
 - C1: `_budget.projected_seconds` and `_budget.shots_total` on the site's 400 golden vectors

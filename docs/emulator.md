@@ -727,7 +727,7 @@ Every refusal the emulator raises on purpose has a code (generated from the regi
 | Code | Kind | Bypassable | Refuses | Fix, numbers or record |
 | --- | --- | --- | --- | --- |
 | `BLK_REGISTER` | NOT_IMPLEMENTED | no | a register that isn't a tested family at its tested spacing | fix: space='full' (other registers would need a blockade-graph rule, which isn't designed yet) |
-| `BLK_BAND` | NOT_IMPLEMENTED | no | a register whose nearest spacing is in 5.15-5.45 µm (but kings at 5.2) | stage-6b-feasibility-5.md P4: the largest feature errors anywhere (6.9e-5, 3.2e-4, 0.0096 in its records), cause unknown |
+| `BLK_BAND` | NOT_IMPLEMENTED | no | a register whose nearest spacing is in 5.15-5.45 µm (but kings at 5.2) | round 5's feasibility test P4: the largest feature errors anywhere (6.9e-5, 3.2e-4, 0.0096 in its records), cause unknown |
 | `BLK_SIZE` | UNTESTED | yes | a tested family at a size outside the table | the envelope's CELLS (_blockade_envelope.py) |
 | `BLK_CELL` | UNTESTED | yes | a (family, class) that wasn't tested; kings e or f off (4.8, 3.4) |  |
 | `BLK_UNRUN` | UNTESTED | yes | a cell whose test wasn't run (square 4x6 class f) | D66 |
@@ -754,7 +754,7 @@ Every refusal the emulator raises on purpose has a code (generated from the regi
 | `BLK_NOISE` | NOT_IMPLEMENTED | no | noise='hardware', T0, T1 or T2 in the subspace | fix: NoiseModel.from_spec(spec, include=['spam']) without spam.preparation_error, or noise=None |
 | `BLK_MPS` | NOT_IMPLEMENTED | no | the MPS device | fix: device='cpu' or 'cuda' |
 | `BLK_ATOMS_63` | NOT_IMPLEMENTED | no | more than 63 atoms (int64 keys) |  |
-| `BLK_REGIME` | INVALID | no | min G/(Ω·w) below κ = 10 | fix: a lower Ω or Δ, or space='full'; stage-6-feasibility-4.md Q2 |
+| `BLK_REGIME` | INVALID | no | min G/(Ω·w) below κ = 10 | fix: a lower Ω or Δ, or space='full'; round 4's feasibility test Q2 |
 | `BLK_JUMP` | INVALID | no | a phase step whose leakage estimate is above 1e-4 | fix: a smaller step, or space='full' |
 | `BLK_DT_GRID` | INVALID | no | under unverified=, a dt that doesn't divide 2 µs | fix: a dt that divides 2 µs |
 | `BLK_FRAME` | INVALID | no | a frame series that doesn't converge | fix: space='full' |
@@ -1008,8 +1008,7 @@ Anything else, including other machines and thread counts: not measured. In the 
 step reached m = 40 above the 1e-12 residual (worst 4.38368553219427e-11). The run warned, and
 its report records the worst residual. Their exits passed as shown.
 
-**N = 16 at χ = 64** (revision 2, D95; box 60734414, AMD Ryzen 9 3900X, 2026-11-15; SV tol 1e-7;
-records in the repository's review/stage-8-2/retest-n16/):
+**N = 16 at χ = 64** (revision 2, D95; box 60734414, AMD Ryzen 9 3900X, 2026-11-15; SV tol 1e-7):
 - E2 (1e-4), densities (correlations): sweep 3.9959591191518484e-10 (9.697663783114763e-10),
   r1 1.0239332437489423e-09 (1.0239349923502061e-09), r2 5.874772890379631e-10
   (5.874791209059538e-10), r3 3.094640377288016e-09 (6.781714814718676e-09), class B

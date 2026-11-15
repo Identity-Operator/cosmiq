@@ -1,4 +1,4 @@
-"""Stage 8.6's export-conformance corpus (D87; notes/stage-8-contracts-a.md, 8.6): 12 programs
+"""Stage 8.6's export-conformance corpus (D87): 12 programs
 inside cosmiq-ref-1's limits, N = 1 to 6, fixed before the first run.
 
 What it covers: global Ω and Δ; both of Braket's local-detuning modes ("rewrite" and

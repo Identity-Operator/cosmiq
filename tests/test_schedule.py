@@ -395,7 +395,7 @@ def test_sample_allows_float_noise_in_the_duration() -> None:
     ],
 )
 def test_sample_refuses_breakpoints_off_the_grid(drive: cq.GlobalDrive, message: str) -> None:
-    # A 1 µs pulse with 0.1 µs ramps at dt = 0.25 would lose its ramps (build-sequence.md).
+    # A 1 µs pulse with 0.1 µs ramps at dt = 0.25 would lose its ramps.
     with pytest.raises(FormatError, match=message):
         cq.sample(Schedule.from_drive(PAIR, cq.Drive(drive)), 0.1)
 

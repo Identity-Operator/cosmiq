@@ -1,4 +1,4 @@
-"""Export conformance on Braket (Stage 8.6, D87; notes/stage-8-contracts-a.md, 8.6): X1, and
+"""Export conformance on Braket (Stage 8.6, D87): X1, and
 X3 under X1's rule. Each corpus program (tests/reference/_corpus.py) is exported as a user
 would, `to_braket_ahs(schedule, local_detuning=mode, spec=cosmiq-ref-1)`, so the rewrite is
 re-checked against the device. It is then parsed as `braket.ir.ahs.Program` and run on

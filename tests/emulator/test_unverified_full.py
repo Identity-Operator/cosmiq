@@ -1,8 +1,8 @@
-"""`Emulator(..., unverified=...)` in the full space (Stage 6c-2, notes/stage-6c2-contracts.md,
+"""`Emulator(..., unverified=...)` in the full space (Stage 6c-2,
 exits 2a-2f): DM_SIZE, TRAJ_C64 and ENG_CPU warn, run to a result and are reported; DM_GRAD_SIZE
 and TRAJ_SIZE are held hard by exit M (the memory estimate below the measured peak) and say
 why; strictly each of the five raises exactly as at 99acc36 (the type and text pinned below,
-which `bench/stage6c2/strict_diff.py` checks against a 99acc36 checkout); a held code met after a
+which a strict-diff script checked against a 99acc36 checkout); a held code met after a
 bypassed one names it; a front-end hit patched out at its `_api.py` call site still refuses in
 the engine; tested calls are bitwise the same through an unverified emulator; and a hard refusal
 after a bypass says what the call had bypassed.

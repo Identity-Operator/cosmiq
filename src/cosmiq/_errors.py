@@ -1,5 +1,5 @@
 """cosmiq's exceptions, the structured `Violation` every device check reports, and the
-emulator's refusal registry (Stage 6c-1, notes/stage-6c-contracts.md C1-C3).
+emulator's refusal registry (Stage 6c-1, contracts C1-C3).
 
 **The registry** (`REFUSALS`): every refusal the emulator raises on purpose has a stable code
 and a kind (`Kind`). UNTESTED and FAILED refusals are *bypassable*: an
@@ -123,7 +123,7 @@ NOT_BYPASSABLE = "not bypassable by unverified="
 EXIT_M = "exit M (6c-2): the memory estimate isn't a proven bound above the tested sizes"
 """Why DM_GRAD_SIZE and TRAJ_SIZE are held hard (`Refusal.held`): at 6c-2's exit M the
 torch allocator's peak was above the engine's estimate at density N = 11 with a gradient and at
-the trajectory gradient's N = 10 (notes/stage-6c2-build-report.md), so above their tested sizes
+the trajectory gradient's N = 10 (6c-2's gate run), so above their tested sizes
 nothing would stand between a call and the system's out-of-memory kill (D75(4))."""
 TENSOR_HELD = "no escape hatch for space='tensor' in v0.1"
 """Why space="tensor"'s untested codes (TN_SIZE, TN_GRAD, TN_BOND, TN_DT) are held hard
@@ -184,7 +184,7 @@ _TABLE: tuple[Refusal, ...] = (
         "{tolerance} µm, row by row; rotated or reflected registers don't match",
         CapabilityError,
         record=(
-            "stage-6b-feasibility-5.md P4: the largest feature errors anywhere (6.9e-5, 3.2e-4, "
+            "round 5's feasibility test P4: the largest feature errors anywhere (6.9e-5, 3.2e-4, "
             "0.0096 in its records), cause unknown"
         ),
     ),
@@ -355,7 +355,7 @@ _TABLE: tuple[Refusal, ...] = (
         "(round 4 Q2); the check is necessary, not sufficient (ud9)",
         CapabilityError,
         alternative="a lower Ω or Δ, or space='full'",
-        record="stage-6-feasibility-4.md Q2",
+        record="round 4's feasibility test Q2",
     ),
     Refusal(
         "BLK_JUMP",
@@ -649,7 +649,7 @@ _TABLE: tuple[Refusal, ...] = (
         "Emulator.run",
         FormatError,
     ),
-    # --- the digital path (Stage 8.1a, notes/stage-8-contracts-a.md) ---------------------
+    # --- the digital path (Stage 8.1a) ------------------------------------------------
     Refusal(
         "DIGITAL_SIZE",
         "LIMIT",
@@ -695,7 +695,7 @@ _TABLE: tuple[Refusal, ...] = (
         CapabilityError,
         alternative="device='cosmiq-ref-1' or 'cosmiq-ref-1-ideal'",
     ),
-    # --- the digital path, remote (Stage 8.1b, notes/stage-8-contracts-a.md) --------------
+    # --- the digital path, remote (Stage 8.1b) ----------------------------------------
     Refusal(
         "DIGITAL_TARGET",
         "NOT_IMPLEMENTED",
@@ -704,7 +704,7 @@ _TABLE: tuple[Refusal, ...] = (
         CapabilityError,
         alternative="cq.remote.session('vqpu:cosmiq-ref-1') or cq.remote.local()",
     ),
-    # --- the algorithm library (Stage 8.3, notes/stage-8-contracts-a.md) -------------------
+    # --- the algorithm library (Stage 8.3) --------------------------------------------
     Refusal(
         "LIB_MARGIN",
         "INVALID",
@@ -728,7 +728,7 @@ _TABLE: tuple[Refusal, ...] = (
         CapabilityError,
         alternative="interactions on the register's CZ pairs only",
     ),
-    # --- QEC (Stage 8.4, notes/stage-8-contracts-a.md) ----------------------------------
+    # --- QEC (Stage 8.4) --------------------------------------------------------------
     Refusal(
         "QEC_CODE",
         "NOT_IMPLEMENTED",

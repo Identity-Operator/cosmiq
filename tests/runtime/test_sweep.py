@@ -1,4 +1,4 @@
-"""Sweeps (Stage 8.5, notes/stage-8-contracts-b.md §8.5 S2), against the in-process fake site:
+"""Sweeps (Stage 8.5, contracts §8.5 S2), against the in-process fake site:
 `cq.runtime.sweep(train, cfgs, boxes=k, key=...)`, one 7b remote run per point. The fake's
 worker (here) leases each queued run and ends it with a result made from its cfg.
 

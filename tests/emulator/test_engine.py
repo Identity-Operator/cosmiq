@@ -442,7 +442,7 @@ def test_a_short_single_run_meets_tol_without_notes() -> None:
 
 
 def corner(atoms: int, cells: int, dt: float, seed: int) -> Problem:
-    """The κ check's corner (bench/kappa-check): Ω at the device's limit on a chain at 4 µm,
+    """The κ check's corner (from our κ benchmark): Ω at the device's limit on a chain at 4 µm,
     sub-ns substeps and a random initial state, where complex64's rounding is most of the
     error and `torch-ref`'s ran furthest above `torch-kron`'s κ."""
     g = torch.Generator().manual_seed(seed)

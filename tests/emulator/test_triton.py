@@ -540,8 +540,8 @@ def test_the_trace_kernel_matches_kron(kernel_device: torch.device, atoms: int) 
     assert relative_error(got, expected) <= 1e-12
 
 
-# 1, 2, 2 and 3 groups, K = 8 to 32, B = 1 and 3 (bench/stage6a/kernels/interpret_check.py
-# records the whole grid: N = 3-12, B = 1 and 3).
+# 1, 2, 2 and 3 groups, K = 8 to 32, B = 1 and 3 (6a's interpreter check recorded the whole
+# grid: N = 3-12, B = 1 and 3).
 @pytest.mark.parametrize(("atoms", "batch"), [(3, 3), (7, 1), (10, 3), (12, 1)])
 @pytest.mark.parametrize("scheme", [_split.STRANG, _split.FOURTH], ids=["strang", "order4"])
 @pytest.mark.parametrize("dtype", [C64, C128])

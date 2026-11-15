@@ -1,9 +1,9 @@
 """The blockade fast mode's engine (Stage 6b, contracts §B1): local SW3 at r_c = 2 in the
 blockade subspace, read in the lab frame.
 
-A port of round 4's prototype, `bench/stage6-feasibility-4/sw4.py` (`Geo4`, `Space4`, `Sub4`,
-`cheb4`, `regime`), with round 5's r_c = 2 filter (`bench/stage6b-feasibility-5/run5.py`,
-`g.allowed(2, "euclid", a)`) and its phase-step kick and jump rule (`run5.jump_est`):
+A port of round 4's feasibility prototype (its `Geo4`, `Space4`, `Sub4`, `cheb4` and `regime`),
+with round 5's r_c = 2 filter (`g.allowed(2, "euclid", a)` there) and its phase-step kick and
+jump rule (`jump_est`):
 
 - **P** is the blockade subspace: the configurations with no two excited atoms on a blockade
   edge (the independent sets of the graph). Each P configuration's dressed amplitude evolves

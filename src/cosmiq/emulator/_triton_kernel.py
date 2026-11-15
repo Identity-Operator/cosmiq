@@ -3,7 +3,7 @@ B): only the code that can't run without Triton. Imported only by `_triton.kerne
 `_triton.available()` said Triton ≥ 3 is there; TRITON_INTERPRET=1, when set by then, runs it
 on the CPU. `_triton.launches` plans the passes, `_triton.reduce_launch` the reductions.
 
-From bench/linux/speed/sv_triton.py (ours), with its bug fixed: Triton turns a constexpr
+From our own speed prototype (`sv_triton`), with its bug fixed: Triton turns a constexpr
 expression assigned to a local name into a tensor, so the prototype's `T = 1 << (K + C)`
 couldn't feed `tl.arange`. Here T is a constexpr argument, and every other shape is written
 inline where it's used.

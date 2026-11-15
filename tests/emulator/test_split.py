@@ -567,7 +567,7 @@ def test_torch_ref_reduces_a_piece_at_a_time(monkeypatch: pytest.MonkeyPatch) ->
             assert torch.allclose(acc, expected, rtol=0, atol=1e-12)
 
 
-# --- hard problems (the bench's adversarial set, bench/stage2-cpu/adversarial_honesty.py) ------
+# --- hard problems (the Stage 2 benchmark's adversarial set) --------------------------------
 
 
 # The bench's adversarial bounds: cosmiq-ref-1's limits before D44 (2π·2.5 and 2π·20 MHz),
