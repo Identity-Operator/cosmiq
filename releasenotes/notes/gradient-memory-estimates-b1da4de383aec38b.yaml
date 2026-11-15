@@ -1,0 +1,20 @@
+---
+features:
+  - |
+    ``Emulator(..., unverified="reason")`` now also bypasses the density matrix's gradients (and
+    ``vjp``) above 10 atoms (``DM_GRAD_SIZE``) and the trajectory gradient above 6 atoms
+    (``TRAJ_SIZE``), which 6c-2's exit M had kept refused: their memory estimates were fixed and
+    now cover the measured peak at exit M's cells (docs/emulator.md "Unverified mode"). Such a
+    call warns once, reports ``verified=False`` and is counted, as the other bypasses are. Every
+    call through a ``gradient="trajectory"`` emulator above 6 atoms is labelled, forward calls
+    included. No accuracy claim of any kind applies to such a result, and the estimate isn't
+    claimed as a bound anywhere it wasn't measured.
+fixes:
+  - |
+    The memory estimate of ``method="density_matrix"`` with a gradient now counts rho(T)'s
+    cotangent, which autograd holds while it recomputes the last cell: it was one rho per row
+    short. The trajectory gradient's replay estimate now counts psi(T)'s cotangent, the kron
+    factors of the cell being recomputed and the products they're built from, the state the
+    renormalisation keeps, and the copies the record's events make, sized from the record. Both
+    estimates grow, so ``ENG_MEMORY`` (and the trajectory gradient's one-chunk rule) can refuse a
+    call near the memory budget that ran before.

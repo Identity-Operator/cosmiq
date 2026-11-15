@@ -4,10 +4,10 @@ emulator's refusal registry (Stage 6c-1, contracts C1-C3).
 **The registry** (`REFUSALS`): every refusal the emulator raises on purpose has a stable code
 and a kind (`Kind`). UNTESTED and FAILED refusals are *bypassable*: an
 `Emulator(..., unverified="reason")` warns and runs past them (the blockade codes of contracts
-C3.1 since 6c-1, and the full space's DM_SIZE, TRAJ_C64 and ENG_CPU since 6c-2), but for the
-ones `held` hard (DM_GRAD_SIZE and TRAJ_SIZE: 6c-2's exit M found the memory estimate below the
-measured peak above their tested sizes; space="tensor"'s TN_SIZE, TN_GRAD, TN_BOND and TN_DT:
-no escape hatch in v0.1, Stage 8.2). Every other kind stays hard. A refusal is raised
+C3.1 since 6c-1, and the full space's DM_SIZE, DM_GRAD_SIZE, TRAJ_SIZE, TRAJ_C64 and ENG_CPU
+since 6c-2, the two size codes of gradients since their memory estimates were fixed in
+6c-2's follow-up), but for the ones `held` hard (space="tensor"'s TN_SIZE, TN_GRAD, TN_BOND and
+TN_DT: no escape hatch in v0.1, Stage 8.2). Every other kind stays hard. A refusal is raised
 through one of three helpers:
 
 - `Checks`, one per call, collects the pre-run checks of either space: `hit` records a
@@ -120,11 +120,6 @@ HARD_KINDS: frozenset[str] = frozenset({"NOT_IMPLEMENTED", "INVALID", "LIMIT", "
 CODE_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]{2,40}$")
 NOT_BYPASSABLE = "not bypassable by unverified="
 """The last line of an error raised through an unverified emulator: the codes it can't open."""
-EXIT_M = "exit M (6c-2): the memory estimate isn't a proven bound above the tested sizes"
-"""Why DM_GRAD_SIZE and TRAJ_SIZE are held hard (`Refusal.held`): at 6c-2's exit M the
-torch allocator's peak was above the engine's estimate at density N = 11 with a gradient and at
-the trajectory gradient's N = 10 (6c-2's gate run), so above their tested sizes
-nothing would stand between a call and the system's out-of-memory kill (D75(4))."""
 TENSOR_HELD = "no escape hatch for space='tensor' in v0.1"
 """Why space="tensor"'s untested codes (TN_SIZE, TN_GRAD, TN_BOND, TN_DT) are held hard
 (Stage 8.2, contracts B2; the lead's ruling, 14 Nov)."""
@@ -151,8 +146,9 @@ class Refusal:
     record: str | None = None
     """The note or record behind it."""
     held: str | None = None
-    """Why an UNTESTED or FAILED code is held hard anyway (6c-2: `EXIT_M`; 8.2:
-    `TENSOR_HELD`); through an unverified emulator its line ends with it."""
+    """Why an UNTESTED or FAILED code is held hard anyway (8.2: `TENSOR_HELD`; 6c-2 held
+    DM_GRAD_SIZE and TRAJ_SIZE until 6c-2's follow-up fixed their memory estimates); through an
+    unverified emulator its line ends with it."""
 
     @property
     def bypassable(self) -> bool:
@@ -389,8 +385,8 @@ _TABLE: tuple[Refusal, ...] = (
         MemoryError,
         alternative="max_memory=, a smaller register or a bigger machine",
     ),
-    # --- the full space (contracts C3, the full-space table; DM_SIZE, TRAJ_C64 and ENG_CPU are
-    # bypassable since 6c-2, DM_GRAD_SIZE and TRAJ_SIZE held hard by its exit M)
+    # --- the full space (contracts C3, the full-space table; the first five bypassable since
+    # 6c-2: DM_GRAD_SIZE and TRAJ_SIZE once 6c-2's follow-up fixed their memory estimates)
     Refusal(
         "DM_SIZE",
         "UNTESTED",
@@ -403,14 +399,12 @@ _TABLE: tuple[Refusal, ...] = (
         "UNTESTED",
         "method='density_matrix' takes gradients for at most {limit} atoms{why}",
         FormatError,
-        held=EXIT_M,
     ),
     Refusal(
         "TRAJ_SIZE",
         "UNTESTED",
         "gradient='trajectory' takes at most {limit} atoms; this {what} has {atoms}",
         FormatError,
-        held=EXIT_M,
     ),
     Refusal(
         "TRAJ_C64",

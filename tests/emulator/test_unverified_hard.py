@@ -1,10 +1,10 @@
 """Hard stays hard (Stage 6c-1, contracts C2-C3, exit 3; rerun by Stage 6c-2, exit 2f): through an
 unverified emulator, every code `unverified=` doesn't open still raises, names its fix where
-contracts C3 gives one, and says it isn't bypassable. The full space's three bypassable codes
-(DM_SIZE, TRAJ_C64, ENG_CPU) left this list in 6c-2: they're test_unverified_full.py's.
-DM_GRAD_SIZE and TRAJ_SIZE stay on it, held hard by 6c-2's exit M, and say why; so do 8.2's
-TN_* codes, none of which `unverified=` opens in v0.1. The argument
-checks (MISUSE) raise the same with and without the flag.
+contracts C3 gives one, and says it isn't bypassable. The full space's five bypassable codes
+(DM_SIZE, DM_GRAD_SIZE, TRAJ_SIZE, TRAJ_C64, ENG_CPU) left this list in 6c-2 (the two size
+codes of gradients once 6c-2's follow-up fixed their memory estimates): they're
+test_unverified_full.py's. 8.2's TN_* codes stay on it, held hard (none of them opens in v0.1),
+and say why. The argument checks (MISUSE) raise the same with and without the flag.
 
 Most codes are met through `Emulator(..., unverified=...)`. A few sit where no call of an
 emulator reaches them on a CPU box (a CUDA-only check, an engine option the emulator doesn't
@@ -261,18 +261,6 @@ HARD: list[tuple[str, Callable[[pytest.MonkeyPatch], Callable[[], Any]]]] = [
     ("BLK_DT_GRID", plain(lambda: blockade().run(chain(8), spec=REF, dt=0.03))),
     ("BLK_FRAME", frame_unconverged),
     ("BLK_MEMORY", plain(lambda: blockade(max_memory=10**6).run(chain(10), spec=REF))),
-    (
-        "DM_GRAD_SIZE",
-        plain(
-            lambda: full(method="density_matrix").run(
-                short(11, grad=True), spec=REF, observables=[density()]
-            )
-        ),
-    ),
-    (
-        "TRAJ_SIZE",
-        plain(lambda: full(gradient="trajectory").run(short(7), spec=REF, noise="hardware")),
-    ),
     ("DM_C64", plain(lambda: full(method="density_matrix", precision="single"))),
     ("DM_OPTIONS", plain(lambda: full(method="density_matrix", backend="triton"))),
     (

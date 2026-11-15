@@ -11,6 +11,7 @@ for a reduction). It's an upper estimate of the allocator's peak, measured on th
 import math
 import os
 import sys
+from collections.abc import Sequence
 
 import torch
 
@@ -164,12 +165,20 @@ def density(
       the float64 V(a) - V(b) it's built from (M/2), the channels' two float64 tables (M), and
       a block of the 2N-atom operands;
     - with a gradient, the run under autograd: every cell's input rho, which the per-cell
-      checkpoint keeps (n_t + 1 a row), and the backward's recompute of one cell, whose
-      rotation layers keep their inputs (a GEMM group's, or on `torch-ref` an atom's, of 2N
-      atoms) in each of its n_sub substeps (`DENSITY_SUBSTEPS` when n_sub isn't known), with
-      `DENSITY_ARRAYS` more for its cotangents and temporaries;
+      checkpoint keeps (n_t + 1 a row); rho(T)'s cotangent (M a row: the caller's loss's
+      gradient with respect to rho(T), which autograd holds while it recomputes the last cell;
+      the state vector's `READOUT` counts the same); and the backward's recompute of one cell,
+      whose rotation layers keep their inputs (a GEMM group's, or on `torch-ref` an atom's, of
+      2N atoms) in each of its n_sub substeps (`DENSITY_SUBSTEPS` when n_sub isn't known), with
+      `DENSITY_ARRAYS` more for its temporaries (at a loss: rho, its lost rows, and the
+      channel's two halves of them and their stack);
     - the per-cell arrays: uᵢ and conj(uᵢ) for 2N atoms ([B, n_t, 2N, 2, 2]), and a piece of
-      uᵢ's closed form."""
+      uᵢ's closed form.
+
+    Exit M (6c-2) measured density N = 11 with a gradient (2 cells, batch 1, n_sub 3) at 25 rho
+    rows and 78,936 bytes: the 3 kept, the cotangent, the 2 of the phase and the tables, 3·5
+    layer inputs and the 4 temporaries; without the cotangent the estimate was one row short
+    (6c-2's follow-up)."""
     matrix = 16 << (2 * n_atoms)
     grad = int(requires_grad)
     operands: _split.Backend = (
@@ -193,8 +202,9 @@ def density(
     layers = 2 * n_atoms if backend == "torch-ref" else len(_kron.groups(2 * n_atoms))
     substeps = DENSITY_SUBSTEPS if n_sub is None else n_sub
     kept = ((n_cells or 1) + 1) * batch * matrix
+    cotangent = batch * matrix
     recompute = (substeps * layers + DENSITY_ARRAYS) * batch * matrix
-    backward = kept + recompute + 2 * matrix + blocks
+    backward = kept + cotangent + recompute + 2 * matrix + blocks
     return max(forward, backward) + per_cell + piece
 
 
@@ -209,25 +219,62 @@ def trajectory(
     steps: int,
     phase_arrays: int,
     rotation_weights: int,
+    events: Sequence[tuple[int, int]] | None = None,
 ) -> int:
-    """`gradient="trajectory"`'s replay (`_trajectory.replay`), in bytes with OVERHEAD: every
-    cell's input state, which its checkpoint keeps (n_t + 1); one cell's recompute in the
-    backward pass, whose `steps` rotation layers each keep their inputs (a GEMM group's, or on
-    `torch-ref` an atom's), with `DENSITY_ARRAYS` more states for the cotangents, the norms and
-    the events' rows; V and the damped phases; and the per-cell arrays with a gradient."""
+    """`gradient="trajectory"`'s replay (`_trajectory.replay`), in bytes with OVERHEAD: what
+    autograd holds while the backward pass recomputes one cell (the last one holds the most):
+
+    - every cell's input state, which its checkpoint keeps, and ψ(T) (n_t + 1 states);
+    - ψ(T)'s cotangent (a state, as the state vector's `READOUT` counts it);
+    - the cell's `steps` rotation layers, each keeping its input (a GEMM group's, or on
+      `torch-ref` an atom's): a state each;
+    - on `torch-kron`, the cell's operands per rotation weight: each group's 2^k x 2^k factor
+      for every row (`_kron.kron_factors`; at 10 atoms, two groups of 5: two states' worth),
+      and the smaller products autograd keeps from building it (complex128);
+    - the state before its renormalisation, which the norm keeps;
+    - the cell's boundary: with no events, two states of temporaries (the last layer's output
+      and its phase product, or the renormalised state and the norm's squares); with events,
+      two rows kept per event (the rows read for ⟨nᵢ⟩, and the projected rows their
+      renormalisation keeps), three states (the state the events start from, the copy being
+      written and the next copy) and 2.5 rows per row of the largest group moved at once (its
+      rows, their zero half and their renormalised copy; a bound over the events' moments and
+      orders), at the boundary where that's most.
+      `events` are (events, the largest group's rows) per boundary, from the record
+      (`_trajectory.boundaries`); None, before the record exists (the front end), assumes one
+      event in every row at a boundary, as one group;
+    - V and the damped phases, and the per-cell arrays with a gradient.
+
+    Exit M (6c-2) measured N = 10, K = 4,096 (2 cells, n_sub 5) at 1,425,015,102 bytes, above
+    the 1,174,974,464 estimated without the cotangent, the factors, the norm's state and the
+    events; each was live at that peak, in the last cell's recompute (6c-2's follow-up)."""
     size = 1 << n_atoms
     item = torch.empty((), dtype=dtype).element_size()
-    state = batch * size * item
+    row = size * item
+    state = batch * row
     rows = 1 if shared_positions else batch
     v = rows * size * 8 + rows * max(1, size // 2) * 8
     phases = phase_arrays * rows * size * item
-    layers = n_atoms if backend == "torch-ref" else len(_kron.groups(n_atoms))
+    operands = 0
+    if backend == "torch-ref":
+        layers = n_atoms
+    else:
+        plan = _kron.groups(n_atoms)
+        layers = len(plan)
+        for _, k in plan:
+            factor = 1 << 2 * k
+            products = (factor - 16) // 3 if k > 1 else 0  # 16 + 64 + ... + 4^(k - 1) entries
+            operands += rotation_weights * batch * (factor * item + products * 16)
     kept = ((n_cells or 1) + 1) * state
-    recompute = (steps * layers + DENSITY_ARRAYS) * state
+    cotangent = norm = state
+    boundary = 2 * state
+    for count, largest in [(batch, batch)] if events is None else events:
+        boundary = max(boundary, 2 * count * row + 3 * state + 5 * largest * row // 2)
+    recompute = steps * layers * state + operands + norm + boundary
     entries = max(_split.U_PIECE, rotation_weights * batch * n_atoms)
     per_cell = (n_cells or 0) * rotation_weights * batch * n_atoms * U_BYTES[1]
     per_cell += (n_cells or 0) * batch * n_atoms * INPUT_BYTES[1]
-    return OVERHEAD + v + phases + kept + recompute + PIECE_BYTES[1] * entries + per_cell
+    tail = PIECE_BYTES[1] * entries + per_cell
+    return OVERHEAD + v + phases + kept + cotangent + recompute + tail
 
 
 def checkpoint_plan(n_steps: int, slots: int = CHECKPOINT_SLOTS) -> tuple[int, int]:

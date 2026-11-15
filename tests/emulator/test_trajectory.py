@@ -30,6 +30,7 @@ from cosmiq.emulator import (
     _engine,
     _hardware,
     _memory,
+    _split,
     _trajectory,
     density,
 )
@@ -43,7 +44,7 @@ from cosmiq.emulator._contracts import (
     Record,
 )
 from cosmiq.formats import _jobs
-from emulator.test_density import EstimateBelowPeakError, below
+from emulator.test_density import below
 from reference._lindblad import hamiltonian
 
 F64 = torch.float64
@@ -571,6 +572,58 @@ def test_the_memory_term() -> None:
         n_cells=10,
     )
     assert front >= a
+    # The terms (6c-2's follow-up), at 4 atoms, 8 rows, 10 cells, 2 layers a cell: a row is 16
+    # amplitudes of 16 bytes; torch-kron's one group of 4 atoms has a 16 x 16 factor a row (16
+    # rows' worth) and keeps the 16- and 64-entry products it's built from.
+    row = 16 * 16
+    state = 8 * row
+    kw: dict[str, Any] = {
+        "shared_positions": True,
+        "dtype": torch.complex128,
+        "n_cells": 10,
+        "steps": 2,
+        "phase_arrays": 2,
+        "rotation_weights": 1,
+    }
+    fixed = (
+        _memory.OVERHEAD
+        + (16 + 8) * 8  # V
+        + 2 * row  # the phases
+        + _memory.PIECE_BYTES[1] * _split.U_PIECE
+        + 10 * 8 * 4 * (_memory.U_BYTES[1] + _memory.INPUT_BYTES[1])
+        + (10 + 1) * state  # kept
+        + state  # psi(T)'s cotangent
+        + state  # the norm's
+    )
+    quiet = fixed + 2 * 4 * state + 2 * state  # torch-ref: 4 layers a step; 2 temporaries
+    assert _memory.trajectory(4, 8, backend="torch-ref", events=[], **kw) == quiet
+    operands = 8 * (256 * 16 + (16 + 64) * 16)
+    kron = fixed + 2 * 1 * state + operands
+    assert _memory.trajectory(4, 8, backend="torch-kron", events=[], **kw) == kron + 2 * state
+    # Events: 2 rows kept per event, 3 states and 2.5 rows per row of the largest group, at
+    # the boundary where that's most; none known (the front end), one in every row.
+    events = [(3, 2), (5, 1)]
+    worst = max(2 * 3 * row + 5 * 2 * row // 2, 2 * 5 * row + 5 * 1 * row // 2) + 3 * state
+    assert _memory.trajectory(4, 8, backend="torch-kron", events=events, **kw) == kron + worst
+    every = 2 * 8 * row + 3 * state + 5 * 8 * row // 2
+    assert _memory.trajectory(4, 8, backend="torch-kron", **kw) == kron + every == a
+
+
+def test_the_boundaries_count_each_boundarys_events_and_largest_group() -> None:
+    """`_trajectory.boundaries`: per boundary with events, (events, the largest (atom, kind)
+    group), as the replay's `_apply` moves them."""
+    record = Record(
+        1.0,
+        1.0,
+        [
+            [(1, 0, RELAXATION), (2, 3, MEASURED_G)],
+            [(1, 3, MEASURED_G), (2, 3, MEASURED_G)],
+            [(2, 3, MEASURED_R)],
+            [],
+        ],
+    )
+    assert _trajectory.boundaries(record) == [(2, 1), (3, 2)]
+    assert _trajectory.boundaries(Record(1.0, 1.0, [[], []])) == []
 
 
 # --- exit M (6c-2): the replay's estimate at a bypassed size ---------------------------------
@@ -581,7 +634,7 @@ import torch
 from torch.profiler import ProfilerActivity, profile
 from cosmiq._errors import Accepted
 from cosmiq.devices import get
-from cosmiq.emulator import _engine, _hardware, _memory, _split
+from cosmiq.emulator import _engine, _hardware, _memory, _split, _trajectory
 from cosmiq.emulator._contracts import EngineOptions, Problem
 
 cfg = json.loads(sys.argv[1])
@@ -640,7 +693,7 @@ forward = _engine._need(p, "split", str(info.backend), dtype, False)  # the reco
 replay = _memory.trajectory(  # the replay's need, as _evolve_trajectory computes it
     atoms, rows, shared_positions=True, backend=str(info.backend), dtype=dtype, n_cells=cells,
     steps=int(info.n_sub or 1) * strang.stages, phase_arrays=len(strang.phase_weights),
-    rotation_weights=len(strang.rotation_weights),
+    rotation_weights=len(strang.rotation_weights), events=_trajectory.boundaries(jumps.record),
 )
 front = _engine.memory_estimate(
     atoms, rows, shared_positions=True, requires_grad=True,
@@ -651,26 +704,21 @@ print(json.dumps({
     "front": front - _memory.OVERHEAD, "forward": forward - _memory.OVERHEAD,
     "replay": replay - _memory.OVERHEAD, "n_sub": info.n_sub, "dtype": info.dtype,
     "backend": info.backend, "events": sum(map(len, jumps.record.events)),
+    "boundaries": _trajectory.boundaries(jumps.record),
 }))
 """
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=EstimateBelowPeakError,
-    reason="exit M (6c-2) failed here: measured 1425015102 > engine 1174974464 (the replay's "
-    "need at n_sub 5; about 3.7 states of 64 MiB missing), so TRAJ_SIZE is held hard; the "
-    "estimate's fix is a follow-up outside 6c-2",
-)
 def test_the_replay_estimate_bounds_the_measured_peak_at_10_atoms() -> None:
     """Exit M (6c-2): N = 10, K = 4,096 rows, batch 1, 2 cells, split on torch-kron in
     complex128, T2 and a loss, with TRAJ_SIZE accepted. At N = 10 a state is 64 MiB, so the
     estimate's array terms dominate its 64 MiB OVERHEAD (left out of both sides, as in
     test_density's probe). The torch allocator's peak (OMP 1, the profiler's memory events, not
     RSS) is at most the engine's estimate (the larger of the record pass's forward and the
-    replay's need, at the run's n_sub), which is at most the front end's when n_sub <= 8. It
-    failed (a strict xfail on `EstimateBelowPeakError` alone, so a fix of the estimate shows and any
-    other miss fails)."""
+    replay's need from the record's events, at the run's n_sub), which is at most the front
+    end's when n_sub <= 8. It failed in 6c-2 (1425015102 > 1174974464: the cotangent, the kron
+    factors, the norm's state and the events' copies weren't counted); the follow-up counts
+    them."""
     cfg = {"atoms": 10, "rows": 4096, "cells": 2, "accepted": ["TRAJ_SIZE"]}
     out = subprocess.run(  # noqa: S603 (our own interpreter and code)
         [sys.executable, "-c", PROBE, json.dumps(cfg)],

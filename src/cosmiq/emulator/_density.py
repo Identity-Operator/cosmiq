@@ -100,9 +100,9 @@ def check_size(atoms: int, grad: bool, gate: Gate = STRICT) -> None:
     """FormatError above `MAX_ATOMS`, or above `GRADIENT_ATOMS` with a gradient: the front
     end and `memory_estimate` call it before they size any chunk, so that a run too large
     always meets this error, never a MemoryError (contracts §A1). Each is a `gate.hit`
-    (6c-2): under `unverified=` the front end's `Checks` records DM_SIZE, and the engine's
-    `Accepted` lets through only what the front end recorded; DM_GRAD_SIZE is held hard (6c-2's
-    exit M), so both refuse it."""
+    (6c-2): under `unverified=` the front end's `Checks` records it, and the engine's `Accepted`
+    lets through only what the front end recorded (DM_GRAD_SIZE since 6c-2's follow-up fixed the
+    gradient's memory estimate)."""
     if atoms > MAX_ATOMS:
         gate.hit("DM_SIZE", limit=MAX_ATOMS, mib=_matrix_bytes(MAX_ATOMS) / 2**20, atoms=atoms)
     if grad and atoms > GRADIENT_ATOMS:

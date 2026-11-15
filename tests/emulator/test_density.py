@@ -30,6 +30,7 @@ from cosmiq.emulator import (
     _density,
     _engine,
     _hardware,
+    _kron,
     _memory,
     _split,
     correlation,
@@ -757,6 +758,13 @@ def test_the_density_term() -> None:
         == _memory.OVERHEAD + forward + piece
     )
     grad = _memory.density(4, 2, requires_grad=True, backend="torch-kron", n_cells=10, n_sub=3)
+    # With a gradient (6c-2's follow-up): the n_t + 1 kept, rho(T)'s cotangent, n_sub layers of
+    # inputs and the temporaries, the phase and the tables; the per-cell arrays and a piece.
+    layers = len(_kron.groups(8))
+    ten = kron.buffer_bytes(2, C128, 1, 10, backward=False)  # a block of the 10 cells
+    backward = (11 + 1 + 3 * layers + _memory.DENSITY_ARRAYS) * 2 * m + 2 * m + ten
+    per_cell = 10 * 2 * 8 * _memory.U_BYTES[1] + 10 * 2 * 4 * _memory.INPUT_BYTES[1]
+    assert grad == backward + per_cell + _memory.PIECE_BYTES[1] * 2 * 4 * 10
     assert grad > _memory.density(
         4, 2, requires_grad=True, backend="torch-kron", n_cells=10, n_sub=2
     )
@@ -783,8 +791,8 @@ def test_the_density_term() -> None:
 
 
 class EstimateBelowPeakError(AssertionError):
-    """Exit M's known failure (6c-2): the measured peak above the engine's estimate. Its xfails
-    expect this exception only (audit m3), so any other failed rule fails the test."""
+    """Exit M's rule broken (6c-2): the measured peak above the engine's estimate. Its own type,
+    so a failure says which rule it was (6c-2 audit m3)."""
 
 
 def below(result: dict[str, Any], cfg: object) -> None:
@@ -897,33 +905,26 @@ print(json.dumps({
             },
             marks=EXIT_M_HEAVY,
         ),
-        pytest.param(
-            {
-                "atoms": 11,
-                "cells": 2,
-                "batch": 1,
-                "grad": True,
-                "shared": True,
-                "backend": "torch-kron",
-                "accepted": ["DM_GRAD_SIZE"],
-            },
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=EstimateBelowPeakError,
-                reason="exit M (6c-2) failed here: measured 1677800536 > engine 1610833088 "
-                "(n_sub 3; about one rho row, 67108864 B, missing), so DM_GRAD_SIZE is held "
-                "hard; the estimate's fix is a follow-up outside 6c-2",
-            ),
-        ),
+        # 6c-2 measured it above the estimate (1677800536 > 1610833088: rho(T)'s cotangent
+        # wasn't counted); the follow-up counts it.
+        {
+            "atoms": 11,
+            "cells": 2,
+            "batch": 1,
+            "grad": True,
+            "shared": True,
+            "backend": "torch-kron",
+            "accepted": ["DM_GRAD_SIZE"],
+        },
     ],
 )
 def test_the_estimate_bounds_the_measured_peak(cfg: dict[str, Any]) -> None:
     """The torch allocator's peak (the profiler's memory events, OMP 1, not RSS) against the
     engine's estimate and the front end's. The last two cells are exit M of 6c-2: N = 13 forward
-    (DM_SIZE, passed) and N = 11 with a gradient (DM_GRAD_SIZE, failed: a strict xfail on
-    `EstimateBelowPeakError` alone, so a fix of the estimate shows and any other miss fails),
-    2 cells, batch 1; the N = 13 cell may take twice its 10-minute estimate before it's stopped,
-    and runs only with COSMIQ_EXIT_M=1 (6c-2 audit m2: the gate box sets it)."""
+    (DM_SIZE) and N = 11 with a gradient (DM_GRAD_SIZE: failed in 6c-2, passed since
+    the follow-up counts rho(T)'s cotangent), 2 cells, batch 1; the N = 13 cell may take twice
+    its 10-minute estimate before it's stopped, and runs only with COSMIQ_EXIT_M=1 (6c-2 audit
+    m2: the gate box sets it)."""
     out = subprocess.run(  # noqa: S603 (our own interpreter and code)
         [sys.executable, "-c", PROBE, json.dumps(cfg)],
         capture_output=True,
