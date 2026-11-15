@@ -180,9 +180,7 @@ def rst_line(line: str) -> str:
     """One line of a Markdown paragraph as reStructuredText: code spans become literals, and
     `:math:` roles stay roles."""
     parts = MATH_ROLE.split(line)  # text, math, text, ...
-    return "".join(
-        f"\\ :math:`{p}`\\ " if i % 2 else rst_code_line(p) for i, p in enumerate(parts)
-    )
+    return "".join(f"\\ :math:`{p}`\\ " if i % 2 else rst_code_line(p) for i, p in enumerate(parts))
 
 
 def rst_code_line(line: str) -> str:

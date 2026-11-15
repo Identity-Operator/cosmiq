@@ -43,7 +43,7 @@ def dumps(
     assume_affine: bool = False,
     indent: int | None = None,
 ) -> str:
-    """Canonical JSON. With `jacobian_wrt` (a Schedule only, e.g.
+    r"""Canonical JSON. With `jacobian_wrt` (a Schedule only, e.g.
     `dict(program.named_parameters())`), adds the Jacobian of the slots with respect to those
     tensors, computed with autograd: one matrix per batch row (`affine: false`), exact at
     these parameter values.
