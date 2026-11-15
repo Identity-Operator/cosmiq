@@ -346,6 +346,7 @@ def _evolve_trajectory(
         steps=int(info.n_sub or 1) * scheme.stages,
         phase_arrays=len(scheme.phase_weights),
         rotation_weights=len(scheme.rotation_weights),
+        events=_trajectory.boundaries(record),
     )
     if need > budget.limit:
         refuse("ENG_MEMORY", why=_too_big(need, budget.limit, problem, "trajectory replay", dtype))

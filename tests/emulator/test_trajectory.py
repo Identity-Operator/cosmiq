@@ -581,7 +581,7 @@ import torch
 from torch.profiler import ProfilerActivity, profile
 from cosmiq._errors import Accepted
 from cosmiq.devices import get
-from cosmiq.emulator import _engine, _hardware, _memory, _split
+from cosmiq.emulator import _engine, _hardware, _memory, _split, _trajectory
 from cosmiq.emulator._contracts import EngineOptions, Problem
 
 cfg = json.loads(sys.argv[1])
@@ -640,7 +640,7 @@ forward = _engine._need(p, "split", str(info.backend), dtype, False)  # the reco
 replay = _memory.trajectory(  # the replay's need, as _evolve_trajectory computes it
     atoms, rows, shared_positions=True, backend=str(info.backend), dtype=dtype, n_cells=cells,
     steps=int(info.n_sub or 1) * strang.stages, phase_arrays=len(strang.phase_weights),
-    rotation_weights=len(strang.rotation_weights),
+    rotation_weights=len(strang.rotation_weights), events=_trajectory.boundaries(jumps.record),
 )
 front = _engine.memory_estimate(
     atoms, rows, shared_positions=True, requires_grad=True,
@@ -651,6 +651,7 @@ print(json.dumps({
     "front": front - _memory.OVERHEAD, "forward": forward - _memory.OVERHEAD,
     "replay": replay - _memory.OVERHEAD, "n_sub": info.n_sub, "dtype": info.dtype,
     "backend": info.backend, "events": sum(map(len, jumps.record.events)),
+    "boundaries": _trajectory.boundaries(jumps.record),
 }))
 """
 

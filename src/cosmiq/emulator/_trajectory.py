@@ -30,7 +30,7 @@ A record with a deferred jump (due, with nothing in r: the jump waits) is refuse
 probability isn't the replay's. Durations and dt aren't differentiable (the cell grid is fixed).
 """
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable
 from typing import cast
 
@@ -138,6 +138,19 @@ def surrogate(value: torch.Tensor, score: torch.Tensor, batch: int, k: int) -> t
     term = (score - score.detach()).reshape(batch, k, 1).to(value.dtype)
     out = flat + (flat - others).detach() * term
     return out.reshape(value.shape)
+
+
+def boundaries(record: Record) -> list[tuple[int, int]]:
+    """Per boundary with events, (its events, the most rows the replay moves at once there):
+    what `_memory.trajectory` sizes a boundary's events by. The rows moved at once are one
+    (atom, kind) group's, as `_apply` moves them."""
+    groups = Counter((k, atom, kind) for events in record.events for k, atom, kind in events)
+    totals: Counter[int] = Counter()
+    largest: dict[int, int] = {}
+    for (k, _, _), rows in groups.items():
+        totals[k] += rows
+        largest[k] = max(largest.get(k, 0), rows)
+    return [(totals[k], largest[k]) for k in sorted(totals)]
 
 
 def _events(record: Record) -> Events:
