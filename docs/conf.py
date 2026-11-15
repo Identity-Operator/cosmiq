@@ -114,16 +114,25 @@ colab_url_template = (
     "https://colab.research.google.com/github/Identity-Operator/cosmiq/blob/notebooks/{stem}.ipynb"
 )
 
-# -- HTML: the PyData theme (BSD-3-Clause), in identityoperator.com's colours -----------------
+# -- HTML: the PyData theme (BSD-3-Clause), in identityoperator.com's design ------------------
+# The site copies the website's look (identity-sdk/notes/docs-ui-design.md): _static/cosmiq.css
+# restyles the theme with the website's tokens, Inter and its code blocks, and three templates in
+# _templates/ give the header the website's version button and red call to action
+# (cosmiq-version.html, cosmiq-cta.html) and the website's dark footer (cosmiq-footer.html).
 
 html_theme = "pydata_sphinx_theme"
 html_title = "cosmiq"
 html_static_path = ["_static"]
-html_css_files = ["cosmiq.css"]
+templates_path = ["_templates"]
+html_css_files = [
+    # Inter, the website's font (next/font/google in its src/app/layout.tsx), from Google Fonts.
+    "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap",
+    "cosmiq.css",
+]
 # The logo and the icon are Identity Operator's, copied from the website repo (read-only):
-# public/logo.png and public/logo-dark.png (the header's light and dark wordmarks), and
-# src/app/icon.png as the favicon. The colours in _static/cosmiq.css are its
-# src/app/globals.css tokens.
+# public/logo.png and public/logo-dark.png (the header's light and dark wordmarks),
+# public/logo-footer.png (the always-dark footer's wordmark), and src/app/icon.png as the
+# favicon. The colours in _static/cosmiq.css are its src/app/globals.css tokens.
 html_favicon = "_static/favicon.png"
 html_copy_source = False
 html_show_sourcelink = False
@@ -146,14 +155,20 @@ html_theme_options = {
         "alt_text": "Identity Operator: cosmiq",
         "text": "cosmiq",
     },
-    "navbar_start": ["navbar-logo", "version-switcher"],
+    # The website's header: the wordmark; the links; then the version (where the website has its
+    # language button), the colour mode, GitHub and the red "Open Studio".
+    "navbar_start": ["navbar-logo"],
+    "navbar_end": ["cosmiq-version", "theme-switcher", "navbar-icon-links", "cosmiq-cta"],
+    "footer_start": ["cosmiq-footer"],
+    "footer_center": [],
+    "footer_end": [],
     "switcher": {
         # The current site's list is the one every version reads, so old versions learn of new.
         "json_url": "https://docs.identityoperator.com/cosmiq/_static/switcher.json",
         "version_match": os.environ.get("COSMIQ_DOCS_VERSION", "current"),
     },
     "check_switcher": False,  # the site isn't served yet; the build stays offline about it
-    "header_links_before_dropdown": 7,
+    "header_links_before_dropdown": 5,  # the rest under "More", as the website's Resources menu
     "use_edit_page_button": True,
     "icon_links": [
         {
@@ -169,5 +184,5 @@ html_context = {
     "github_repo": "cosmiq",
     "github_version": "main",
     "doc_path": "docs",
-    "default_mode": "auto",
+    "default_mode": "light",  # the website's default (ThemeProvider defaultTheme="light")
 }
