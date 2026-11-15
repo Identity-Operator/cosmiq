@@ -156,9 +156,10 @@ html_theme_options = {
         "text": "cosmiq",
     },
     # The website's header: the wordmark; the links; then the version (where the website has its
-    # language button), the colour mode, GitHub and the red "Open Studio".
+    # language button), the website's own sun/moon toggle and the red "Open Studio". No GitHub icon:
+    # the website's header has none ("Edit on GitHub" stays on each page).
     "navbar_start": ["navbar-logo"],
-    "navbar_end": ["cosmiq-version", "theme-switcher", "navbar-icon-links", "cosmiq-cta"],
+    "navbar_end": ["cosmiq-version", "cosmiq-theme-toggle", "cosmiq-cta"],
     "footer_start": ["cosmiq-footer"],
     "footer_center": [],
     "footer_end": [],

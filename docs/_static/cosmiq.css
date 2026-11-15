@@ -2024,3 +2024,45 @@ html[data-theme="dark"] .bd-article .cosmiq-home-buttons a.cosmiq-run-studio {
 
 /* The theme's "Back to top" button: the website has none, so it is hidden. */
 #pst-back-to-top { display: none !important; }
+
+
+/* ── Leftover theme chrome, replaced by the website's (the founder's review, 15 Nov) ─────── */
+
+/* Sidebar toggles: only where their sidebar is hidden. The left sidebar shows from 960px, the
+   "On this page" column from 1200px; above those widths a toggle would only repeat what's shown. */
+@media (min-width: 960px) {
+  html body .bd-header button.sidebar-toggle.primary-toggle { display: none !important; }
+}
+@media (min-width: 1200px) {
+  html body button.sidebar-toggle.secondary-toggle { display: none !important; }
+}
+
+/* The theme's three-state colour switcher and its GitHub icon are gone from the header; any copy
+   left in other places is hidden. */
+html body .theme-switch-container,
+html body .navbar-icon-links { display: none !important; }
+
+/* The website's theme toggle (Header.tsx): p-2, rounded-lg, 20px icons, secondary text colour,
+   raised background on hover; a moon in light mode, a sun in dark mode. */
+.io-theme-toggle {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: 0.5rem;
+  color: var(--io-fg-secondary);
+  cursor: pointer;
+  display: inline-flex;
+  justify-content: center;
+  padding: 0.5rem;
+  transition: color 0.15s, background-color 0.15s;
+}
+.io-theme-toggle:hover { background: var(--io-raised); color: var(--io-fg); }
+.io-theme-toggle:focus-visible { outline: 2px solid var(--io-primary); outline-offset: 2px; }
+html[data-theme="dark"] .io-theme-toggle .io-icon-moon,
+html:not([data-theme="dark"]) .io-theme-toggle .io-icon-sun { display: none; }
+
+/* No glow anywhere: the theme's focus and hover rings become the website's plain 2px outline. */
+html body a:focus,
+html body button:focus { box-shadow: none !important; }
+html body a:focus-visible,
+html body button:focus-visible { outline: 2px solid var(--io-primary); outline-offset: 2px; box-shadow: none !important; }
