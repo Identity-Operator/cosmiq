@@ -668,6 +668,8 @@ def test_verify_wants_a_digital_receipt_to_name_its_results_profile() -> None:
     del unnamed["receipt"]["profile_version"]
     with pytest.raises(RemoteError, match="profile_version its result ran"):
         verify(resigned(unnamed), keys, job=digital["job"])
+    with pytest.raises(RemoteError, match="profile_version its result ran"):
+        verify(resigned(copy.deepcopy(unnamed)), keys)  # no job: the result names a profile
     other = copy.deepcopy(digital["view"])
     other["result"]["vqpu"]["profile_version"] = "1.0.1"
     other["receipt"]["result_digest"] = _canonical.sha256(other["result"], signed=True)
