@@ -12,7 +12,6 @@ import cosmiq as cq
 from cosmiq import CapabilityError, FormatError
 from cosmiq._errors import (
     CODE_PATTERN,
-    EXIT_M,
     REFUSALS,
     STRICT,
     TENSOR_HELD,
@@ -31,13 +30,12 @@ from cosmiq._errors import (
     through,
 )
 
-FULL = {"DM_SIZE", "TRAJ_C64", "ENG_CPU"}
-"""6c-2: the full space's codes the hatch opens, and nothing else there."""
-HELD = {"DM_GRAD_SIZE", "TRAJ_SIZE"}
-"""6c-2: UNTESTED, but held hard by its exit M (the memory estimate below the measured peak)."""
+FULL = {"DM_SIZE", "DM_GRAD_SIZE", "TRAJ_SIZE", "TRAJ_C64", "ENG_CPU"}
+"""6c-2: the full space's codes the hatch opens, and nothing else there (DM_GRAD_SIZE and
+TRAJ_SIZE since mem-estimates fixed their memory estimates)."""
 TENSOR = {"TN_SIZE", "TN_GRAD", "TN_BOND", "TN_DT"}
 """8.2: UNTESTED, but held hard: no escape hatch for space='tensor' in v0.1 (the lead's ruling)."""
-HELD_TEXT = {EXIT_M: "no (exit M)", TENSOR_HELD: "no (v0.1)"}
+HELD_TEXT = {TENSOR_HELD: "no (v0.1)"}
 """The docs table's Bypassable cell of a held code, by its reason."""
 BLOCKADE = {
     "BLK_SIZE",
@@ -212,12 +210,14 @@ def test_failed_iff_measured_and_rule() -> None:
     assert (tri.measured, tri.rule) == (1.0022708198137997e-3, 1e-3)
 
 
-def test_the_full_space_opens_three_untested_codes_and_holds_two() -> None:
-    for code in FULL | HELD | TENSOR:
+def test_the_full_space_opens_its_five_untested_codes() -> None:
+    for code in FULL | TENSOR:
         assert REFUSALS[code].kind == "UNTESTED"
-    assert {code for code, r in REFUSALS.items() if r.held} == HELD | TENSOR
-    for code in HELD | TENSOR:
-        assert REFUSALS[code].held == (EXIT_M if code in HELD else TENSOR_HELD)
+    for code in FULL:
+        assert REFUSALS[code].bypassable
+    assert {code for code, r in REFUSALS.items() if r.held} == TENSOR
+    for code in TENSOR:
+        assert REFUSALS[code].held == TENSOR_HELD
         assert not REFUSALS[code].bypassable
     assert not hasattr(REFUSALS["DM_SIZE"], "deferred")  # no code is deferred after 6c-2
 
@@ -297,10 +297,10 @@ def test_a_line_per_kind() -> None:
     assert line(untested) == (
         "[ENG_CPU] w is tested on CPU only, not on cuda; fix: run it on the CPU (device='cpu')"
     )  # an UNTESTED code's alternative isn't added
-    held = Hit("TRAJ_SIZE", {"limit": 6, "what": "schedule", "atoms": 7})
-    plain = "[TRAJ_SIZE] gradient='trajectory' takes at most 6 atoms; this schedule has 7"
+    held = Hit("TN_BOND", {"tested": 32, "bond_dim": 16})
+    plain = "[TN_BOND] space='tensor' was tested at bond_dim 32, not 16"
     assert line(held) == plain
-    assert line(held, flagged=True) == f"{plain}; {EXIT_M}"
+    assert line(held, flagged=True) == f"{plain}; {TENSOR_HELD}"
     own = line(Hit("ENG_MEMORY", {"why": "one trajectory", "fix": "fewer atoms"}))
     assert own == "[ENG_MEMORY] one trajectory; fix: fewer atoms"  # a site's own (audit m5)
 
@@ -417,10 +417,10 @@ def test_through_an_unverified_emulator_an_error_names_what_it_cant_open() -> No
         refuse("DM_C64")
     assert str(strict.value) == lines[0]
     with pytest.raises(FormatRefusal) as held, through(True):  # a held code says why
-        refuse("TRAJ_SIZE", limit=6, what="schedule", atoms=7)
+        refuse("TN_BOND", tested=32, bond_dim=16)
     assert str(held.value).splitlines() == [
-        f"[TRAJ_SIZE] gradient='trajectory' takes at most 6 atoms; this schedule has 7; {EXIT_M}",
-        "not bypassable by unverified=: TRAJ_SIZE",
+        f"[TN_BOND] space='tensor' was tested at bond_dim 32, not 16; {TENSOR_HELD}",
+        "not bypassable by unverified=: TN_BOND",
     ]
     with pytest.raises(ValueError, match="other"), through(True):
         raise ValueError("other")  # not a refusal: untouched
@@ -485,12 +485,11 @@ def test_accepted_lets_through_only_its_codes() -> None:
     assert info.value.codes == ("TRAJ_C64",)
     assert STRICT == Accepted() == Accepted.of(())
     # 6c-2 audit m1: a held or hard code in the set still raises (the set is trusted only for
-    # bypassable codes), so an `Accepted` built by hand can't open TRAJ_SIZE or DENSE_SIZE.
-    held = {"limit": 6, "what": "schedule", "atoms": 7}
-    opened = Accepted(frozenset({"TRAJ_SIZE", "DENSE_SIZE"}))
+    # bypassable codes), so an `Accepted` built by hand can't open TN_BOND or DENSE_SIZE.
+    opened = Accepted(frozenset({"TN_BOND", "DENSE_SIZE"}))
     with pytest.raises(FormatRefusal) as shut:
-        opened.hit("TRAJ_SIZE", **held)
-    assert shut.value.codes == ("TRAJ_SIZE",)
+        opened.hit("TN_BOND", tested=32, bond_dim=16)
+    assert shut.value.codes == ("TN_BOND",)
     with pytest.raises(FormatRefusal) as hard:
         opened.hit("DENSE_SIZE", size=8192, limit=12, atoms=13)
     assert hard.value.codes == ("DENSE_SIZE",)

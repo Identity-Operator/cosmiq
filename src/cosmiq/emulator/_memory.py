@@ -175,10 +175,10 @@ def density(
     - the per-cell arrays: uᵢ and conj(uᵢ) for 2N atoms ([B, n_t, 2N, 2, 2]), and a piece of
       uᵢ's closed form.
 
-    Exit M (6c-2) measured density N = 11 with a gradient (2 cells, batch 1, n_sub 3) at
-    exactly 25 rho rows and 60,536 bytes: the 3 kept, the cotangent, the 2 of the phase and
-    the tables, 3·5 layer inputs and the 4 temporaries; without the cotangent the estimate was
-    one row short (mem-estimates)."""
+    Exit M (6c-2) measured density N = 11 with a gradient (2 cells, batch 1, n_sub 3) at 25 rho
+    rows and 78,936 bytes: the 3 kept, the cotangent, the 2 of the phase and the tables, 3·5
+    layer inputs and the 4 temporaries; without the cotangent the estimate was one row short
+    (mem-estimates)."""
     matrix = 16 << (2 * n_atoms)
     grad = int(requires_grad)
     operands: _split.Backend = (
@@ -228,20 +228,25 @@ def trajectory(
     - ψ(T)'s cotangent (a state, as the state vector's `READOUT` counts it);
     - the cell's `steps` rotation layers, each keeping its input (a GEMM group's, or on
       `torch-ref` an atom's): a state each;
-    - on `torch-kron`, the cell's operands per rotation weight: each group's 2^k x 2^k factor,
-      a row's worth per row (`_kron.kron_factors`; at 10 atoms, two states), and the smaller
-      products autograd keeps from building it (complex128);
+    - on `torch-kron`, the cell's operands per rotation weight: each group's 2^k x 2^k factor
+      for every row (`_kron.kron_factors`; at 10 atoms, two groups of 5: two states' worth),
+      and the smaller products autograd keeps from building it (complex128);
     - the state before its renormalisation, which the norm keeps;
     - the cell's boundary: with no events, two states of temporaries (the last layer's output
       and its phase product, or the renormalised state and the norm's squares); with events,
       two rows kept per event (the rows read for ⟨nᵢ⟩, and the projected rows their
       renormalisation keeps), three states (the state the events start from, the copy being
       written and the next copy) and 2.5 rows per row of the largest group moved at once (its
-      rows, their zero half and their renormalised copy), at the boundary where that's most.
+      rows, their zero half and their renormalised copy; a bound over the events' moments and
+      orders), at the boundary where that's most.
       `events` are (events, the largest group's rows) per boundary, from the record
       (`_trajectory.boundaries`); None, before the record exists (the front end), assumes one
       event in every row at a boundary, as one group;
-    - V and the damped phases, and the per-cell arrays with a gradient."""
+    - V and the damped phases, and the per-cell arrays with a gradient.
+
+    Exit M (6c-2) measured N = 10, K = 4,096 (2 cells, n_sub 5) at 1,425,015,102 bytes, above
+    the 1,174,974,464 estimated without the cotangent, the factors, the norm's state and the
+    events; each was live at that peak, in the last cell's recompute (mem-estimates)."""
     size = 1 << n_atoms
     item = torch.empty((), dtype=dtype).element_size()
     row = size * item

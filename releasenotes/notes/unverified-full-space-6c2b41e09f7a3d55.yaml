@@ -13,11 +13,6 @@ features:
     included. No accuracy claim of any kind applies to such a result. The memory guard stays
     ``ENG_MEMORY`` on every call; CUDA execution under the flag was not run.
   - |
-    The density matrix's gradients above 10 atoms (``DM_GRAD_SIZE``) and the trajectory
-    gradient above 6 (``TRAJ_SIZE``) stay refused, also through ``unverified=``: their memory
-    estimate came out below the measured peak at a bypassed size (6c-2's exit M), so it isn't
-    a proven bound there. Through an unverified emulator their error says why.
-  - |
     Through an unverified emulator, a refusal that comes after a bypassed one, before the run
     or during it (``ENG_MEMORY``, ``ENG_TOL_FLOOR``, ...), ends with "this call had bypassed:
     <codes>", in the full space as in ``space="blockade"``.
