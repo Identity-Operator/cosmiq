@@ -369,9 +369,12 @@ the function caught. The run ends `failed`, exit 2, code `REHEARSAL_UNVERIFIED`,
 `result.json` the function wrote stays. A run with no bypass is never affected.
 
 **What is claimed.** Rehearsal's totals are the site's formula applied to the jobs this run sent
-(tested). They have not yet been compared with the vQPU pool. ⏳ (That comparison, exit E4, runs
-against the site's local stack; until it passes, nothing is claimed about the site's stored
-numbers.)
+(tested), and they equal the vQPU pool's stored totals for the same loop (exit E4, passed on 15
+Nov 2026, cosmiq a44cb62 with the site at cdfbfe1). E4 ran a fixed loop of
+`cq.remote.session("vqpu:cosmiq-ref-1")` jobs twice: once rehearsed (the snapshot fetched from
+the site, nothing sent), once on the site's local stack, where the real vQPU pool ran them. Both
+gave 18 jobs, 636 shots and Σ `projected_seconds` 354.0: a relative difference of 0.0, against
+the bound 1e-9. The check ran against the site's local stack, not the production site.
 
 - **The same run, again:** the same seed, snapshot and single-threaded order of jobs give a
   byte-identical job log on the CPU, on the same machine, thread count and versions (tested: two
