@@ -15,8 +15,10 @@
   per shot. So `noise`, `trajectories` and `max_memory` aren't taken.
 - **The Estimator** measures each pub's Pauli terms in qubit-wise commuting groups (greedy, in
   the order the terms come), one sampler job per group and row chunk at
-  shots = ⌈1/precision²⌉ (at most 1,000), as Qiskit's `BackendEstimatorV2`: `evs` = Σ cᵢ·⟨Pᵢ⟩
-  and `stds` = √(Σ cᵢ²·(1 - ⟨Pᵢ⟩²) / shots). Readout errors enter, as on hardware.
+  shots = ⌈1/precision²⌉ (at most 1,000). It computes `evs` = Σ cᵢ·⟨Pᵢ⟩ and
+  `stds` = √(Σ cᵢ²·(1 - ⟨Pᵢ⟩²) / shots), the method of Qiskit's `BackendEstimatorV2` (a
+  description of the method; no exit compares their statistics). Readout errors enter, as on
+  hardware.
 """
 
 import math

@@ -40,8 +40,20 @@ def test_the_sweep_is_the_standard_one_inside_ref_1() -> None:
         "params.delta_start",
         "params.delta_end",
     }
-    other = mis.program(reg, device=REF, duration=2.0, omega=10.0, ramp=0.2)
+    other = mis.program(reg, device=REF, duration=2.0, omega=12.0, ramp=0.2)
     assert other().channels["amplitude"].times == pytest.approx((0.0, 0.2, 1.8, 2.0), abs=1e-12)
+
+
+def test_a_graph_built_at_another_omega_is_refused_by_name() -> None:
+    reg, _ = graphs.kings(3, 3)  # at the default Ω = 15.079: a non-edge (10 µm) is 0.359 Ω
+    with pytest.raises(CapabilityRefusal) as caught:
+        mis.program(reg, omega=10.0)  # 0.542 Ω at the drive: between the margins
+    assert caught.value.codes == ("LIB_MARGIN",)
+    assert "mis.program" in str(caught.value)
+    assert "Ω = 10 rad/µs" in str(caught.value)
+    slow, _ = graphs.kings(3, 3, omega=10.0)  # the same Ω for both: accepted
+    amplitude = mis.program(slow, omega=10.0)().channels["amplitude"].values
+    assert max(amplitude[0].tolist()) == pytest.approx(10.0, abs=1e-9)  # as the sweep test reads it
 
 
 def test_sweep_arguments_are_checked() -> None:

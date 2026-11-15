@@ -47,7 +47,7 @@ LANCZOS_MAX = 40
 LANCZOS_REFUSE = 20 * 3.441643285379835e-09
 """A stop at m = 40 above this residual is refused (TN_LANCZOS; 8.2 audit m2; the lead's rule):
 20 times the worst recorded passing stop among the graded runs, 3.441643285379835e-09 (class B
-at N = 16, χ = 64, whose E2 difference was 7.161967560675997e-07; review/stage-8-2/retest-n16/).
+at N = 16, χ = 64, whose E2 difference was 7.161967560675997e-07, in the N = 16 retest).
 Between 1e-12 and this, the run warns. A convergence guard: the accuracy claims rest on E2 and
 E3 at the tested programs, not on the residual."""
 W_MAX = 1e-6

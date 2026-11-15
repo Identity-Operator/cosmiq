@@ -96,8 +96,7 @@ allowance (N). A sum, not a max: every transient is counted as if it lived the w
   gradient cells (chain 16, tri 4x6 and kings 4x6 at batches 1 and 8), so NODE_BYTES was
   fitted on those 6 cells (from the 1.4 to 1.9 KB per operation the gate box measured on chain
   8, chain 16 and kings 4x6, torch 2.14.1, CPU) and then checked against the same peaks. The
-  cells it wasn't fitted on are exit 7c's chain 24 gradient and D75's held-out check
-  (bench/stage6c/results.md).
+  cells it wasn't fitted on are exit 7c's chain 24 gradient and D75's held-out check.
 - **The runtime:** 256 MiB for the call's first use of torch's kernels, its threads and the
   allocator's arenas (the measured peak is RSS, contracts C8 exit 7c).
 
@@ -137,8 +136,8 @@ NODE_BYTES = 4096
 """Bytes per autograd operation a checkpointed cell keeps until the backward pass: the
 non-reentrant checkpoint drops its tensors' data but keeps every node and saved-tensor
 record. Fitted, not derived (the module docstring): the 6c-1 gate box measured 1.4 to 1.9 KB
-per operation on chain 8 and 16 and kings 4x6 gradient rows (bench/stage6c/node_probe.py,
-torch 2.14.1, CPU), and this, about twice the largest, was checked against the same exit 7c
+per operation on chain 8 and 16 and kings 4x6 gradient rows (a node probe, torch 2.14.1, CPU),
+and this, about twice the largest, was checked against the same exit 7c
 gradient cells it was fitted on."""
 MATVEC_OPS = 3
 """Autograd operations per atom in one `matvec` (a gather, a product, a sum), plus 8 per term

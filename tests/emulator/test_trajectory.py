@@ -1,7 +1,7 @@
 """`gradient="trajectory"` (Stage 6a, contracts §A2, experimental): the surface and its
 refusals; the record; the replay against the record pass; log p(record) against an independent
 computation; gradcheck of the replay; the estimator; the gradient against the density method's
-(a small exit A4.5 case; the full one is `bench/stage6a/exit5.py`); and the replay's memory
+(a small exit A4.5 case; the full one is a separate benchmark script); and the replay's memory
 estimate against the measured peak at N = 10 (Stage 6c-2, exit M)."""
 
 import dataclasses

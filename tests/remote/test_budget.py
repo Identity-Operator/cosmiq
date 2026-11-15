@@ -1,4 +1,4 @@
-"""A vQPU session's caps and the site's request caps (Stage 8.5, notes/stage-8-contracts-b.md
+"""A vQPU session's caps and the site's request caps (Stage 8.5, contracts
 §8.5 S2), against the in-process fake site:
 
 - C1: `_budget.projected_seconds` and `_budget.shots_total` on the site's 400 golden vectors
@@ -53,6 +53,7 @@ pytestmark = [pytest.mark.enable_socket, pytest.mark.allow_hosts(["127.0.0.1"])]
 REF: Final = "vqpu:cosmiq-ref-1"
 GOLDEN = Path(__file__).parent / "data" / "vqpu-projection-golden.json"
 ROWS_TEXT = "A job has at most 256 rows; this one has 257."
+DIGITAL_ROWS_TEXT = "A digital job has at most 256 rows; this one has 257."
 SHOTS_TEXT = "A vQPU job takes at most 100,000 shots in all (shots \u00d7 rows)."
 
 
@@ -100,7 +101,7 @@ def test_c1_the_projection_and_counts_are_the_sites_on_its_golden_vectors() -> N
     vectors = golden()
     assert len(vectors) == 400
     assert sum(v["kind"] == "digital" for v in vectors) == 200
-    worst = 0.0
+    differ = []
     for v in vectors:
         if v["kind"] == "digital":
             job = json.loads(v["job"])
@@ -111,9 +112,13 @@ def test_c1_the_projection_and_counts_are_the_sites_on_its_golden_vectors() -> N
         total = _budget.shots_total(job)
         assert total == v["shots_total"]
         found = _budget.projected_seconds(total, v["shot_rate_hz"], v["job_overhead_s"])
-        worst = max(worst, abs(found - v["projected_seconds"]) / abs(v["projected_seconds"]))
-    assert worst <= 1e-12  # (i): within 1e-12 relative, over all 400
-    assert _rehearse.__dict__["projected_seconds"] is _budget.projected_seconds  # one copy
+        if found != v["projected_seconds"]:
+            differ.append((found, v["projected_seconds"]))
+    # (i): bit for bit over all 400 (8.5 audit m4): the same float64 operations in the same
+    # order give the same float, so a tolerance would only hide an op-order change.
+    assert differ == []
+    for name in ("projected_seconds", "check_request", "shots_total"):  # one copy (m2)
+        assert _rehearse.__dict__[name] is getattr(_budget, name)
     data = schedule(3).to_data()
     job = _vqpu.vqpu_job(data, target=REF, shots=7, clock="fast", groups=[(0, 3)])
     assert _budget.shots_total(json.loads(dump_document(job))) == 21  # the client's own job
@@ -132,6 +137,14 @@ def test_the_request_caps_take_every_golden_job_and_refuse_past_them() -> None:
     assert raised.value.code == "invalid_job"
     with pytest.raises(RemoteError, match=re.escape(SHOTS_TEXT)):
         _budget.check_request({"shots": 391, "payload": {"schedule": {"rows": [[]] * 256}}})
+    digital = json.loads(next(v["job"] for v in golden() if v["kind"] == "digital"))
+    digital["payload"]["digital"]["rows"] = [[]] * 257  # the site's digital text (m3)
+    with pytest.raises(RemoteError, match=re.escape(DIGITAL_ROWS_TEXT)) as raised:
+        _budget.check_request(digital)
+    assert raised.value.code == "invalid_job"
+    digital["shots"], digital["payload"]["digital"]["rows"] = 1000, [[]] * 101
+    with pytest.raises(RemoteError, match=re.escape(SHOTS_TEXT)):
+        _budget.check_request(digital)
 
 
 # --- the site's request caps: refused by name, as a rehearsal refuses them (Q2) ----------------

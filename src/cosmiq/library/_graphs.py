@@ -227,16 +227,25 @@ def from_positions(
     refused (`LIB_MARGIN`): its graph would depend on more than the blockade."""
     spec = _spec(device)
     rounded = _round(Register(positions).positions, spec)
-    strength = omega_of(spec, omega)
-    ratio = _ratios(rounded, spec) / strength
+    rule = "an edge needs V >= 2.5 Ω and a non-edge V <= 0.5 Ω"
+    ratio = check_margins("from_positions", rounded, spec, omega_of(spec, omega), rule)
+    upper = np.triu(np.ones(ratio.shape, dtype=bool), 1)
+    pairs = [(int(i), int(j)) for i, j in np.argwhere(upper & (ratio >= EDGE))]
+    return Register(rounded), Graph(len(rounded), pairs)
+
+
+def check_margins(
+    what: str, positions: npt.NDArray[np.float64], spec: DeviceSpec, omega: float, rule: str
+) -> npt.NDArray[np.float64]:
+    """V/Ω between every two atoms at `omega`; a pair with 0.5 Ω < V < 2.5 Ω is refused
+    (`LIB_MARGIN`, with `rule` as its reason)."""
+    ratio = _ratios(positions, spec) / omega
     upper = np.triu(np.ones(ratio.shape, dtype=bool), 1)
     gap = upper & (ratio > NON_EDGE) & (ratio < EDGE)
     if gap.any():
         i, j = (int(k) for k in np.argwhere(gap)[0])
-        rule = "an edge needs V >= 2.5 Ω and a non-edge V <= 0.5 Ω"
-        _refuse_margin("from_positions", rounded, ratio, strength, i, j, rule)
-    pairs = [(int(i), int(j)) for i, j in np.argwhere(upper & (ratio >= EDGE))]
-    return Register(rounded), Graph(len(rounded), pairs)
+        _refuse_margin(what, positions, ratio, omega, i, j, rule)
+    return ratio
 
 
 def omega_of(spec: DeviceSpec, omega: float | None) -> float:

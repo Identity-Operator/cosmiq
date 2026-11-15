@@ -1,4 +1,4 @@
-"""`triton` (WP5, agent A; plan §4.5): the fused split step, from bench/linux/speed/sv_triton.py.
+"""`triton` (WP5, agent A; plan §4.5): the fused split step, from our speed prototype `sv_triton`.
 
 One step, pre·(⊗ᵢ uᵢ)·post, costs a pass per entry of the pass plan: each program loads one
 tile of 2^(K+C) amplitudes, applies the K target bits' 2 x 2s in registers, and stores it back

@@ -1,4 +1,4 @@
-"""Export conformance on Pulser (Stage 8.6, D87; notes/stage-8-contracts-a.md, 8.6): X2, and
+"""Export conformance on Pulser (Stage 8.6, D87): X2, and
 X3 under X2's rule. Each corpus program (tests/reference/_corpus.py) is exported with
 `to_pulser(schedule, spec=cosmiq-ref-1)`, rebuilt by `Sequence.from_abstract_repr` on the
 device built from the schedule, and run offline on `QutipEmulator`. The solver is at the same

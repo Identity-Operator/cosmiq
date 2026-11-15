@@ -6,10 +6,9 @@ sizes its exits tested, as data. Nothing here runs or estimates anything.
 - **Class A** is round 4 Q1's layout (blockade class f): Ω pwl with knots at 0, 0.5, 2, 3.5 and
   4 µs, 0 at both ends, and Δ pwl with knots at 0, 2 and 4 µs, φ = 0, T = 4 µs; six knot values
   θ = (Ω(0.5), Ω(2), Ω(3.5), Δ(0), Δ(2), Δ(4)). Its tested programs are `sweep` (blockade
-  class a, written in this layout) and Q1's `r1`, `r2` and `r3`
-  (`bench/stage6b-feasibility-5/refs4q1/q1_chain<N>_<pulse>.json` "theta0", the same at every
-  N). Its envelope is the tested programs plus any θ inside class f's tested ranges
-  (`_blockade_envelope.F_RANGES`, read-only).
+  class a, written in this layout) and Q1's `r1`, `r2` and `r3` (their recorded "theta0", the
+  same at every N). Its envelope is the tested programs plus any θ inside class f's tested
+  ranges (`_blockade_envelope.F_RANGES`, read-only).
 - **Class B** is blockade class b: Ω = Ω_max, Δ = 0, T = 4 µs. Forward only.
 
 A program is matched as a function of time (both channels are piecewise linear, so they agree
@@ -53,7 +52,7 @@ BOND_DIMS = (32, 64)
 
 def bond(n: int) -> int:
     """A cell's χ: 32 at N <= 12, 64 at N = 16 (revision 2, D95's retest: at χ = 32 the
-    truncation guard tripped at N = 16-32 by about 0.03%; review/stage-8-2/retest-n16/)."""
+    truncation guard tripped at N = 16-32 by about 0.03%)."""
     return BOND_DIM if n <= 12 else 64
 
 
@@ -121,9 +120,9 @@ FORWARD: Mapping[tuple[str, int], Programs] = {
     ("B", 16): frozenset({CONSTANT}),
 }
 """(class, N) -> the programs whose densities and correlations are claimed (contracts B2 under
-F1'', revised by R1-R4), as the exits passed (notes/stage-8-2-build-report.md):
-- N = 16 is a cell at χ = 64 (revision 2, D95: E2, E3 and E4 passed, records in
-  review/stage-8-2/retest-n16/); at χ = 32 its guard had tripped;
+F1'', revised by R1-R4), as the exits passed:
+- N = 16 is a cell at χ = 64 (revision 2, D95: E2, E3 and E4 passed in its retest); at χ = 32
+  its guard had tripped;
 - N = 20, 28 and 32 aren't cells: a χ = 32 run tripped the truncation guard at each (summed
   discarded weight above 1e-6: class B and r1 at 20, sweep at 28, r1 at 32), a miss fails the
   cell (R4 at 28 and 32), and their χ = 64 retest wasn't run (the cap);

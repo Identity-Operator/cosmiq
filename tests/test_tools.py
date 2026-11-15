@@ -210,6 +210,21 @@ def test_a_cosmiq_module_exported_by_name_lists_its_own_names() -> None:
     assert list(api_snapshot._describe("cosmiq.fake.np", types)) == ["cosmiq.fake.np: value"]
 
 
+def test_a_module_listing_itself_or_a_parent_is_recorded_once() -> None:
+    parent = types.ModuleType("cosmiq.fake._parent")
+    child = types.ModuleType("cosmiq.fake._child")
+    parent.__all__ = ["me", "child"]  # type: ignore[attr-defined]
+    parent.me, parent.child = parent, child  # type: ignore[attr-defined]
+    child.__all__ = ["up"]  # type: ignore[attr-defined]
+    child.up = parent  # type: ignore[attr-defined]
+    assert list(api_snapshot._describe("cosmiq.fake.parent", parent)) == [
+        "cosmiq.fake.parent: module",
+        "cosmiq.fake.parent.me: module",
+        "cosmiq.fake.parent.child: module",
+        "cosmiq.fake.parent.child.up: module",
+    ]
+
+
 # What the guard catches (plan M8, exit criterion 5)
 
 BEFORE = """\

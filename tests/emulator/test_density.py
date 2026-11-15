@@ -1,8 +1,8 @@
 """`method="density_matrix"` (Stage 6a, contracts §A1): the surface and its refusals; rho against
 the dense Lindblad reference (exit A4.1) and against |ψ⟩⟨ψ| from `split` (A4.2); the channels,
 the losses, the classical rows and the readout; error control and memory; gradients by
-autograd (A4.4). The trajectories comparison (A4.3) is `bench/stage6a/`'s script, too heavy
-for the gate; its small case is `test_density_matches_5a_trajectories_at_n3`."""
+autograd (A4.4). The trajectories comparison (A4.3) is a separate benchmark script, too
+heavy for the gate; its small case is `test_density_matches_5a_trajectories_at_n3`."""
 
 import dataclasses
 import json

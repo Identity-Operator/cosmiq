@@ -1,4 +1,4 @@
-"""Exits Q1-Q3 (Stage 8.4, notes/stage-8-contracts-a.md), run untraced on all cores on the box
+"""Exits Q1-Q3 (Stage 8.4), run untraced on all cores on the box
 (`COSMIQ_QEC_EXITS=1`, D80), and in miniature in the suite. Every number goes to JSON
 unrounded.
 

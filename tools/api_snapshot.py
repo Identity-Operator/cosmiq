@@ -109,7 +109,8 @@ def collect() -> list[str]:
         if call is not None:
             lines.add(f"{module_name}: callable{_parameters(call, 1)}")
         for name in getattr(module, "__all__", ()):
-            lines.update(_describe(f"{module_name}.{name}", getattr(module, name)))
+            value = getattr(module, name)
+            lines.update(_describe(f"{module_name}.{name}", value, frozenset({module_name})))
     return sorted(lines, key=lambda line: line.partition(": ")[0])
 
 
@@ -178,7 +179,9 @@ def main(argv: list[str] | None = None) -> int:
     return 1
 
 
-def _describe(name: str, value: object) -> Iterator[str]:
+def _describe(name: str, value: object, within: frozenset[str] = frozenset()) -> Iterator[str]:
+    """`within`: the modules being listed above this one; a module that lists itself or a
+    parent is recorded, but not listed again (no endless recursion)."""
     if inspect.isclass(value):
         yield f"{name}: class"
         yield from _members(name, value)
@@ -187,8 +190,11 @@ def _describe(name: str, value: object) -> Iterator[str]:
     elif inspect.ismodule(value) and value.__name__.startswith("cosmiq."):
         # A cosmiq module exported by name (Stage 8.3: `cosmiq.library.mis`): its own `__all__`.
         yield f"{name}: module"
+        if value.__name__ in within:
+            return
         for member in getattr(value, "__all__", ()):
-            yield from _describe(f"{name}.{member}", getattr(value, member))
+            inner = within | {value.__name__}
+            yield from _describe(f"{name}.{member}", getattr(value, member), inner)
     else:
         yield f"{name}: value"
 

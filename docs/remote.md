@@ -289,8 +289,9 @@ anything is sent (Stage 8.5):
 
 - `run` and `submit` are one job each (one id, one receipt), so a schedule past a cap is refused
   with the site's own code and text: `RemoteError("invalid_job")`, "A job has at most 256 rows;
-  this one has N." or "A vQPU job takes at most 100,000 shots in all (shots × rows).". A
-  rehearsed session refuses the same jobs with the same error.
+  this one has N." ("A digital job has …" for a digital one) or "A vQPU job takes at most
+  100,000 shots in all (shots × rows).". A rehearsed session refuses the same jobs with the same
+  error, through the same check.
 - `cq.gradients.estimate(..., emulator=qpu, shots=n)` packs its evaluation points into jobs of
   at most min(256, ⌊100,000 / n⌋) rows on a vQPU session (instead of 4,096), all sent before any
   is waited for. A point is never split: one point past the caps alone is refused as above.
@@ -322,6 +323,9 @@ with cq.remote.session("vqpu:cosmiq-ref-1", max_vqpu_seconds=300, max_shots=100_
   queued when it's counted. If the shot clock changed after the status read and the booked
   seconds pass the cap, the job is cancelled while queued and `vqpu_budget` is raised. If the
   cancel finds it already running, it stays counted, and the error says so.
+- **A post with no answer** (a connection error or timeout) stays counted at its projection:
+  the job may exist or not, so the session's budget stays charged, and later jobs may be
+  refused early. That errs on the safe side.
 - **`budget()`** is a `Budget(max_vqpu_seconds, spent_vqpu_seconds, max_shots, spent_shots,
   max_jobs, jobs)`, the caps None when unset. A session opened without caps has none
   (FormatError).
@@ -329,7 +333,8 @@ with cq.remote.session("vqpu:cosmiq-ref-1", max_vqpu_seconds=300, max_shots=100_
   none of them (a TypeError), and a rehearsal refuses them (`NOT_IN_V1`: caps aren't rehearsed).
 
 **What's claimed, as tested:** the caps hold within one process, across its threads (exit C2:
-500 random sequences of analog and digital jobs on 1 to 8 threads). They aren't enforced across
+500 random sequences of analog and digital jobs on 1 to 8 threads), except a job booked above
+its projection that was already running when cancelled. They aren't enforced across
 processes, or by the site. A projection that changes after the status read is caught when the
 job is accepted, and that job is cancelled while queued (exit C3). Tested against the
 in-process fake sites; not run on real boxes.
