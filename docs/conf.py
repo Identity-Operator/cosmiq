@@ -136,6 +136,10 @@ html_css_files = [
 html_favicon = "_static/favicon.png"
 html_copy_source = False
 html_show_sourcelink = False
+# No Sphinx-generated index pages (genindex.html, py-modindex.html): they are Sphinx's own
+# design, nothing links to them, and search and the API reference cover what they list.
+html_use_index = False
+html_domain_indices = False
 
 cosmiq_versions = [
     {
