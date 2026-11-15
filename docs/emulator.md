@@ -783,19 +783,19 @@ Every refusal the emulator raises on purpose has a code (generated from the regi
 | `DENSE_SIZE` | LIMIT | no | dense above 12 atoms | fix: method='split' |
 | `PROBS_LARGE` | LIMIT | no | probabilities() above 2 GiB | fix: pass allow_large=True, or ask for density(), correlation() or projector(...) instead |
 | `TN_REGISTER` | NOT_IMPLEMENTED | no | a register that isn't a 4.8 µm chain, or a C6 other than 5420158.53 | fix: space='full' |
-| `TN_SIZE` | UNTESTED | no (v0.1) | a chain length outside the cells (8 and 12) | no escape hatch for space='tensor' in v0.1; the cells table (_tensor_cells.py) |
+| `TN_SIZE` | UNTESTED | no (v0.1) | a chain length outside the cells (8, 12 and 16) | no escape hatch for space='tensor' in v0.1; the cells table (_tensor_cells.py) |
 | `TN_PROGRAM` | NOT_IMPLEMENTED | no | a program outside classes A and B, or outside its cell |  |
 | `TN_DRIVE` | NOT_IMPLEMENTED | no | a local detuning, or φ ≠ 0 | fix: space='full' |
 | `TN_LEVEL` | NOT_IMPLEMENTED | no | shots, probabilities(), diagonal(), projector() | fix: space='full' |
 | `TN_GRAD` | UNTESTED | no (v0.1) | gradients outside the gradient cells, or of anything but densities | no escape hatch for space='tensor' in v0.1 |
-| `TN_BOND` | UNTESTED | no (v0.1) | bond_dim other than 32 | no escape hatch for space='tensor' in v0.1 |
+| `TN_BOND` | UNTESTED | no (v0.1) | bond_dim other than the cell's (32 at N <= 12, 64 at N = 16) | no escape hatch for space='tensor' in v0.1 |
 | `TN_DT` | UNTESTED | no (v0.1) | a dt other than 0.02 µs | no escape hatch for space='tensor' in v0.1 |
 | `TN_DEVICE` | NOT_IMPLEMENTED | no | CUDA (any device but the CPU) | fix: device='cpu' |
 | `TN_PRECISION` | NOT_IMPLEMENTED | no | precision='single' | fix: precision='auto' or 'double' |
 | `TN_NOISE` | NOT_IMPLEMENTED | no | any noise, SPAM or readout; trajectories= | fix: space='full' |
 | `TN_OPTIONS` | NOT_IMPLEMENTED | no | keep_state, initial=, samples_only, method=, backend=, tol=, max_memory=, a gradient mode but auto, checkpoint or none |  |
 | `TN_PATH` | NOT_IMPLEMENTED | no | remote sessions, cq.remote.local(), the virtual QPU, PennyLane, vjp | fix: run Emulator(space='tensor') here, or use space='full' |
-| `TN_LANCZOS` | INVALID | no | a Lanczos stop at m = 40 above a residual of 1e-9 | fix: space='full' |
+| `TN_LANCZOS` | INVALID | no | a Lanczos stop at m = 40 above a residual of 6.9e-8 | fix: space='full' |
 | `TN_TRUNCATION` | INVALID | no | a run whose summed discarded weight passed 1e-6 | fix: space='full' |
 | `PL_UNVERIFIED` | MISUSE | no | an unverified Emulator given to the PennyLane device |  |
 | `GE_UNVERIFIED` | MISUSE | no | an unverified Emulator given to cq.gradients.estimate |  |
