@@ -2066,3 +2066,71 @@ html body a:focus,
 html body button:focus { box-shadow: none !important; }
 html body a:focus-visible,
 html body button:focus-visible { outline: 2px solid var(--io-primary); outline-offset: 2px; box-shadow: none !important; }
+
+
+/* ── The founder's second review (15 Nov): icons, the right column, the edit button ────────── */
+
+/* Lucide icons (ISC licence) in place of the theme's Font Awesome ones, as the website uses Lucide:
+   PanelLeft for the site navigation, PanelRight for "On this page", Search, SquarePen. */
+html body .bd-header button.sidebar-toggle > span,
+html body .bd-header button.sidebar-toggle > i,
+html body button.sidebar-toggle.secondary-toggle > span,
+html body .search-button__button > i,
+html body .editthispage a > i { display: none !important; }
+
+html body button.sidebar-toggle.primary-toggle::before,
+html body button.sidebar-toggle.secondary-toggle::before,
+html body .search-button__button::before,
+html body .editthispage a::before {
+  background-color: currentColor;
+  content: "";
+  display: inline-block;
+  flex: none;
+  height: 20px;
+  -webkit-mask: var(--io-icon) center / contain no-repeat;
+  mask: var(--io-icon) center / contain no-repeat;
+  width: 20px;
+}
+html body button.sidebar-toggle.primary-toggle { --io-icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Crect%20width%3D%2218%22%20height%3D%2218%22%20x%3D%223%22%20y%3D%223%22%20rx%3D%222%22/%3E%3Cpath%20d%3D%22M9%203v18%22/%3E%3C/svg%3E"); }
+html body button.sidebar-toggle.secondary-toggle { --io-icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Crect%20width%3D%2218%22%20height%3D%2218%22%20x%3D%223%22%20y%3D%223%22%20rx%3D%222%22/%3E%3Cpath%20d%3D%22M15%203v18%22/%3E%3C/svg%3E"); }
+html body .search-button__button { --io-icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Ccircle%20cx%3D%2211%22%20cy%3D%2211%22%20r%3D%228%22/%3E%3Cpath%20d%3D%22m21%2021-4.3-4.3%22/%3E%3C/svg%3E"); }
+html body .editthispage a { --io-icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M12%203H5a2%202%200%200%200-2%202v14a2%202%200%200%200%202%202h14a2%202%200%200%200%202-2v-7%22/%3E%3Cpath%20d%3D%22M18.375%202.625a1%201%200%200%201%203%203l-9.013%209.014a2%202%200%200%201-.853.505l-2.873.84a.5.5%200%200%201-.62-.62l.84-2.873a2%202%200%200%201%20.506-.852z%22/%3E%3C/svg%3E"); }
+html body .editthispage a::before { height: 16px; width: 16px; }
+
+/* The right column, "On this page": wider, and its links at the website's sidebar size rather than
+   squeezed. */
+html body { --pst-sidebar-secondary: 17rem; }
+.bd-sidebar-secondary { min-width: 17rem; width: 17rem; }
+.page-toc .section-nav .nav-link,
+nav.page-toc .nav-link,
+.bd-sidebar-secondary .toc-entry > .nav-link {
+  font-size: 0.875rem;
+  line-height: 1.45;
+  padding: 0.3rem 0 0.3rem 0.875rem;
+  white-space: normal;
+}
+.page-toc .section-nav ul .nav-link { padding-left: 1.75rem; }
+.page-toc .section-nav { gap: 0.125rem; }
+
+/* "Edit on GitHub" as the website's secondary button: rounded-lg, a 1px line border, px-3 py-2,
+   text-sm font-medium, raised background on hover. */
+html body .tocsection.editthispage { border-top: 0; margin-top: 1.5rem; padding: 0; }
+html body .editthispage a {
+  align-items: center;
+  background: var(--io-card);
+  border: 1px solid var(--io-line);
+  border-radius: 0.5rem;
+  color: var(--io-fg-secondary);
+  display: inline-flex;
+  font-size: 0.875rem;
+  font-weight: 500;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  transition: color 0.15s, background-color 0.15s, border-color 0.15s;
+}
+html body .editthispage a:hover {
+  background: var(--io-raised);
+  border-color: var(--io-line-strong);
+  color: var(--io-fg);
+  text-decoration: none;
+}
