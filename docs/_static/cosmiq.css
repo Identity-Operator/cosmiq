@@ -2021,3 +2021,6 @@ html[data-theme="dark"] .bd-article .cosmiq-home-buttons a.cosmiq-run-studio {
     display: none;
   }
 }
+
+/* The theme's "Back to top" button: the website has none, so it is hidden. */
+#pst-back-to-top { display: none !important; }
