@@ -1,10 +1,11 @@
-"""`cosmiq.library.reservoir` (Stage 8.3, docs/library.md): a windowed reservoir with a ridge
+r"""`cosmiq.library.reservoir` (Stage 8.3, docs/library.md): a windowed reservoir with a ridge
 readout, after Fujii & Nakajima 2017 and Bravo et al. 2022, and the NARMA2 task (Atiya & Parlos
 2000).
 
 A sample is a window of the last `window` inputs. Each input sets the global detuning for one
-segment of `segment` µs, under a constant Ω, so a window is one program of window x segment µs
-(the device's 5 µs at most). Its features are the exact ⟨nᵢ⟩ and ⟨nᵢnⱼ⟩ (i < j) at the end, or
+segment of `segment` µs, under a constant :math:`\Omega`, so a window is one program of window
+:math:`\times` segment µs (the device's 5 µs at most). Its features are the exact
+:math:`\langle n_i \rangle` and :math:`\langle n_i n_j \rangle` (:math:`i < j`) at the end, or
 their estimates from shots. A ridge regression reads them out. No quantum benefit is claimed:
 exit L6 reports polynomial baselines beside it."""
 

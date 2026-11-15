@@ -1,11 +1,11 @@
-"""`cosmiq.library.iqp` (Stage 8.3, docs/library.md): IQP circuits and the ZZ feature map, built
+r"""`cosmiq.library.iqp` (Stage 8.3, docs/library.md): IQP circuits and the ZZ feature map, built
 with Qiskit's own `iqp` and `zz_feature_map` and restricted to the register's CZ graph, so they
 transpile with no SWAPs. Needs the extra: `pip install "cosmiq[qiskit]"`.
 
 - `zz_map`, `iqp_map`, `random_map`: a `FeatureMap`, the circuit with its register and device;
 - `probabilities`: the output distribution, from the digital path's simulator (Stage 8.1a);
-- `kernel`: the fidelity kernel |⟨φ(x)|φ(x')⟩|², exact, or sampled through
-  `cosmiq.qiskit.SamplerV2`.
+- `kernel`: the fidelity kernel :math:`|\langle \varphi(x) | \varphi(x') \rangle|^2`, exact, or
+  sampled through `cosmiq.qiskit.SamplerV2`.
 
 Qiskit's `random_iqp` draws couplings between every pair. On a register, `random_map` draws the
 same integers (0-7) on the CZ pairs only and builds with Qiskit's `iqp`."""
