@@ -51,11 +51,13 @@ def projected_seconds(shots: int, shot_rate_hz: float, job_overhead_s: float) ->
 
 
 def check_request(job: Mapping[str, Any]) -> None:
-    """The site's request caps on a vQPU job (`validate.ts`), checked before it's sent:
-    RemoteError("invalid_job") with the site's text, exactly as a rehearsal raises it."""
+    """The site's request caps on a vQPU job (`validate.ts`; a digital job's rows text is
+    `validateDigital.ts`'s), checked before it's sent: RemoteError("invalid_job") with the
+    site's text. A rehearsal calls this same check."""
     count = rows(job)
     if count > MAX_ROWS:
-        message = f"A job has at most {MAX_ROWS} rows; this one has {count}."
+        kind = "A digital job" if job["payload"].get("digital") is not None else "A job"
+        message = f"{kind} has at most {MAX_ROWS} rows; this one has {count}."
         raise RemoteError(message, code="invalid_job")
     if shots_total(job) > MAX_SHOTS_TOTAL:
         message = "A vQPU job takes at most 100,000 shots in all (shots \u00d7 rows)."

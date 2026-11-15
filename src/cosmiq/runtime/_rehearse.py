@@ -36,7 +36,7 @@ from cosmiq.emulator._noise import child_seed
 from cosmiq.formats import _canonical
 from cosmiq.formats import dumps as dump_document
 from cosmiq.remote import RemoteError, RemoteJob, RemoteSession, TargetStatus, _http, _vqpu
-from cosmiq.remote._budget import projected_seconds
+from cosmiq.remote._budget import check_request, projected_seconds, shots_total
 from cosmiq.remote._build import Target
 from cosmiq.remote._execute import execute
 from cosmiq.remote._session import VQPU_TARGETS, _LocalTicket, _Ticket, digest_of
@@ -61,10 +61,6 @@ SEED = re.compile(r"0|[1-9][0-9]{0,18}")
 NOTICE = "no job leaves this machine, and nothing is priced"
 BOOKED = "booked"
 """A job's outcome in its booking line, and after, if it was cut short while it ran."""
-MAX_ROWS = 256
-"""The site's cap on a vQPU job's rows (`validate.ts`, `MAX_VQPU_ROWS`)."""
-MAX_SHOTS_TOTAL = 100_000
-"""The site's cap on a vQPU job's shots x rows (`validate.ts`, `MAX_VQPU_SHOTS_TOTAL`)."""
 
 
 # --- the snapshot (H2) -------------------------------------------------------------------------
@@ -549,15 +545,8 @@ class RehearsalSession(RemoteSession):
                 detail = "a digital job isn't rehearsed (deferred): run it on the vQPU or local()"
                 raise RefusedError("REHEARSAL_DIGITAL", detail)
             schedule = doc["payload"]["schedule"]
-            rows = len(schedule["rows"])
-            shots = int(doc["shots"])
-            total = shots * rows
-            if rows > MAX_ROWS:  # the site's request caps (validate.ts), with its text
-                message = f"A job has at most {MAX_ROWS} rows; this one has {rows}."
-                raise RemoteError(message, code="invalid_job")
-            if total > MAX_SHOTS_TOTAL:
-                message = "A vQPU job takes at most 100,000 shots in all (shots \u00d7 rows)."
-                raise RemoteError(message, code="invalid_job")
+            check_request(doc)  # the site's request caps (validate.ts), with its text
+            rows, shots, total = len(schedule["rows"]), int(doc["shots"]), shots_total(doc)
             atoms = len(schedule["skeleton"]["register"]["labels"])
             if atoms > snapshot.max_atoms:
                 cap = snapshot.max_atoms
