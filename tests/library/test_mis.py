@@ -53,7 +53,7 @@ def test_a_graph_built_at_another_omega_is_refused_by_name() -> None:
     assert "Ω = 10 rad/µs" in str(caught.value)
     slow, _ = graphs.kings(3, 3, omega=10.0)  # the same Ω for both: accepted
     amplitude = mis.program(slow, omega=10.0)().channels["amplitude"].values
-    assert amplitude.max() == pytest.approx(10.0, abs=1e-9)
+    assert float(amplitude.max()) == pytest.approx(10.0, abs=1e-9)
 
 
 def test_sweep_arguments_are_checked() -> None:
