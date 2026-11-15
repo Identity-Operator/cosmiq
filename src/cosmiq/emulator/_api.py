@@ -163,7 +163,8 @@ class Emulator(torch.nn.Module):
       everything else refused; `blockade="kings"` blockades the diagonals of a square lattice;
       or "tensor" (Stage 8.2), an MPS run by two-site TDVP, allowed only on the chains,
       programs and sizes its exits tested (docs/emulator.md), everything else refused.
-    - `bond_dim`: space="tensor"'s bond dimension, None or 32 (the only tested value).
+    - `bond_dim`: space="tensor"'s bond dimension: None (the cell's tested χ), or that χ, 32 at
+      N <= 12 and 64 at N = 16 (the tested values).
     - `unverified`: None, or the reason you run past refusals for lack of evidence (Stages 6c-1
       and 6c-2, docs/emulator.md "Unverified mode"): an untested or failed cell then warns
       (`cq.UnverifiedWarning`) and runs, and its report says `verified=False`. In

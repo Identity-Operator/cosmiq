@@ -621,7 +621,7 @@ _TABLE: tuple[Refusal, ...] = (
         "TN_LANCZOS",
         "INVALID",
         "space='tensor' stopped a Lanczos exponential at m = 40 with its residual estimate "
-        "{residual!r}, above {limit!r} (about 20 times the worst recorded passing stop, 4.38e-11)",
+        "{residual!r}, above {limit!r} (20 times the worst recorded passing stop, 3.44e-9)",
         RuntimeError,
         alternative="space='full'",
     ),

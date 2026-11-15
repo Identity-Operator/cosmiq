@@ -912,7 +912,7 @@ times the peak.
 ## `space="tensor"`: an MPS by two-site TDVP (Stage 8.2)
 
 ```python
-emu = cq.Emulator(space="tensor")  # bond_dim=32, CPU, complex128 (the only tested values)
+emu = cq.Emulator(space="tensor")  # the cell's chi (32, or 64 at N = 16), CPU, complex128
 res = emu.run(program(), observables=[density(), correlation()], dt=0.02)
 res.expectations["density"]  # [B, N], differentiable in the gradient cells
 emu.last_report.tensor  # bond_dim, max_bond_used, n_sub, discarded_weight, cells, ...
@@ -923,8 +923,8 @@ Hamiltonian is an exact MPO holding every pair, Vᵢⱼ = C6/|rᵢ - rⱼ|⁶ fr
 (r_c = N - 1, so nothing is dropped). Time runs on the emulator's 20 ns cells with H at each
 cell's midpoint, one symmetric two-site TDVP sweep pair per cell. Local exponentials are Lanczos
 to a residual of 1e-12 (at most 40 vectors). A stop at 40 vectors above 1e-12 warns and is
-recorded in the report. Above 1e-9, about 20 times the worst recorded passing stop
-(4.38368553219427e-11, N = 12, r3), the run is refused (`TN_LANCZOS`). That is a convergence guard: the accuracy
+recorded in the report. Above 6.9e-8, 20 times the worst recorded passing stop
+(3.441643285379835e-09, class B at N = 16), the run is refused (`TN_LANCZOS`). That is a convergence guard: the accuracy
 claims rest on E2 and E3 at the tested programs, not on the residual. Truncation keeps sᵢ/s₁ >= 1e-10, at most χ = 32.
 Gradients are reverse-mode autograd through this discrete map, checkpointed cell by cell; the
 SVD's backward is the exact derivative of the truncated forward, for complex matrices,
@@ -946,12 +946,13 @@ class a) and Q1's `r1`, `r2` and `r3`; its envelope is those plus any knots in �
 
 | Cell | N | Programs | Values | Evidence |
 | --- | --- | --- | --- | --- |
-| class A forward | 8, 12 | the envelope | densities, the full correlation matrix | E1 (N = 8), E2 (N = 12), E3 |
-| class B forward | 12 | the constant drive | densities, correlations | E2, E3 |
-| class A gradients | 8, 12 | the envelope (tested on `sweep` and `r1`) | ∂(densities)/∂(6 knots) | E4 |
+| class A forward | 8, 12 (χ = 32); 16 (χ = 64) | the envelope | densities, the full correlation matrix | E1 (N = 8), E2 (N = 12, 16), E3 |
+| class B forward | 12 (χ = 32); 16 (χ = 64) | the constant drive | densities, correlations | E2, E3 |
+| class A gradients | 8, 12 (χ = 32); 16 (χ = 64) | the envelope (tested on `sweep` and `r1`) | ∂(densities)/∂(6 knots) | E4 |
 
 **Not claimed (refused), with why:**
-- N = 16, 20, 28 and 32: at each, a χ = 32 run tripped the truncation guard. The summed
+- N = 20, 28 and 32, and N = 16 at χ = 32: at each, a χ = 32 run tripped the truncation guard.
+  N = 16 then passed at χ = 64 (revision 2, D95, below); 20 and 28 weren't retested. The summed
   discarded weights were 1.032718607733083e-06 (r1), 1.014180541033958e-06 (r2) and
   1.0164479911115988e-06 (class B) at N = 16; 1.0084276173051503e-06 (class B) and
   1.0009871714249896e-06 (r1, gradient run) at N = 20; 1.0035946700895294e-06 (sweep) at 28;
@@ -1006,8 +1007,23 @@ Anything else, including other machines and thread counts: not measured. In the 
 step reached m = 40 above the 1e-12 residual (worst 4.38368553219427e-11). The run warned, and
 its report records the worst residual. Their exits passed as shown.
 
+**N = 16 at χ = 64** (revision 2, D95; box 60734414, AMD Ryzen 9 3900X, 2026-11-15; SV tol 1e-7;
+records in the repository's review/stage-8-2/retest-n16/):
+- E2 (1e-4), densities (correlations): sweep 3.9959591191518484e-10 (9.697663783114763e-10),
+  r1 1.0239332437489423e-09 (1.0239349923502061e-09), r2 5.874772890379631e-10
+  (5.874791209059538e-10), r3 3.094640377288016e-09 (6.781714814718676e-09), class B
+  7.161967560675997e-07 (1.6369877079425166e-06);
+- E3 (1e-3), densities: sweep 8.536629129951567e-05, r1 0.00024128273133572353, r2
+  0.0001750778463211755, r3 0.0003037291525843644, class B 7.161628761132022e-07;
+- E4, rule 1e-3: sweep 5.714325378787695e-07, r1 1.288231992330191e-07;
+- E8, seconds / peak RSS (KiB) / threads: forward sweep 968.6 / 319484 / 2, r1 1191.4 / 327732 /
+  2, r2 814.4 / 321024 / 2, r3 460.5 / 323572 / 3, class B 1137.3 / 321000 / 3; gradient sweep
+  3183.6 / 10926880 / 9, r1 3474.3 / 11697888 / 9. Not measured on other machines;
+- the r3 and class B runs ran with the Lanczos refusal at 7e-8 (the lead's ruling), since the
+  code's limit then was 1e-9; the limit is now 20 times their worst stop.
+
 These are code-against-code checks: the tensor space agrees with cosmiq's full-space emulator
-within the numbers above, at the claimed sizes only. Nothing beyond N = 12 is claimed. E5, E6
+within the numbers above, at the claimed sizes only. Nothing beyond N = 16 is claimed. E5, E6
 and E10 (χ = 64, finite differences and TeNPy at N = 28 and 32) weren't run, because those
 sizes were refused first.
 
@@ -1050,6 +1066,6 @@ gradient. The virtual QPU builds on it, with `noise="hardware"`.
   (`method="density_matrix"` takes them up to 10, and `gradient="trajectory"` estimates them
   on `split`): Stage 6;
 - non-diagonal observables, trainable positions, several GPUs;
-- `space="tensor"` beyond its cells (N = 8 and 12, χ = 32, CPU): larger chains, 2D, local
+- `space="tensor"` beyond its cells (N = 8 and 12 at χ = 32, N = 16 at χ = 64, CPU): larger chains, 2D, local
   detuning and phase, noise, shots, CUDA and complex64, other bond dimensions and spacings,
   the remote paths, and an escape hatch for its `TN_*` codes.

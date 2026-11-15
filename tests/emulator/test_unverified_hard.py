@@ -97,7 +97,7 @@ def tensor_on_cuda() -> Any:
 def tensor_lanczos(monkeypatch: pytest.MonkeyPatch) -> Callable[[], Any]:
     from cosmiq.emulator import _tensor_tdvp
 
-    monkeypatch.setattr(_tensor_tdvp, "LANCZOS_MAX", 2)  # far above 1e-9 at m = 2
+    monkeypatch.setattr(_tensor_tdvp, "LANCZOS_MAX", 2)  # far above the limit at m = 2
     return site(tensor_guard)(monkeypatch)
 
 

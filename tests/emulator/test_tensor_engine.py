@@ -205,7 +205,7 @@ def test_lanczos_stops_at_40_and_reports_its_residual() -> None:
     h = hermitian(64, 300.0, 4)
     v = random_state(6, 5)
     trace, stats = _tensor_tdvp.CellTrace(), _tensor_tdvp.Stats()
-    with pytest.raises(Refused) as info:  # far above 1e-9: refused (8.2 audit m2)
+    with pytest.raises(Refused) as info:  # far above the limit: refused (8.2 audit m2)
         _tensor_tdvp.expm(lambda x: h @ x, v, 1.0, _tensor_tdvp._Cursor(trace, stats))
     assert info.value.codes == ("TN_LANCZOS",)
     assert trace.lengths == [_tensor_tdvp.LANCZOS_MAX]

@@ -91,12 +91,12 @@ REFUSES = {
     "QEC_DISTANCE": "a built-in QEC code at d other than 3 or 5, or rounds other than d",
     "QEC_CALIBRATION": "noise_from_device on a device missing a calibration key it maps",
     "TN_REGISTER": "a register that isn't a 4.8 µm chain, or a C6 other than 5420158.53",
-    "TN_SIZE": "a chain length outside the cells (8 and 12)",
+    "TN_SIZE": "a chain length outside the cells (8, 12 and 16)",
     "TN_PROGRAM": "a program outside classes A and B, or outside its cell",
     "TN_DRIVE": "a local detuning, or φ ≠ 0",
     "TN_LEVEL": "shots, probabilities(), diagonal(), projector()",
     "TN_GRAD": "gradients outside the gradient cells, or of anything but densities",
-    "TN_BOND": "bond_dim other than 32",
+    "TN_BOND": "bond_dim other than the cell's (32 at N <= 12, 64 at N = 16)",
     "TN_DT": "a dt other than 0.02 µs",
     "TN_DEVICE": "CUDA (any device but the CPU)",
     "TN_PRECISION": "precision='single'",
@@ -104,7 +104,7 @@ REFUSES = {
     "TN_OPTIONS": "keep_state, initial=, samples_only, method=, backend=, tol=, max_memory=, "
     "a gradient mode but auto, checkpoint or none",
     "TN_PATH": "remote sessions, cq.remote.local(), the virtual QPU, PennyLane, vjp",
-    "TN_LANCZOS": "a Lanczos stop at m = 40 above a residual of 1e-9",
+    "TN_LANCZOS": "a Lanczos stop at m = 40 above a residual of 6.9e-8",
     "TN_TRUNCATION": "a run whose summed discarded weight passed 1e-6",
 }
 """What each code refuses, in a few words (contracts C3's "Refuses" column)."""

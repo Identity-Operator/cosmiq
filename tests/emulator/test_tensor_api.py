@@ -96,7 +96,7 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> Fake:
 
 
 def test_the_cells_are_the_contracts() -> None:
-    assert cells.SIZES == (8, 12)  # 16-32 tripped the guard; B at 8 missed E1
+    assert cells.SIZES == (8, 12, 16)  # 20-32 tripped the guard at χ = 32; B at 8 missed E1
     assert set(cells.GRADIENT) == set(cells.SIZES)
     assert cells.reach(20) == 19
     assert ("B", 8) not in cells.FORWARD
@@ -140,8 +140,14 @@ def test_the_held_out_draws_are_fixed_and_in_range() -> None:
 def test_the_constructor_takes_the_tested_options_only(fake: Fake) -> None:
     assert Emulator(space="tensor", bond_dim=32).bond_dim == 32
     assert run(chain(8, sweep()), Emulator(space="tensor", bond_dim=32)) is not None
-    for bad in (16, 64, True, "32"):
+    for bad in (16, 128, True, "32"):
         refused("TN_BOND", lambda bad=bad: Emulator(space="tensor", bond_dim=bad))
+    wide = Emulator(space="tensor", bond_dim=64)  # χ = 64 is N = 16's (revision 2, D95)
+    refused("TN_BOND", lambda: run(chain(8, sweep()), wide), "bond_dim 32 at N = 8, not 64")
+    tensor = run(chain(16, sweep()), wide).report.tensor
+    assert tensor is not None
+    assert tensor.bond_dim == 64
+    assert (cells.bond(12), cells.bond(16)) == (32, 64)
     with pytest.raises(FormatError, match="bond_dim= is for space='tensor'"):
         Emulator(bond_dim=32)
     refused("TN_PRECISION", lambda: Emulator(space="tensor", precision="single"))
@@ -199,7 +205,7 @@ def test_the_register_is_a_tested_chain() -> None:
     positions = np.stack([4.8 * np.arange(8.0), np.zeros(8)], 1)
     refused("TN_REGISTER", lambda: _tensor_api.check_register(positions, 1.0), "C6 is 1.0")
     assert _tensor_api.check_register(positions + 0.004, cells.C6) == 8
-    for n in (10, 16, 20, 24, 28, 32, 48):
+    for n in (10, 20, 24, 28, 32, 48):
         refused("TN_SIZE", lambda n=n: run(chain(n, sweep())), f"has {n} atoms")
 
 

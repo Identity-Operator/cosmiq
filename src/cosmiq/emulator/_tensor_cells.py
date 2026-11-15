@@ -46,8 +46,15 @@ KNOT_TOLERANCE = 1e-9
 """rad/µs: how far a knot vector may be from a tested program's to be that program (B5)."""
 
 BOND_DIM = 32
-"""χ: the only bond dimension tested and claimed (revision 2's χ = 64 retest at N = 16 left no
-record, so it ships nothing: 8.2 code audit M1)."""
+"""χ at N <= 12, as first tested."""
+BOND_DIMS = (32, 64)
+"""The bond dimensions a cell may run at (revision 2, D90/D95: 64 at N = 16)."""
+
+
+def bond(n: int) -> int:
+    """A cell's χ: 32 at N <= 12, 64 at N = 16 (revision 2, D95's retest: at χ = 32 the
+    truncation guard tripped at N = 16-32 by about 0.03%; review/stage-8-2/retest-n16/)."""
+    return BOND_DIM if n <= 12 else 64
 
 
 def reach(n: int) -> int:
@@ -110,14 +117,18 @@ FORWARD: Mapping[tuple[str, int], Programs] = {
     ("A", 8): ENVELOPE,
     ("A", 12): ENVELOPE,
     ("B", 12): frozenset({CONSTANT}),
+    ("A", 16): ENVELOPE,
+    ("B", 16): frozenset({CONSTANT}),
 }
 """(class, N) -> the programs whose densities and correlations are claimed (contracts B2 under
 F1'', revised by R1-R4), as the exits passed (notes/stage-8-2-build-report.md):
-- N = 16, 20, 28 and 32 aren't cells: a χ = 32 run tripped the truncation guard at each (summed
-  discarded weight above 1e-6: r1, r2 and class B at 16, class B and r1 at 20, sweep at 28, r1
-  at 32), and a miss fails the cell (R4 at 28 and 32);
+- N = 16 is a cell at χ = 64 (revision 2, D95: E2, E3 and E4 passed, records in
+  review/stage-8-2/retest-n16/); at χ = 32 its guard had tripped;
+- N = 20, 28 and 32 aren't cells: a χ = 32 run tripped the truncation guard at each (summed
+  discarded weight above 1e-6: class B and r1 at 20, sweep at 28, r1 at 32), a miss fails the
+  cell (R4 at 28 and 32), and their χ = 64 retest wasn't run (the cap);
 - class B at N = 8 isn't a cell: E1 missed its 1e-6 rule (3.2458225981413236e-06)."""
-GRADIENT: Mapping[int, Programs] = {8: ENVELOPE, 12: ENVELOPE}
+GRADIENT: Mapping[int, Programs] = {8: ENVELOPE, 12: ENVELOPE, 16: ENVELOPE}
 """N -> class A's programs whose ∂(densities)/∂(6 knots) is claimed."""
 SIZES = tuple(sorted({n for _, n in FORWARD}))
 """Every chain length a cell has (D67: no other length, in between or beyond)."""

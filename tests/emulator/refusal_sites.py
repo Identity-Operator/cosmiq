@@ -72,6 +72,7 @@ SITES: dict[tuple[str, str, str], int] = {
     ("PL_UNVERIFIED", "pennylane._device", "_emulator"): 1,
     ("PROBS_LARGE", "emulator._observables", "refuse_large"): 1,
     ("TN_BOND", "emulator._tensor_api", "check_options"): 1,
+    ("TN_BOND", "emulator._tensor_api", "run"): 1,
     ("TN_DEVICE", "emulator._tensor_api", "run"): 1,
     ("TN_DRIVE", "emulator._tensor_api", "classify"): 2,
     ("TN_DT", "emulator._tensor_api", "run"): 1,

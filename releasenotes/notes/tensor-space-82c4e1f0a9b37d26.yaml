@@ -2,7 +2,7 @@
 features:
   - |
     ``Emulator(space="tensor")`` (Stage 8.2, docs/emulator.md "The tensor space"): an MPS
-    evolved by two-site TDVP on the emulator's 20 ns cells, at ``bond_dim=32``, complex128 on
+    evolved by two-site TDVP on the emulator's 20 ns cells, at ``bond_dim=32`` (64 at N = 16), complex128 on
     the CPU, with an exact MPO holding every pair. It runs only on the chains, programs and sizes its exits tested: a uniform
     4.8 µm chain, class A (round 4 Q1's six-knot layout) and class B (the constant drive),
     densities and correlations in expectation, and gradients of densities with respect to
@@ -13,7 +13,8 @@ features:
     reference to the exact dynamics: what was tested there is agreement with χ = 64 and with
     TeNPy's TDVP.
   - |
-    ``Emulator(bond_dim=...)``: valid only with ``space="tensor"`` (None or 32).
+    ``Emulator(bond_dim=...)``: valid only with ``space="tensor"``: None, or the cell's tested
+    value (32 at N <= 12, 64 at N = 16).
 fixes:
   - |
     6c-2's code audit: an engine gate built by hand can no longer open a held code
