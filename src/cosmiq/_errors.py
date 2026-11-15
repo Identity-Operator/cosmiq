@@ -694,6 +694,15 @@ _TABLE: tuple[Refusal, ...] = (
         CapabilityError,
         alternative="device='cosmiq-ref-1' or 'cosmiq-ref-1-ideal'",
     ),
+    # --- the digital path, remote (Stage 8.1b, notes/stage-8-contracts-a.md) --------------
+    Refusal(
+        "DIGITAL_TARGET",
+        "NOT_IMPLEMENTED",
+        "a session on {target}: digital jobs run on the virtual QPU (a vqpu:* session) or in "
+        "cq.remote.local(), not on an emu:* box",
+        CapabilityError,
+        alternative="cq.remote.session('vqpu:cosmiq-ref-1') or cq.remote.local()",
+    ),
     # --- the algorithm library (Stage 8.3, notes/stage-8-contracts-a.md) -------------------
     Refusal(
         "LIB_MARGIN",

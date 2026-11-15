@@ -9,6 +9,7 @@ digital profile; with `noise=False`, from the ideal state."""
 import math
 from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 import numpy.typing as npt
@@ -53,9 +54,11 @@ class Setup:
     max_memory: int
 
 
-def setup(device: str, register: Register, noise: bool, seed: int | None, max_memory: int) -> Setup:
-    """Checks a primitive's arguments: the device's profile (`DIGITAL_DEVICE`), the register
-    (`DIGITAL_SIZE` above 16 atoms), and the types and ranges of the rest."""
+def setup(
+    device: str | None, register: Register, noise: bool, seed: int | None, max_memory: int
+) -> Setup:
+    """Checks a primitive's arguments: the device's profile (`DIGITAL_DEVICE`, None included),
+    the register (`DIGITAL_SIZE` above 16 atoms), and the types and ranges of the rest."""
     profile = load(device)
     if not isinstance(register, Register):
         raise TypeError(f"register must be a cosmiq Register, not {type(register).__name__}")
@@ -65,7 +68,7 @@ def setup(device: str, register: Register, noise: bool, seed: int | None, max_me
     if seed is not None:
         whole(seed, "seed", 0)
     whole(max_memory, "max_memory", 1)
-    return Setup(device, profile, register.positions, noise, seed, max_memory)
+    return Setup(profile.device, profile, register.positions, noise, seed, max_memory)
 
 
 def whole(value: object, name: str, low: int) -> None:
@@ -85,13 +88,27 @@ class SamplerV2(BaseSamplerV2):
     - `max_memory`: a planning budget in bytes for the states that run together, from a memory
       model; not a bound on the process (default 2 GiB).
 
-    Circuits must be native (`cosmiq.qiskit.target`), measured at the end only."""
+    Circuits must be native (`cosmiq.qiskit.target`), measured at the end only.
+
+    With `session=` (a vqpu:* session or `cq.remote.local()`) it's the remote sampler instead
+    (Stage 8.1b, `cosmiq.qiskit._remote`): `SamplerV2(session=..., register=..., device=None,
+    seed=None, default_shots=None)`, whose default is the target's maximum, 1,000 shots."""
+
+    def __new__(cls, *args: Any, session: object = None, **kwargs: Any) -> "SamplerV2":
+        if session is not None:  # Stage 8.1b: the remote sampler
+            from cosmiq.qiskit._remote import RemoteSamplerV2
+
+            remote: SamplerV2 = super().__new__(RemoteSamplerV2)
+            return remote
+        instance: SamplerV2 = super().__new__(cls)
+        return instance
 
     def __init__(
         self,
         *,
-        device: str,
+        device: str | None = None,
         register: Register,
+        session: object = None,
         noise: bool = True,
         seed: int | None = None,
         trajectories: int | None = None,

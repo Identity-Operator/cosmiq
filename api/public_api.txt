@@ -462,9 +462,9 @@ cosmiq.qec.register_code: function(name, factory)
 cosmiq.qec.register_decoder: function(name, factory)
 cosmiq.qec.sample: function(circuit, erasures, shots, seed=...)
 cosmiq.qiskit.EstimatorV2: class
-cosmiq.qiskit.EstimatorV2.__init__: method(*, device, register, noise=..., seed=..., trajectories=..., default_precision=..., max_memory=...)
+cosmiq.qiskit.EstimatorV2.__init__: method(*, device=..., register, session=..., noise=..., seed=..., trajectories=..., default_precision=..., max_memory=...)
 cosmiq.qiskit.SamplerV2: class
-cosmiq.qiskit.SamplerV2.__init__: method(*, device, register, noise=..., seed=..., trajectories=..., default_shots=..., max_memory=...)
+cosmiq.qiskit.SamplerV2.__init__: method(*, device=..., register, session=..., noise=..., seed=..., trajectories=..., default_shots=..., max_memory=...)
 cosmiq.qiskit.target: function(device, register)
 cosmiq.remote.LocalSession: class
 cosmiq.remote.LocalSession.__enter__: method()

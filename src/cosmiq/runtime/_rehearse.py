@@ -544,6 +544,9 @@ class RehearsalSession(RemoteSession):
                 raise unverified(count)
             text = dump_document(job)  # the job's own rules, as the client and the box check them
             doc = json.loads(text)
+            if doc["payload"].get("digital") is not None:  # 8.1b: before booking, k unchanged
+                detail = "a digital job isn't rehearsed (deferred): run it on the vQPU or local()"
+                raise RefusedError("REHEARSAL_DIGITAL", detail)
             schedule = doc["payload"]["schedule"]
             rows = len(schedule["rows"])
             shots = int(doc["shots"])

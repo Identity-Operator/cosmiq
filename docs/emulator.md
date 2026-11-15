@@ -805,6 +805,7 @@ Every refusal the emulator raises on purpose has a code (generated from the regi
 | `DIGITAL_RANGE` | INVALID | no | a CZ out of range, a qubit outside the register, a duplicate operand | fix: transpile with cosmiq.qiskit.target(device, register) |
 | `DIGITAL_PARAM_EXPR` | NOT_IMPLEMENTED | no | a parameter expression that isn't affine | fix: write the angle as Σ aₖθₖ + b, or bind the parameters first |
 | `DIGITAL_DEVICE` | NOT_IMPLEMENTED | no | a device with no digital profile, such as cosmiq-ref-1-future | fix: device='cosmiq-ref-1' or 'cosmiq-ref-1-ideal' |
+| `DIGITAL_TARGET` | NOT_IMPLEMENTED | no | a remote digital job on an emu:* session | fix: cq.remote.session('vqpu:cosmiq-ref-1') or cq.remote.local() |
 | `LIB_MARGIN` | INVALID | no | a library graph whose edges or non-edges miss the 2.5 Ω / 0.5 Ω margins | fix: a spacing where every edge has V >= 2.5 Ω and every non-edge V <= 0.5 Ω |
 | `LIB_SIZE` | LIMIT | no | exact MIS sizes or set counts above 24 vertices | fix: a graph of at most 24 vertices |
 | `LIB_CZ_GRAPH` | NOT_IMPLEMENTED | no | an IQP interaction outside the register's CZ pairs | fix: interactions on the register's CZ pairs only |

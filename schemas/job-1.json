@@ -621,6 +621,179 @@
       "title": "DiagonalModel",
       "type": "object"
     },
+    "DigitalAngle": {
+      "additionalProperties": false,
+      "description": "b + Σ coeff[i]·row[index[i]]: indices increasing, coefficients non-zero.",
+      "properties": {
+        "coeff": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 20000,
+          "title": "Coeff",
+          "type": "array"
+        },
+        "const": {
+          "title": "Const",
+          "type": "number"
+        },
+        "index": {
+          "items": {
+            "exclusiveMaximum": 20000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 20000,
+          "title": "Index",
+          "type": "array"
+        }
+      },
+      "required": [
+        "const",
+        "index",
+        "coeff"
+      ],
+      "title": "DigitalAngle",
+      "type": "object"
+    },
+    "DigitalOp": {
+      "additionalProperties": false,
+      "description": "One native op: its gate, its qubits and its angles.",
+      "properties": {
+        "angles": {
+          "items": {
+            "oneOf": [
+              {
+                "type": "number"
+              },
+              {
+                "$ref": "#/$defs/DigitalAngle"
+              }
+            ]
+          },
+          "maxItems": 2,
+          "title": "Angles",
+          "type": "array"
+        },
+        "gate": {
+          "enum": [
+            "r",
+            "rz",
+            "cz",
+            "barrier"
+          ],
+          "title": "Gate",
+          "type": "string"
+        },
+        "qubits": {
+          "items": {
+            "exclusiveMaximum": 16,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "title": "Qubits",
+          "type": "array"
+        }
+      },
+      "required": [
+        "gate",
+        "qubits"
+      ],
+      "title": "DigitalOp",
+      "type": "object"
+    },
+    "DigitalPayload": {
+      "additionalProperties": false,
+      "description": "`payload.digital`: one native circuit and its parameter rows (the module's format).",
+      "properties": {
+        "measured": {
+          "items": {
+            "exclusiveMaximum": 16,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 16,
+          "title": "Measured",
+          "type": "array"
+        },
+        "ops": {
+          "items": {
+            "$ref": "#/$defs/DigitalOp"
+          },
+          "maxItems": 10000,
+          "title": "Ops",
+          "type": "array"
+        },
+        "parameters": {
+          "maximum": 20000,
+          "minimum": 0,
+          "title": "Parameters",
+          "type": "integer"
+        },
+        "profile_version": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Profile Version",
+          "type": "string"
+        },
+        "qubits": {
+          "maximum": 16,
+          "minimum": 1,
+          "title": "Qubits",
+          "type": "integer"
+        },
+        "register": {
+          "items": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "title": "Register",
+          "type": "array"
+        },
+        "rows": {
+          "items": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "maxItems": 256,
+          "minItems": 1,
+          "title": "Rows",
+          "type": "array"
+        },
+        "seed": {
+          "anyOf": [
+            {
+              "pattern": "^(0|[1-9][0-9]{0,18})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Seed"
+        }
+      },
+      "required": [
+        "profile_version",
+        "register",
+        "qubits",
+        "parameters",
+        "ops",
+        "measured",
+        "rows"
+      ],
+      "title": "DigitalPayload",
+      "type": "object"
+    },
     "EmulatorModel": {
       "additionalProperties": false,
       "description": "The emulator's options, resolved on the client: `precision` is never \"auto\".",
@@ -1136,7 +1309,7 @@
     },
     "PayloadModel": {
       "additionalProperties": false,
-      "description": "What to run: a `cosmiq.schedule/1` document, or circuits (contracts §10): one of the\ntwo.",
+      "description": "What to run: a `cosmiq.schedule/1` document, circuits (contracts §10) or a digital\ncircuit (Stage 8.1b, `_digital`): one of the three.",
       "properties": {
         "circuits": {
           "anyOf": [
@@ -1154,6 +1327,17 @@
           ],
           "default": null,
           "title": "Circuits"
+        },
+        "digital": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DigitalPayload"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "schedule": {
           "anyOf": [

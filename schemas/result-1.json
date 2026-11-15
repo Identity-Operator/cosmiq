@@ -98,6 +98,51 @@
       "title": "CircuitValues",
       "type": "object"
     },
+    "DigitalBits": {
+      "description": "A `u1` ndarray of read bits, [rows, shots, measured qubits].",
+      "properties": {
+        "b64": {
+          "title": "B64",
+          "type": "string"
+        },
+        "dtype": {
+          "const": "u1",
+          "title": "Dtype",
+          "type": "string"
+        },
+        "shape": {
+          "items": {
+            "maximum": 2147483648,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "title": "Shape",
+          "type": "array"
+        }
+      },
+      "required": [
+        "dtype",
+        "shape",
+        "b64"
+      ],
+      "title": "DigitalBits",
+      "type": "object"
+    },
+    "DigitalOutputs": {
+      "description": "A digital result's `outputs.digital`.",
+      "properties": {
+        "bits": {
+          "$ref": "#/$defs/DigitalBits"
+        }
+      },
+      "required": [
+        "bits"
+      ],
+      "title": "DigitalOutputs",
+      "type": "object"
+    },
     "EngineModel": {
       "description": "One chunk's `EngineInfo`: `precision` is its dtype (\"complex128\", \"complex64\").",
       "properties": {
@@ -321,6 +366,17 @@
           ],
           "default": null,
           "title": "Circuits"
+        },
+        "digital": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DigitalOutputs"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "expectations": {
           "additionalProperties": {
@@ -649,6 +705,19 @@
           "maxLength": 128,
           "title": "Emulator",
           "type": "string"
+        },
+        "profile_version": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Profile Version"
         },
         "run_seconds": {
           "minimum": 0,

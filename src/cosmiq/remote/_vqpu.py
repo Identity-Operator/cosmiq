@@ -244,8 +244,9 @@ def verify(
     the `job` sent, that job's target; that its `key_id` is one of `keys` (a target's
     `TargetStatus.keys`, or the list itself) and valid at its `released_at`; the ed25519
     signature over its canonical JSON (needs `cosmiq[verify]`: an ImportError naming it
-    otherwise); that its `result_digest` is the view's result's; and, given the `job` (its
-    document or canonical text), that its `job_digest` is that job's. Returns the receipt; any
+    otherwise); that its `result_digest` is the view's result's; for a digital job (Stage 8.1b),
+    that it names the result's `profile_version`; and, given the `job` (its document or
+    canonical text), that its `job_digest` is that job's. Returns the receipt; any
     failure, on any input, raises RemoteError("bad_receipt")."""
     try:
         return _verify(view, keys, job, job_id)
@@ -302,6 +303,13 @@ def _verify(
         dict(result), signed=True
     ) != receipt.get("result_digest"):
         raise _bad("the receipt's result_digest isn't the digest of the view's result")
+    payload = None if sent is None else sent.get("payload")
+    digital = isinstance(payload, Mapping) and "digital" in payload
+    if digital or "profile_version" in receipt:  # Stage 8.1b (B5): a digital job's profile
+        block = result.get("vqpu")
+        ran = block.get("profile_version") if isinstance(block, Mapping) else None
+        if not isinstance(ran, str) or receipt.get("profile_version") != ran:
+            raise _bad("a digital job's receipt names the profile_version its result ran")
     if job is not None:
         text = job if isinstance(job, str) else _canonical.encode(dict(job), signed=True)
         digest = "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
