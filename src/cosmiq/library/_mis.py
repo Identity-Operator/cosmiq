@@ -25,7 +25,7 @@ from cosmiq._program import program as _program
 from cosmiq._register import Register
 from cosmiq._waveforms import pwl
 from cosmiq.devices import DeviceSpec
-from cosmiq.library._graphs import Graph, _spec, as_bits, omega_of
+from cosmiq.library._graphs import Graph, _spec, as_bits, check_margins, omega_of
 
 __all__ = [
     "DELTA_END",
@@ -69,7 +69,11 @@ def program(
     largest Ω on its grid) over `ramp`, Δ goes linearly from `delta_start` to `delta_end` while
     Ω holds, and Ω ramps back to 0 with Δ at `delta_end`. `omega`, `delta_start` and
     `delta_end` are the program's parameters ("params.omega" and so on). Times are µs and must
-    sit on the device's clock; the device's check runs now (ConstraintError)."""
+    sit on the device's clock; the device's check runs now (ConstraintError).
+
+    The register's margins are checked at this `omega` (`LIB_MARGIN`): a graph built at one Ω
+    and driven at another, with a pair between 0.5 Ω and 2.5 Ω at the drive, is refused. Build
+    the graph with the same `omega` and `device` as the program."""
     spec = _spec(device)
     for name, value in (("duration", duration), ("ramp", ramp)):
         if isinstance(value, bool) or not isinstance(value, int | float) or not value > 0:
@@ -77,6 +81,9 @@ def program(
     if not duration > 2 * ramp:
         raise ValueError(f"duration ({duration} µs) must be longer than two ramps ({ramp} µs)")
     times = [0.0, float(ramp), float(duration) - float(ramp), float(duration)]
+    strength = omega_of(spec, omega)
+    rule = "the graph's margins must hold at the program's Ω; build it with the same omega"
+    check_margins("mis.program", np.asarray(register.positions), spec, strength, rule)
 
     def drive(p: Any) -> GlobalDrive:
         start, end = p["delta_start"], p["delta_end"]
@@ -86,7 +93,7 @@ def program(
         )
 
     parameters = {
-        "omega": omega_of(spec, omega),
+        "omega": strength,
         "delta_start": float(delta_start),
         "delta_end": float(delta_end),
     }

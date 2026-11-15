@@ -77,7 +77,9 @@ The windows at cosmiq-ref-1's Ω = 15.079 rad/µs, and the default spacings:
   to `omega` over `ramp`, Δ goes linearly from `delta_start` to `delta_end` while Ω holds, and Ω
   ramps back to 0. `delta_end` sits below a kings edge's V at the default spacing (43.4 rad/µs
   on a diagonal) and above the tails beyond it. `omega` and both detunings are the program's
-  parameters.
+  parameters. The register's margins are checked at the program's `omega`: a graph built at
+  one Ω and driven at another, with a pair between 0.5 Ω and 2.5 Ω at the drive, is refused
+  (`LIB_MARGIN`), so build the graph with the same `omega` as the program.
 - `mis.postprocess(bits, graph)`: every shot made a maximal independent set. **Repair:** while
   two chosen vertices share an edge, drop the chosen vertex with the most chosen neighbours (the
   lowest index on a tie). **Fill:** add each vertex with no chosen neighbour, lowest degree
@@ -163,7 +165,7 @@ held-out seed and the same rule. There was one attempt only, and it is the table
 
 | Code | Kind | Refuses |
 | --- | --- | --- |
-| `LIB_MARGIN` | INVALID | a lattice or positions with an edge below 2.5 Ω or a non-edge above 0.5 Ω |
+| `LIB_MARGIN` | INVALID | a lattice or positions with an edge below 2.5 Ω or a non-edge above 0.5 Ω; `mis.program` on a register with a pair between the two at the program's Ω (a graph built at another `omega`) |
 | `LIB_SIZE` | LIMIT | `exact_size`, `count_sets` or `report` above 24 vertices |
 | `LIB_CZ_GRAPH` | NOT_IMPLEMENTED | an IQP interaction outside the register's CZ pairs |
 
@@ -171,16 +173,16 @@ The digital path's own refusals (`DIGITAL_DEVICE`, `DIGITAL_SIZE` and the rest) 
 
 ## The exits
 
-Run on a rented Linux CPU box inside check_all; the numbers are in
-notes/stage-8-3-build-report.md.
+Run on a rented Linux CPU box inside check_all, the seeds fixed before the run (graphs 83003,
+shots 83013-83022, control 83004 for L3).
 
 | Exit | Rule | Result |
 | --- | --- | --- |
 | L1, lattices | 30 seeded fillings (N ≤ 16): the device check passes, the unit-disk graph is the intended one, the margins hold, 30/30; 5 infeasible spacings refused with `LIB_MARGIN` | passed: 30/30 (N = 6-16; smallest edge V/Ω 2.875606355859141, largest non-edge 0.3819101676197766); 5/5 refused |
 | L2, a valid MIS | `postprocess` on 10⁴ random bitstrings over 20 graphs: 100% independent and maximal | passed: 20/20 graphs, every shot |
-| L3(a), against a random control | noise off, 10 kings graphs with N = 8-12, 4 µs, 1,000 shots: the post-processed fraction reaching the MIS beats that of 1,000 uniform random bitstrings put through the same `postprocess`, one-sided Fisher exact test at 99%, on ≥ 8/10 | passed: 8/10. Graphs 3 and 6 have p0 = 1 (every maximal set is maximum), so neither test can pass on them by construction |
-| L3(b), against an exact baseline | p_emu, the fraction of raw shots that are maximum independent sets, above p0 = #maximum / #maximal by a one-sided exact binomial test at 99%, on ≥ 8/10 | passed: 8/10, the same two graphs out; p_emu 0.949-0.981 |
-| L3, ref-1's noise | the same, reported, not graded | reported in notes/stage-8-3-build-report.md (20 noise trajectories for 1,000 shots) |
+| L3(a), against a random control | noise off, 10 kings graphs with N = 8-12, 4 µs, 1,000 shots: the post-processed fraction reaching the MIS beats that of 1,000 uniform random bitstrings put through the same `postprocess`, one-sided Fisher exact test at 99%, on ≥ 8/10 | passed: 8 of 8 testable graphs (2 untestable, p₀ = 1), which meets ≥ 8/10. Graphs 3 and 6 have p₀ = 1 (every maximal set is maximum), so neither test can pass on them by construction |
+| L3(b), against an exact baseline | p_emu, the fraction of raw shots that are maximum independent sets, above p0 = #maximum / #maximal by a one-sided exact binomial test at 99%, on ≥ 8/10 | passed: 8 of 8 testable graphs (2 untestable, p₀ = 1, the same two); p_emu 0.949-0.981 |
+| L3, ref-1's noise | the same, reported, not graded | the 1,000 shots spread over 20 noise trajectories, 50 shots per draw: p_emu 0.586-0.721, raw shots independent 0.873-0.949, post-processed at the MIS 876-1000 of 1,000 (control 482-1000). No p-values: they are not a valid test here (shots correlated within trajectories) |
 | L4, the exact MIS | the brute force against networkx's maximum clique of the complement (test only), 50/50 | passed: 50/50 (sizes and the counts of maximum and maximal sets) |
 | L5, reservoir wiring | the features equal a direct `Emulator.run` to 1e-12, 20/20 | passed: 20/20, largest difference 0.0 |
 | L6, NARMA2 | the reservoir's test NMSE below ridge on the raw window | passed on the second attempt (above); the first draw failed |
