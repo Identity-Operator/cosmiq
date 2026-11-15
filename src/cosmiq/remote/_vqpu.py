@@ -310,9 +310,9 @@ def _verify(
     # Stage 8.1b (B5): a digital job's profile. Without the job, a result that names a profile
     # marks the job digital too (8.1b audit m1).
     digital = (isinstance(payload, Mapping) and "digital" in payload) or ran is not None
-    if digital or "profile_version" in receipt:
-        if not isinstance(ran, str) or receipt.get("profile_version") != ran:
-            raise _bad("a digital job's receipt names the profile_version its result ran")
+    named = isinstance(ran, str) and receipt.get("profile_version") == ran
+    if (digital or "profile_version" in receipt) and not named:
+        raise _bad("a digital job's receipt names the profile_version its result ran")
     if job is not None:
         text = job if isinstance(job, str) else _canonical.encode(dict(job), signed=True)
         digest = "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()

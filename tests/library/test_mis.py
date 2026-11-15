@@ -49,7 +49,8 @@ def test_a_graph_built_at_another_omega_is_refused_by_name() -> None:
     with pytest.raises(CapabilityRefusal) as caught:
         mis.program(reg, omega=10.0)  # 0.542 Ω at the drive: between the margins
     assert caught.value.codes == ("LIB_MARGIN",)
-    assert "mis.program" in str(caught.value) and "Ω = 10 rad/µs" in str(caught.value)
+    assert "mis.program" in str(caught.value)
+    assert "Ω = 10 rad/µs" in str(caught.value)
     slow, _ = graphs.kings(3, 3, omega=10.0)  # the same Ω for both: accepted
     amplitude = mis.program(slow, omega=10.0)().channels["amplitude"].values
     assert amplitude.max() == pytest.approx(10.0, abs=1e-9)
