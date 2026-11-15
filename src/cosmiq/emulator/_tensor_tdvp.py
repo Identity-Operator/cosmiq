@@ -11,9 +11,9 @@ site 0, and ends it so.
 
 **Local exponentials** are Lanczos (Hochbruck & Lubich 1997), stopped once the residual
 estimate β_m·|[e^{-iτT_m}]_{m,1}| is at most 1e-12, with m <= 40; at m = 40 the run carries on
-up to 6.9e-8, warned about and reported (the lead's ruling, 14 Nov), and above it is refused
-(TN_LANCZOS, 8.2 audit m2). No
-reorthogonalisation (as TeNPy's default).
+up to 6.883286570759669e-08 (20 times 3.441643285379835e-09), warned about and reported (the lead's
+ruling, 14 Nov), and above it is refused (TN_LANCZOS, 8.2 audit m2). No reorthogonalisation
+(as TeNPy's default).
 
 **Gradients** are reverse-mode autograd through this discrete map, each cell under
 `torch.utils.checkpoint` (as `_blockade.py`). A cell's first call records its trace (every

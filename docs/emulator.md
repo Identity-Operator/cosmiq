@@ -795,7 +795,7 @@ Every refusal the emulator raises on purpose has a code (generated from the regi
 | `TN_NOISE` | NOT_IMPLEMENTED | no | any noise, SPAM or readout; trajectories= | fix: space='full' |
 | `TN_OPTIONS` | NOT_IMPLEMENTED | no | keep_state, initial=, samples_only, method=, backend=, tol=, max_memory=, a gradient mode but auto, checkpoint or none |  |
 | `TN_PATH` | NOT_IMPLEMENTED | no | remote sessions, cq.remote.local(), the virtual QPU, PennyLane, vjp | fix: run Emulator(space='tensor') here, or use space='full' |
-| `TN_LANCZOS` | INVALID | no | a Lanczos stop at m = 40 above a residual of 6.9e-8 | fix: space='full' |
+| `TN_LANCZOS` | INVALID | no | a Lanczos stop at m = 40 above a residual of 6.883286570759669e-08 (20 times 3.441643285379835e-09) | fix: space='full' |
 | `TN_TRUNCATION` | INVALID | no | a run whose summed discarded weight passed 1e-6 | fix: space='full' |
 | `PL_UNVERIFIED` | MISUSE | no | an unverified Emulator given to the PennyLane device |  |
 | `GE_UNVERIFIED` | MISUSE | no | an unverified Emulator given to cq.gradients.estimate |  |
@@ -924,8 +924,8 @@ Hamiltonian is an exact MPO holding every pair, Vᵢⱼ = C6/|rᵢ - rⱼ|⁶ fr
 (r_c = N - 1, so nothing is dropped). Time runs on the emulator's 20 ns cells with H at each
 cell's midpoint, one symmetric two-site TDVP sweep pair per cell. Local exponentials are Lanczos
 to a residual of 1e-12 (at most 40 vectors). A stop at 40 vectors above 1e-12 warns and is
-recorded in the report. Above 6.9e-8, 20 times the worst recorded passing stop
-(3.441643285379835e-09, class B at N = 16), the run is refused (`TN_LANCZOS`). That is a convergence guard: the accuracy
+recorded in the report. Above 6.883286570759669e-08, 20 times the worst recorded passing stop
+(20 × 3.441643285379835e-09, class B at N = 16), the run is refused (`TN_LANCZOS`). That is a convergence guard: the accuracy
 claims rest on E2 and E3 at the tested programs, not on the residual. Truncation keeps sᵢ/s₁ >= 1e-10, at most χ = 32.
 Gradients are reverse-mode autograd through this discrete map, checkpointed cell by cell; the
 SVD's backward is the exact derivative of the truncated forward, for complex matrices,

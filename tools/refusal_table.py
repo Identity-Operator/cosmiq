@@ -105,7 +105,8 @@ REFUSES = {
     "TN_OPTIONS": "keep_state, initial=, samples_only, method=, backend=, tol=, max_memory=, "
     "a gradient mode but auto, checkpoint or none",
     "TN_PATH": "remote sessions, cq.remote.local(), the virtual QPU, PennyLane, vjp",
-    "TN_LANCZOS": "a Lanczos stop at m = 40 above a residual of 6.9e-8",
+    "TN_LANCZOS": "a Lanczos stop at m = 40 above a residual of 6.883286570759669e-08 "
+    "(20 times 3.441643285379835e-09)",
     "TN_TRUNCATION": "a run whose summed discarded weight passed 1e-6",
 }
 """What each code refuses, in a few words (contracts C3's "Refuses" column)."""
