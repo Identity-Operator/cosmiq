@@ -251,7 +251,8 @@ def test_the_pick_falls_back_and_follows_the_lineage(
     assert (picked["step"], picked["fallbacks"]) == (5, [])
     assert picked["path"] == source / ".ckpt" / _store.checkpoint_name(5)
     damaged = source / ".ckpt" / _store.checkpoint_name(5)
-    damaged.write_bytes(damaged.read_bytes()[:-1] + b"\0")
+    data = damaged.read_bytes()
+    damaged.write_bytes(data[:-1] + bytes([data[-1] ^ 0xFF]))  # always a different byte
     (source / ".ckpt" / _store.checkpoint_name(3)).unlink()
     picked = _local.pick(source)
     assert picked["step"] == 1

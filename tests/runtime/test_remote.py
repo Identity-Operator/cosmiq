@@ -702,7 +702,8 @@ def test_a_remote_checkpoint_and_the_log(site: FakeRuntimeSite) -> None:
     assert loaded.header["step"] == 199
     assert torch.equal(loaded.state["t"], torch.full((2,), 199.0))
     path = next(o["path"] for o in site.objects_of(rid) if o["step"] == 199)
-    site.storage[path] = site.storage[path][:-1] + b"\0"
+    stored = site.storage[path]
+    site.storage[path] = stored[:-1] + bytes([stored[-1] ^ 0xFF])  # always a different byte
     with pytest.raises(RefusedError, match="CHECKPOINT_SHA256"):
         newest.load()
     with site.cond:
