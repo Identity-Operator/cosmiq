@@ -122,6 +122,9 @@ with cq.remote.session("vqpu:cosmiq-ref-1") as qpu:
   unbound on the wire, and the box binds each row itself, without Qiskit.
 - **Physics:** the box's own. That is the profile's full noise with its readout errors, one
   trajectory per shot, at 1 to 1,000 shots a row.
+- **Run time:** a job inside every cap can still need hours of CPU near them (16 qubits, many
+  gates, 100,000 shots × rows), past a vQPU job's `limits.max_seconds` (at most 3,600 s). The
+  box stops it at that limit, and the job ends failed with the code `timeout`.
 - **Shots:** the remote `SamplerV2`'s `default_shots` is the target's maximum, 1,000 a row, not
   Qiskit's 1,024. So `run()` without `shots=` is accepted, and `shots=` (or `default_shots=`)
   above 1,000 is refused with a `FormatError` naming the limit. `noise`, `trajectories`, `max_memory` and, on
@@ -134,8 +137,10 @@ with cq.remote.session("vqpu:cosmiq-ref-1") as qpu:
 - **The remote `EstimatorV2`** (`default_precision=0.05`) measures each pub's Pauli terms in
   qubit-wise commuting groups, formed greedily in the order the terms come. Each group runs as
   sampler jobs at shots = ⌈1/precision²⌉, and a precision below about 0.0317 (over 1,000 shots)
-  is refused. As in Qiskit's `BackendEstimatorV2`, `evs` = Σ cᵢ⟨Pᵢ⟩ and
-  `stds` = √(Σ cᵢ²(1 − ⟨Pᵢ⟩²)/shots). Readout errors enter, as on hardware.
+  is refused. It computes `evs` = Σ cᵢ⟨Pᵢ⟩ and `stds` = √(Σ cᵢ²(1 − ⟨Pᵢ⟩²)/shots), the method
+  of Qiskit's `BackendEstimatorV2`. Readout errors enter, as on hardware. This describes the
+  method: unit tests check the grouping, the basis changes (GHZ, within 5 × precision) and the
+  shots, but no exit compares its statistics with a reference.
 - **Results** have the local primitives' shapes. The metadata gives the target, the
   `profile_version` the box ran, the seed (`None` on the virtual QPU) and the number of jobs.
   The box's result names its `profile_version`, and `cq.remote.verify` checks that a digital
