@@ -265,7 +265,7 @@ class Samples:
 def sample(
     schedule: Schedule, dt: float | None = None, rule: Literal["midpoint"] = "midpoint"
 ) -> Samples:
-    """Raises FormatError unless the duration and every breakpoint (and PWC edge) are whole
+    r"""Raises FormatError unless the duration and every breakpoint (and PWC edge) are whole
     numbers of `dt` (within 1e-9 µs): a cell can't hold a breakpoint inside it, so a ramp that
     starts or ends there would be sampled wrong. The error names the first breakpoint off
     the grid.
@@ -273,10 +273,11 @@ def sample(
     `dt=None` means the clock period of the schedule's device, a bundled device looked up by
     id; an untargeted schedule needs an explicit `dt`.
 
-    Cell j covers [j·dt, (j + 1)·dt) and is represented by its midpoint t_j = (j + ½)·dt.
+    Cell :math:`j` covers :math:`[j \cdot dt, (j + 1) \cdot dt)` and is represented by its
+    midpoint :math:`t_j = (j + \tfrac{1}{2}) \cdot dt`.
     A PWL channel is evaluated there by linear interpolation, which is its exact average over
     the cell when the breakpoints are on the grid. A PWC channel takes the value of the
-    segment that contains t_j: exactly the segment's value, never a blend. Differentiable
+    segment that contains :math:`t_j`: exactly the segment's value, never a blend. Differentiable
     in the channel values."""
     if rule != "midpoint":
         raise FormatError(f"unknown sampling rule {rule!r}; the rule is 'midpoint'")

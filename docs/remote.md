@@ -85,20 +85,20 @@ trajectories=None, dt=None, spec=None, gradient="auto")` takes `Emulator.run`'s 
 ### Gradients
 
 The box differentiates with respect to the schedule's **slots** (its free values, the
-numbers your parameters produced), and your laptop holds θ → slots: `drive()` may be any torch
+numbers your parameters produced), and your laptop holds $\theta \to \text{slots}$: `drive()` may be any torch
 code, and the device's straight-through rounding stays on your graph. `run()` returns
 expectations attached to that graph, so `loss.backward()` gives local autograd's gradient.
 
-How ∂y/∂slots comes back (`gradient=`):
+How $\partial y/\partial\,\text{slots}$ comes back (`gradient=`):
 
-- **`"auto"`** takes **the Jacobian** in the same job while a row has O ≤ 64 scalar outputs
-  and B·O·S ≤ 524,288 (B rows, S slots). The box takes one reverse pass per output, over every
+- **`"auto"`** takes **the Jacobian** in the same job while a row has $O \le 64$ scalar outputs
+  and $B \cdot O \cdot S \le 524{,}288$ ($B$ rows, $S$ slots). The box takes one reverse pass per output, over every
   row at once (rows are independent), and your backward pass contracts it here.
 - Beyond that, it warns once per session and takes **the vjp path**: the backward pass sends
-  your cotangents in a second job and gets ∂L/∂slots back, two requests per step. The forward
+  your cotangents in a second job and gets $\partial L/\partial\,\text{slots}$ back, two requests per step. The forward
   job asks for a vjp of zero cotangents, which the box answers without a reverse pass, so its
   forward is a gradient run: the values are the ones local autograd would differentiate.
-  `probabilities()` (O = 2^N) and `correlation()` (O = N²) usually take this path. The
+  `probabilities()` ($O = 2^N$) and `correlation()` ($O = N^2$) usually take this path. The
   cotangents travel as `ndarray` objects (8 bytes a value, about 11 in base64), so they must be
   finite, and they count towards the job's 1 MiB: before the forward job is sent, the client
   works out the size the backward job will have, and refuses a run whose backward job wouldn't
@@ -120,7 +120,7 @@ Each is refused with `NotImplementedError`, naming the argument and what to do l
 | `initial=` | run locally, `cq.Emulator().run(schedule, initial=...)` |
 | `keep_state=True` | `observables=[cq.emulator.probabilities()]`, or run locally |
 | a `NoiseModel` object | `noise="device"` (an empty model is no noise, and is sent as such) |
-| `diagonal(fn)` (code) | `diagonal(fn(bits))`, its weights, with `bits` the [2^N, N] basis |
+| `diagonal(fn)` (code) | `diagonal(fn(bits))`, its weights, with `bits` the $[2^N, N]$ basis |
 | `diagonal` weights that require grad | `weights.detach()`, or run locally |
 | an `Observable` of your own | `density()`, `correlation()`, `probabilities()`, `projector(...)`, `diagonal(weights)` |
 
@@ -139,7 +139,7 @@ Its jobs carry circuits instead of a schedule (below), and the box needs PennyLa
 `cq.gradients.estimate(program, loss_fn, method="spsa" | "finite-diff", emulator=box, ...)`
 works as with an `Emulator`, using `box.emulator`'s options:
 
-1. The evaluation points depend only on θ, the step and the seed, never on a value, so a
+1. The evaluation points depend only on $\theta$, the step and the seed, never on a value, so a
    first pass of the estimator records them.
 2. Your laptop evaluates `drive()` at every point, and sends all the schedules in **one job**,
    one row group per point, group k seeded `child_seed(root, "run", k)` as the local estimator
@@ -151,7 +151,7 @@ Across machines (another CPU, a GPU in single precision) they agree statisticall
 runs keep no state, `loss_fn` reads the emulator's observable
 (`box.emulator = cq.Emulator(observable=density())`) or the shots (`shots=`).
 
-When `drive()` moves the skeleton (a time or a fixed value that depends on θ), the points go
+When `drive()` moves the skeleton (a time or a fixed value that depends on $\theta$), the points go
 in one job per skeleton, all sent before any is waited for. A job also holds at most 4,096 rows
 and stays inside 1 MiB, so a very large evaluation takes several jobs, sent together too.
 `method="adjoint"`, `"checkpoint"` and `"auto"` take one job, through the gradient bridge.
@@ -244,7 +244,7 @@ The receipt is `{"domain": "cosmiq.vqpu-receipt/1", "key_id", "job_id", "target"
 "capabilities_version", "calibration_id", "emulator", "job_digest", "result_digest",
 "queued_at", "started_at", "released_at", "projected_seconds", "clock"}`; the signature is
 ed25519 over the UTF-8 bytes of its RFC 8785 canonical JSON (keys sorted by UTF-16 code units;
-an integer beyond ±2^53 or a string that isn't valid Unicode is refused). `verify(view, keys, *,
+an integer beyond $\pm 2^{53}$ or a string that isn't valid Unicode is refused). `verify(view, keys, *,
 job=None, job_id=None)` checks, in order: the domain; that the receipt names this job (its
 `job_id` is the view's `id`, and `job_id` when given) and, given the job sent, its `target`; that
 the key is the site's and was valid when the result was released (from `valid_from`, before
@@ -283,7 +283,7 @@ so the same program runs on `emu:cpu` and on the virtual QPU with the same physi
 
 ### The site's request caps
 
-The site takes a vQPU job of at most **256 rows** and at most **100,000 shots in all** (shots ×
+The site takes a vQPU job of at most **256 rows** and at most **100,000 shots in all** (shots $\times$
 rows), for analog and digital jobs alike (`validate.ts`). The client keeps to them before
 anything is sent (Stage 8.5):
 
@@ -311,7 +311,7 @@ with cq.remote.session("vqpu:cosmiq-ref-1", max_vqpu_seconds=300, max_shots=100_
 
 - **The projection** is the site's own: `job_overhead_s + shots_total / shot_rate_hz`, with the
   same float64 operations in the same order (`sdk_vqpu_fixes_2.sql:520`), on the shot clock
-  that `status()` reads when the session opens. `shots_total` is shots × rows: the schedule's
+  that `status()` reads when the session opens. `shots_total` is shots $\times$ rows: the schedule's
   rows for an analog job, the parameter rows for a digital one.
 - **Before each job is sent** (`run`, `submit`, `cq.gradients.estimate`, and `SamplerV2` and
   `EstimatorV2` jobs alike), the job's projection, shots and count are checked against what's
@@ -329,7 +329,7 @@ with cq.remote.session("vqpu:cosmiq-ref-1", max_vqpu_seconds=300, max_shots=100_
 - **`budget()`** is a `Budget(max_vqpu_seconds, spent_vqpu_seconds, max_shots, spent_shots,
   max_jobs, jobs)`, the caps None when unset. A session opened without caps has none
   (FormatError).
-- The caps take a finite number of seconds > 0 and whole numbers ≥ 1. An `emu:*` session takes
+- The caps take a finite number of seconds $> 0$ and whole numbers $\ge 1$. An `emu:*` session takes
   none of them (a TypeError), and a rehearsal refuses them (`NOT_IN_V1`: caps aren't rehearsed).
 
 **What's claimed, as tested:** the caps hold within one process, across its threads (exit C2:
@@ -346,7 +346,7 @@ in-process fake sites; not run on real boxes.
 | A job | 1 MiB of canonical JSON |
 | Rows per job | 4,096 |
 | A result | 8 MiB inline (`too_large` above) |
-| Shots | 10⁶ per row, 10⁷ per job |
+| Shots | $10^6$ per row, $10^7$ per job |
 | A job's run time (`limits.max_seconds`) | the session's `max_minutes`, at most 24 hours |
 
 ## The formats
@@ -357,14 +357,14 @@ as `schemas/job-1.json` and `schemas/result-1.json`.
 
 - **`cosmiq.job/1`** forbids unknown fields: a box that doesn't know one refuses the job,
   since a dropped option could silently change the physics. Seeds are decimal strings
-  (JavaScript can't hold integers above 2^53), and `metadata` may hold no integer beyond ±2^53.
+  (JavaScript can't hold integers above $2^{53}$), and `metadata` may hold no integer beyond $\pm 2^{53}$.
   A vjp job's cotangents are nested numbers or `ndarray` objects (`f8`, shaped like their
   values; cosmiq sends ndarrays), finite either way. A newer version is refused with "upgrade
   cosmiq to ≥ X", X being the writer's version.
 - **The size caps** (1 MiB for a job, 8 MiB for a result) are checked on the UTF-8 bytes before
   the JSON is parsed: `loads` reads the top-level `"format"` with a cheap scan first.
 - **A circuits job** (the remote PennyLane device) has `"payload": {"circuits": [...]}`
-  instead of a schedule: up to 64 circuits, each its wires (N ≤ 30), its operations in tape
+  instead of a schedule: up to 64 circuits, each its wires ($N \le 30$), its operations in tape
   order (gates as `{"gate", "wires", "params"}`; blocks as `{"block": <one-row
   cosmiq.schedule/1>, "wires", "dt"}`), up to 64 measurements (`expval` and `var` of an
   observable tree, `probs` of wires or of an observable), and `trainable`, the parameters a

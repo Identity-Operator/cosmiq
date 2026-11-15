@@ -42,16 +42,16 @@ Pasqal-authored methods (the quantum evolution kernel) are left out under D5.
 
 ## Graphs (`graphs`)
 
-A pair of atoms is an **edge** when its interaction is strong, V = C₆/r⁶ ≥ 2.5 Ω, and a
-**non-edge** when it is weak, V ≤ 0.5 Ω, at the drive's Ω. A register with a pair in between has
+A pair of atoms is an **edge** when its interaction is strong, $V = C_6/r^6 \ge 2.5\,\Omega$, and a
+**non-edge** when it is weak, $V \le 0.5\,\Omega$, at the drive's $\Omega$. A register with a pair in between has
 no clean unit-disk graph and is refused (`LIB_MARGIN`), naming the worst pair.
 
 - `graphs.kings(rows, cols, *, spacing=None, filling=None, device="cosmiq-ref-1", omega=None)`:
   each site joined to its eight neighbours. `square` (four) and `triangular` (six, odd rows
   shifted by half a spacing) take the same arguments.
-  - `filling`: a [rows, cols] mask of the occupied sites. Atom k is the k-th occupied site, row
+  - `filling`: a [rows, cols] mask of the occupied sites. Atom $k$ is the $k$-th occupied site, row
     by row, and the lattice stays centred on the origin whatever the mask.
-  - `omega`: rad/µs; by default the device's largest Ω on its grid (15.079 on cosmiq-ref-1).
+  - `omega`: rad/µs; by default the device's largest $\Omega$ on its grid (15.079 on cosmiq-ref-1).
   - `spacing`: µm; by default the middle of the window where the margins hold, on twice the
     position grid. Positions are rounded onto the device's grid, and the margins are checked
     there.
@@ -62,23 +62,23 @@ no clean unit-disk graph and is refused (`LIB_MARGIN`), naming the worst pair.
 There is **no embedder for arbitrary graphs**: a graph is a lattice family with a mask, or the
 unit-disk graph of positions you give.
 
-The windows at cosmiq-ref-1's Ω = 15.079 rad/µs, and the default spacings:
+The windows at cosmiq-ref-1's $\Omega = 15.079\,\mathrm{rad/\mu s}$, and the default spacings:
 
 | Family | Longest edge | Shortest non-edge | Window (µm) | Default |
 | --- | --- | --- | --- | --- |
-| kings | √2 a | 2 a | 4.80 (the device's minimum; the margin gives 4.73) to 5.12 | 5.0 µm |
-| square | a | √2 a | 6.69 to 7.24 | 7.0 µm |
-| triangular | a | √3 a | 5.46 to 7.24 | 6.3 µm |
+| kings | $\sqrt{2}\,a$ | $2a$ | 4.80 (the device's minimum; the margin gives 4.73) to 5.12 | 5.0 µm |
+| square | $a$ | $\sqrt{2}\,a$ | 6.69 to 7.24 | 7.0 µm |
+| triangular | $a$ | $\sqrt{3}\,a$ | 5.46 to 7.24 | 6.3 µm |
 
 ## Maximum independent sets (`mis`)
 
 - `mis.program(register, *, device, duration=4.0, omega=None, delta_start=-2π·5 MHz,
-  delta_end=2π·4.5 MHz, ramp=0.3)`: the standard sweep, targeted at the device. Ω ramps from 0
-  to `omega` over `ramp`, Δ goes linearly from `delta_start` to `delta_end` while Ω holds, and Ω
+  delta_end=2π·4.5 MHz, ramp=0.3)`: the standard sweep, targeted at the device. $\Omega$ ramps from 0
+  to `omega` over `ramp`, $\Delta$ goes linearly from `delta_start` to `delta_end` while $\Omega$ holds, and $\Omega$
   ramps back to 0. `delta_end` sits below a kings edge's V at the default spacing (43.4 rad/µs
   on a diagonal) and above the tails beyond it. `omega` and both detunings are the program's
   parameters. The register's margins are checked at the program's `omega`: a graph built at
-  one Ω and driven at another, with a pair between 0.5 Ω and 2.5 Ω at the drive, is refused
+  one $\Omega$ and driven at another, with a pair between $0.5\,\Omega$ and $2.5\,\Omega$ at the drive, is refused
   (`LIB_MARGIN`), so build the graph with the same `omega` as the program.
 - `mis.postprocess(bits, graph)`: every shot made a maximal independent set. **Repair:** while
   two chosen vertices share an edge, drop the chosen vertex with the most chosen neighbours (the
@@ -93,29 +93,29 @@ The windows at cosmiq-ref-1's Ω = 15.079 rad/µs, and the default spacings:
   of shots that are independent, maximal and maximum, and the sizes found.
 
 **The quality claim** covers only the default sweep at **4 µs**, on **kings** graphs of
-**N = 8-12**, with **noise off** (exit L3). Other durations, families and sizes run, but they're
+**$N = 8\text{-}12$**, with **noise off** (exit L3). Other durations, families and sizes run, but they're
 ungraded. Full-space emulator sizes only.
 
 ## The reservoir (`reservoir`)
 
 A sample is a window of the last `window` inputs. Each input sets the global detuning for one
-segment of `segment` µs, linearly from `input_range` onto `detuning`, under a constant Ω, ramped
-up and down over `ramp` µs at the window's ends; between segments Δ moves over `ramp` µs. So a
-window is one program of window x segment µs, within the device's 5 µs.
+segment of `segment` µs, linearly from `input_range` onto `detuning`, under a constant $\Omega$, ramped
+up and down over `ramp` µs at the window's ends; between segments $\Delta$ moves over `ramp` µs. So a
+window is one program of window $\times$ segment µs, within the device's 5 µs.
 
 - `Reservoir(register, device, *, window, segment, omega=2π·1.5 MHz, detuning=(-2π·0.5 MHz,
   2π·0.5 MHz), input_range=(0, 1), ramp=0.1)`; `features(inputs, *, shots=None, seed=None)`:
-  [B, N + N(N-1)/2], ⟨nᵢ⟩ then ⟨nᵢnⱼ⟩ for i < j, at the end of each window, exact or from
-  `shots` shots. A [T] series gives its T - window + 1 sliding windows. Noise off, on the
+  [B, $N + N(N-1)/2$], $\langle n_i \rangle$ then $\langle n_i n_j \rangle$ for $i < j$, at the end of each window, exact or from
+  `shots` shots. A [T] series gives its $T - \texttt{window} + 1$ sliding windows. Noise off, on the
   full-space emulator.
 - `Ridge(alpha=1e-6)`: closed-form ridge regression in float64, the intercept unpenalised.
 - `poly_features(window, degree)`: every monomial of each window of total degree 1 to `degree`,
   for the baselines. `windows(series, window)`, `nmse(prediction, target)` and
   `narma2(length, *, seed)` complete the task.
 
-**Exit L6 (NARMA2), as graded.** The setup was N = 8 atoms on an asymmetric chain (gaps of 7.5,
-8.0, 8.5, 9.0, 7.0, 8.5 and 9.5 µm), window 4, segments of 0.5 µs, Ω = 2π·1.5 MHz, and inputs in
-[0, 0.5) mapped onto Δ in [-2π·0.5, 2π·0.5] MHz. The seed was **20261115**, with 50 washout
+**Exit L6 (NARMA2), as graded.** The setup was $N = 8$ atoms on an asymmetric chain (gaps of 7.5,
+8.0, 8.5, 9.0, 7.0, 8.5 and 9.5 µm), window 4, segments of 0.5 µs, $\Omega = 2\pi \cdot 1.5\,\mathrm{MHz}$, and inputs in
+$[0, 0.5)$ mapped onto $\Delta$ in $[-2\pi \cdot 0.5, 2\pi \cdot 0.5]\,\mathrm{MHz}$. The seed was **20261115**, with 50 washout
 steps, 300 training and 100 test samples, and `Ridge(1e-6)` on every feature set. The test NMSE:
 
 | Features | Test NMSE |
@@ -127,18 +127,18 @@ steps, 300 training and 100 test samples, and `Ridge(1e-6)` on every feature set
 
 - **The graded rule passed:** the reservoir is below ridge on the raw window.
 - **The polynomial baselines beat the reservoir,** by about a factor of 4, on the same window.
-  NARMA2 has y·y and u³ terms that no linear readout of the raw window can fit, so beating that
+  NARMA2 has $y \cdot y$ and $u^3$ terms that no linear readout of the raw window can fit, so beating that
   baseline shows only that the features are nonlinear. **No quantum benefit is claimed.**
 - These numbers come from one seed and 100 test samples, so they may move with the draw.
 
 **The first draw failed, and is kept on record.** It used seed 20261114, a uniform chain at
-8 µm and Δ over ±2π·2 MHz. The reservoir scored 0.7663936873625421 against the raw window's
+8 µm and $\Delta$ over $\pm 2\pi \cdot 2\,\mathrm{MHz}$. The reservoir scored 0.7663936873625421 against the raw window's
 0.1668586442243447, with degree-2 polynomials at 0.03199987513450459 and degree-3 at
 0.03280224806269694.
 
-The likely cause was that this Δ range wrapped the phase several times across the inputs, and
+The likely cause was that this $\Delta$ range wrapped the phase several times across the inputs, and
 the chain's mirror symmetry duplicated features. One fix was set before a second attempt
-(principle 11): the narrower Δ range, now the default, and an asymmetric register, with a new
+(principle 11): the narrower $\Delta$ range, now the default, and an asymmetric register, with a new
 held-out seed and the same rule. There was one attempt only, and it is the table above.
 
 ## IQP circuits and kernels (`iqp`, the `qiskit` extra)
@@ -155,17 +155,17 @@ held-out seed and the same rule. There was one attempt only, and it is the table
 - A `FeatureMap` holds the circuit, the register and the device. Its `transpiled` circuit is
   Qiskit's transpile to `cosmiq.qiskit.target`, with the trivial layout and
   `routing_method="none"`, which raises if a SWAP were needed.
-- `iqp.probabilities(feature_map, values=None)`: the output distribution, [2ⁿ] in Qiskit's
+- `iqp.probabilities(feature_map, values=None)`: the output distribution, [$2^n$] in Qiskit's
   order, from the **digital path's own simulator** (Stage 8.1a), noise off.
-- `iqp.kernel(x1, x2=None, *, feature_map, shots=None, seed=None)`: K[i, j] =
-  |⟨φ(x1ᵢ)|φ(x2ⱼ)⟩|². It's exact from the simulator's states, or with `shots=` the fraction of
-  all-zero outcomes of φ(x2ⱼ)†φ(x1ᵢ) through `cosmiq.qiskit.SamplerV2`, noise off.
+- `iqp.kernel(x1, x2=None, *, feature_map, shots=None, seed=None)`:
+  $K[i, j] = |\langle \varphi(x1_i) | \varphi(x2_j) \rangle|^2$. It's exact from the simulator's states, or with `shots=` the fraction of
+  all-zero outcomes of $\varphi(x2_j)^\dagger \varphi(x1_i)$ through `cosmiq.qiskit.SamplerV2`, noise off.
 
 ## Refusals
 
 | Code | Kind | Refuses |
 | --- | --- | --- |
-| `LIB_MARGIN` | INVALID | a lattice or positions with an edge below 2.5 Ω or a non-edge above 0.5 Ω; `mis.program` on a register with a pair between the two at the program's Ω (a graph built at another `omega`) |
+| `LIB_MARGIN` | INVALID | a lattice or positions with an edge below $2.5\,\Omega$ or a non-edge above $0.5\,\Omega$; `mis.program` on a register with a pair between the two at the program's $\Omega$ (a graph built at another `omega`) |
 | `LIB_SIZE` | LIMIT | `exact_size`, `count_sets` or `report` above 24 vertices |
 | `LIB_CZ_GRAPH` | NOT_IMPLEMENTED | an IQP interaction outside the register's CZ pairs |
 
@@ -178,15 +178,15 @@ shots 83013-83022, control 83004 for L3).
 
 | Exit | Rule | Result |
 | --- | --- | --- |
-| L1, lattices | 30 seeded fillings (N ≤ 16): the device check passes, the unit-disk graph is the intended one, the margins hold, 30/30; 5 infeasible spacings refused with `LIB_MARGIN` | passed: 30/30 (N = 6-16; smallest edge V/Ω 2.875606355859141, largest non-edge 0.3819101676197766); 5/5 refused |
-| L2, a valid MIS | `postprocess` on 10⁴ random bitstrings over 20 graphs: 100% independent and maximal | passed: 20/20 graphs, every shot |
-| L3(a), against a random control | noise off, 10 kings graphs with N = 8-12, 4 µs, 1,000 shots: the post-processed fraction reaching the MIS beats that of 1,000 uniform random bitstrings put through the same `postprocess`, one-sided Fisher exact test at 99%, on ≥ 8/10 | passed: 8 of 8 testable graphs (2 untestable, p₀ = 1), which meets ≥ 8/10. Graphs 3 and 6 have p₀ = 1 (every maximal set is maximum), so neither test can pass on them by construction |
-| L3(b), against an exact baseline | p_emu, the fraction of raw shots that are maximum independent sets, above p0 = #maximum / #maximal by a one-sided exact binomial test at 99%, on ≥ 8/10 | passed: 8 of 8 testable graphs (2 untestable, p₀ = 1, the same two); p_emu 0.949-0.981 |
-| L3, ref-1's noise | the same, reported, not graded | the 1,000 shots spread over 20 noise trajectories, 50 shots per draw: p_emu 0.586-0.721, raw shots independent 0.873-0.949, post-processed at the MIS 876-1000 of 1,000 (control 482-1000). No p-values: they are not a valid test here (shots correlated within trajectories) |
+| L1, lattices | 30 seeded fillings ($N \le 16$): the device check passes, the unit-disk graph is the intended one, the margins hold, 30/30; 5 infeasible spacings refused with `LIB_MARGIN` | passed: 30/30 ($N = 6\text{-}16$; smallest edge $V/\Omega$ 2.875606355859141, largest non-edge 0.3819101676197766); 5/5 refused |
+| L2, a valid MIS | `postprocess` on $10^4$ random bitstrings over 20 graphs: 100% independent and maximal | passed: 20/20 graphs, every shot |
+| L3(a), against a random control | noise off, 10 kings graphs with $N = 8\text{-}12$, 4 µs, 1,000 shots: the post-processed fraction reaching the MIS beats that of 1,000 uniform random bitstrings put through the same `postprocess`, one-sided Fisher exact test at 99%, on $\ge 8/10$ | passed: 8 of 8 testable graphs (2 untestable, $p_0 = 1$), which meets $\ge 8/10$. Graphs 3 and 6 have $p_0 = 1$ (every maximal set is maximum), so neither test can pass on them by construction |
+| L3(b), against an exact baseline | $p_\mathrm{emu}$, the fraction of raw shots that are maximum independent sets, above $p_0 = \#\text{maximum} / \#\text{maximal}$ by a one-sided exact binomial test at 99%, on $\ge 8/10$ | passed: 8 of 8 testable graphs (2 untestable, $p_0 = 1$, the same two); $p_\mathrm{emu}$ 0.949-0.981 |
+| L3, ref-1's noise | the same, reported, not graded | the 1,000 shots spread over 20 noise trajectories, 50 shots per draw: $p_\mathrm{emu}$ 0.586-0.721, raw shots independent 0.873-0.949, post-processed at the MIS 876-1000 of 1,000 (control 482-1000). No p-values: they are not a valid test here (shots correlated within trajectories) |
 | L4, the exact MIS | the brute force against networkx's maximum clique of the complement (test only), 50/50 | passed: 50/50 (sizes and the counts of maximum and maximal sets) |
 | L5, reservoir wiring | the features equal a direct `Emulator.run` to 1e-12, 20/20 | passed: 20/20, largest difference 0.0 |
 | L6, NARMA2 | the reservoir's test NMSE below ridge on the raw window | passed on the second attempt (above); the first draw failed |
-| L7, IQP | (a) 10 maps transpile with no SWAPs; (b) the exact kernel is symmetric and PSD with a unit diagonal to 1e-10; (c) `probabilities` equals Qiskit's Statevector to 1e-12; (d) the kernel sampled through `SamplerV2` (10⁴ shots) is within 4σ per entry | passed: (a) 10/10; (b) smallest eigenvalue 0.646695619117164, diagonal within 5.773159728050814e-15; (c) within 4.996003610813204e-16; (d) largest off-diagonal z 2.39665070833417 |
+| L7, IQP | (a) 10 maps transpile with no SWAPs; (b) the exact kernel is symmetric and PSD with a unit diagonal to 1e-10; (c) `probabilities` equals Qiskit's Statevector to 1e-12; (d) the kernel sampled through `SamplerV2` ($10^4$ shots) is within $4\sigma$ per entry | passed: (a) 10/10; (b) smallest eigenvalue 0.646695619117164, diagonal within 5.773159728050814e-15; (c) within 4.996003610813204e-16; (d) largest off-diagonal $z$ 2.39665070833417 |
 
 ## Not claimed
 

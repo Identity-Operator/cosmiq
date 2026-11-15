@@ -2,7 +2,7 @@
 fixes:
   - |
     ``noise="hardware"``'s jump clock adds each cell's own norm decay,
-    -ln(‖ψ̃_end‖²/‖ψ̃_start‖²), instead of the start-of-cell rate times dt (contracts §A9). The
+    :math:`-\ln(\lVert\tilde\psi_\mathrm{end}\rVert^2/\lVert\tilde\psi_\mathrm{start}\rVert^2)`, instead of the start-of-cell rate times dt (contracts §A9). The
     scheme's first-order bias about halves: computed exactly for one atom on the 4 ns clock,
     +0.0014 in a density at a dephasing rate of 0.5/µs (was +0.0024), +0.0025 at 1/µs (was
     +0.0044), and +0.0005 at cosmiq-ref-1's own rates on a detuned 4 µs drive (was +0.0011).

@@ -49,9 +49,10 @@ class CapabilityError(CosmiqError):
 
 @dataclass(frozen=True)
 class Violation:
-    """One broken device rule, with everything needed to understand and fix it.
+    r"""One broken device rule, with everything needed to understand and fix it.
 
-    Values and limits are in cosmiq's units (µs, µm, rad/µs, rad, rad/µs²), named by `unit`.
+    Values and limits are in cosmiq's units (µs, µm, rad/µs, rad, :math:`\mathrm{rad/\mu s^2}`),
+    named by `unit`.
     """
 
     rule: str

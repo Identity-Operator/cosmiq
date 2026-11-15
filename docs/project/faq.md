@@ -41,7 +41,7 @@ machine, thread count and versions, with the seeds set. On CUDA, nothing like th
 ## How big can my register be?
 
 It depends on the emulator, and each one runs only at the sizes it was tested at. The full space
-holds 2^N amplitudes and checks the memory before running; the density matrix goes to 12 atoms
+holds $2^N$ amplitudes and checks the memory before running; the density matrix goes to 12 atoms
 (10 with gradients); the blockade and tensor spaces run on their allowed cells
 ([The emulator](../emulator.md)). The digital path takes up to 16 qubits
 ([The digital path](../digital.md)).

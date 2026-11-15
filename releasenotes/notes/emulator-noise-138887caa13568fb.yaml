@@ -16,7 +16,7 @@ features:
     ``local.crosstalk`` and the readout errors. A trainable ``thermal.position_sigma``, or a
     trainable probability of empty sites, preparation errors or loss, is refused: a gradient
     would silently miss it. The T1 mechanisms are the Rabi frequency's scale, the beam profile (our model: the beam
-    propagates along y, so Ωᵢ = Ω·exp(−xᵢ²/w²)), detuning jitter, a calibration offset drawn
+    propagates along :math:`y`, so :math:`\Omega_i = \Omega \exp(-x_i^2/w^2)`), detuning jitter, a calibration offset drawn
     once per snapshot from its id, Doppler shifts, position jitter, local-weight errors and
     crosstalk within 1.5 nearest-neighbour distances. T3, the readout map: on shots, and
     exactly on densities, correlations (with their cross terms) and probabilities.

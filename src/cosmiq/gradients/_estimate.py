@@ -62,8 +62,8 @@ class GradientEstimate:
     """What `estimate` returns."""
 
     value: Mapping[str, torch.Tensor]
-    """∂loss/∂θ by name (`named_parameters`, the ones that require grad), shaped like θ,
-    float64."""
+    r""":math:`\partial\,\mathrm{loss}/\partial\theta` by name (`named_parameters`, the ones that
+    require grad), shaped like :math:`\theta`, float64."""
     stderr: Mapping[str, torch.Tensor] | None
     """The standard error of each value, same shapes; None for the exact methods. Zeros when
     finite differences ran on exact values; NaN when it can't be told (one SPSA direction, or
@@ -92,23 +92,23 @@ def estimate(
     noise: Noise = None,
     seed: int | None = None,
 ) -> GradientEstimate:
-    """∂loss/∂θ, where loss = `loss_fn(emulator.run(program(*inputs), ...))` is a scalar and θ
-    are the program's parameters that require grad.
+    r""":math:`\partial\,\mathrm{loss}/\partial\theta`, where loss =
+    `loss_fn(emulator.run(program(*inputs), ...))` is a scalar and :math:`\theta` are the
+    program's parameters that require grad.
 
     - `method`:
       - "adjoint" and "checkpoint": exact, from one run of a copy of `emulator` with that
         `gradient=` (the caller's emulator is never changed); `loss_fn` must keep its graph.
-      - "spsa": `samples` random directions (default 20), steps of `step` (default 0.1), two
-        runs each. "finite-diff": central differences along every value of θ, steps of `step`
-        (default 0.05), two runs each, repeated `samples` times (default 1).
+      - "spsa": `samples` random directions (default 20), steps of `step` (default 0.1), two runs
+        each. "finite-diff": central differences along every value of :math:`\theta`, steps of
+        `step` (default 0.05), two runs each, repeated `samples` times (default 1).
       - "auto": "spsa" when `emulator.samples_only`. Otherwise the emulator's own choice
         (`gradient="auto"`): the adjoint, falling back to checkpointing when its certificate
         fails; `method` in the result says which ran. "adjoint" and "checkpoint" are strict.
-    - The sampled methods step the *raw* parameters, so a sigmoid-mode `bounded` value can't
-      leave its limits. A clamp-mode value whose step would cross a limit takes a
-      second-order one-sided difference anchored at its value, pointing inside (bias
-      -h²/3·∂³f; two steps must fit inside), and SPSA holds it still in its random steps
-      (`spsa`, `finite_diff`).
+    - The sampled methods step the *raw* parameters, so a sigmoid-mode `bounded` value can't leave
+      its limits. A clamp-mode value whose step would cross a limit takes a second-order one-sided
+      difference anchored at its value, pointing inside (bias :math:`-h^2/3 \cdot \partial^3 f`; two
+      steps must fit inside), and SPSA holds it still in its random steps (`spsa`, `finite_diff`).
     - `shots`: run in shot mode, for a `loss_fn` that reads `result.shots` (samples-only mode
       needs it). For the sampled methods only.
     - `noise`: as in `Emulator.run`. With noise, the run keeps no state, so `loss_fn` reads the

@@ -39,11 +39,11 @@ TOP = ("profile_format", "profile_version", "device", "description", "gates", "t
 
 @dataclass(frozen=True)
 class DigitalProfile:
-    """A device's digital profile, frozen (`cosmiq.digital.profile`): read it, don't change it.
+    r"""A device's digital profile, frozen (`cosmiq.digital.profile`): read it, don't change it.
 
     Gates: `cz` between atoms within `cz_range_um`; `r(θ, φ)`, global or local, at `rabi_global`
     or `rabi_local`; `rz(λ)`, local, at `rz_rate`. A gate's duration is its angle, reduced to
-    [-π, π], over its rate (`t_cz` for a CZ). `sources` holds each number's source."""
+    :math:`[-\pi, \pi]`, over its rate (`t_cz` for a CZ). `sources` holds each number's source."""
 
     device: str
     profile_version: str

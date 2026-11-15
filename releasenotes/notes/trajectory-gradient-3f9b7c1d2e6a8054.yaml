@@ -21,4 +21,4 @@ other:
     CPU (it's tested on CPU only: ``precision="single"`` and other devices are refused); every
     other ``gradient`` refuses ``"hardware"`` as before, and the refusal now names
     ``method="density_matrix"`` and ``gradient="trajectory"``.
-    The job format doesn't take it. The ramp filter keeps Ω's graph under it.
+    The job format doesn't take it. The ramp filter keeps :math:`\Omega`'s graph under it.

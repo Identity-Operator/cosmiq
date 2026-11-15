@@ -5,14 +5,16 @@
 # the Rydberg blockade keeps such neighbours from both being excited, so a Rydberg pattern tends
 # to be an independent set of the graph. Its cost
 #
-#     C = -Σᵢ nᵢ + U·Σ₍ᵢ,ⱼ₎ nᵢnⱼ      (the second sum over the edges, U > 1)
+# $$
+# C = -\sum_i n_i + U \sum_{(i,j)} n_i n_j \qquad (\text{the second sum over the edges, } U > 1)
+# $$
 #
 # is lowest for a maximum independent set (MIS). We'll
 #
-# 1. write C with PennyLane observables: nᵢ = qml.Projector([1], wires=i), and nᵢnⱼ their
+# 1. write $C$ with PennyLane observables: $n_i$ = qml.Projector([1], wires=i), and $n_i n_j$ their
 #    product (the device splits the sum into its terms);
-# 2. train an adiabatic sweep, a `RydbergEvolution` block, to minimise ⟨C⟩ (exact gradients from
-#    the device);
+# 2. train an adiabatic sweep, a `RydbergEvolution` block, to minimise $\langle C \rangle$ (exact
+#    gradients from the device);
 # 3. read the trained state as hardware would, with shots, and check what it found.
 #
 # It needs the extra: `pip install "cosmiq[pennylane]"`. Run it with
@@ -58,7 +60,7 @@ cost = qml.sum(*(-1.0 * n(i) for i in atoms), *(PENALTY * (n(i) @ n(j)) for i, j
 # %% [markdown]
 # ## 2. The sweep
 #
-# Ω ramps up and down, kept below the device's maximum by a sigmoid, while the detuning goes
+# $\Omega$ ramps up and down, kept below the device's maximum by a sigmoid, while the detuning goes
 # from negative (every atom in g is the ground state) to positive (excited atoms are favoured,
 # as many as the blockade allows).
 
@@ -104,7 +106,8 @@ with torch.no_grad():
     print(f"⟨C⟩ after {STEPS} steps: {float(expected_cost(theta)):+.3f}")
 
 # %% [markdown]
-# Where the excitations are: ⟨nᵢ⟩ for every atom, and ⟨nᵢnⱼ⟩ on the edges (near 0: blocked).
+# Where the excitations are: $\langle n_i \rangle$ for every atom, and $\langle n_i n_j \rangle$ on
+# the edges (near 0: blocked).
 
 
 # %%

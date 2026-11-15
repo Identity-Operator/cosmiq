@@ -32,8 +32,8 @@ SAMPLES = 2 if QUICK else 10
 # %% [markdown]
 # ## The program
 #
-# Ω ramps up, holds and ramps down, and the detuning sweeps between two trainable values,
-# through a tanh (any torch code works: the chain rule from θ to the schedule's values stays
+# $\Omega$ ramps up, holds and ramps down, and the detuning sweeps between two trainable values,
+# through a tanh (any torch code works: the chain rule from $\theta$ to the schedule's values stays
 # here, on our graph).
 
 

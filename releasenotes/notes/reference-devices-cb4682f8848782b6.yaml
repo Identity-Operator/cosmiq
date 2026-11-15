@@ -5,7 +5,7 @@ features:
     limits, no noise) and ``cosmiq-ref-1-future`` (every error 2x better), loaded with
     ``cosmiq.devices.get`` and listed by ``cosmiq.devices.available``. Each is a synthetic
     reference device built from published averages; it does not model any vendor's
-    machine. Limits are stored exactly (for example 2π·2.5 MHz = 15.707963267948966 rad/µs)
+    machine. Limits are stored exactly (for example :math:`2\pi \cdot 2.5\,\mathrm{MHz} = 15.707963267948966\,\mathrm{rad/\mu s}`)
     and every one records its provenance.
   - |
     ``cosmiq.devices.strictest()``, the strict envelope: every bundled device's limits at

@@ -7,8 +7,8 @@ features:
   - |
     ``cosmiq.export.to_braket_ahs(schedule)`` writes a schedule as a Braket AHS program in
     SI units. Because Braket's local detuning is non-negative where cosmiq's is
-    non-positive, the export rewrites it exactly by default (Δ' = Δ + δ, h' = 1 - c,
-    Δ_local' = -δ) and re-checks the new global detuning against the device's limits
+    non-positive, the export rewrites it exactly by default (:math:`\Delta' = \Delta + \delta`, :math:`h' = 1 - c`,
+    :math:`\Delta_\mathrm{local}' = -\delta`) and re-checks the new global detuning against the device's limits
     (``spec=``, or the schedule's bundled device); ``local_detuning="direct"`` passes it
     through instead.
   - |

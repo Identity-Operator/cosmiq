@@ -47,7 +47,7 @@ SamplerV2(
 ```
 
 - Results have `StatevectorSampler`'s shapes: per classical register a `BitArray` of the pub's
-  shape × shots (exit A3), with Qiskit's bit order (exit A4).
+  shape $\times$ shots (exit A3), with Qiskit's bit order (exit A4).
 - `noise=True`: each shot comes from a Pauli trajectory of the device's profile, with its readout
   errors. `trajectories=None` gives one trajectory per shot; an integer T gives at most T per
   parameter point, shot j using trajectory j mod T. `noise=False`: the ideal state.
@@ -76,8 +76,8 @@ EstimatorV2(
 - `noise=False`: exact expectation values (within 1e-10 of `StatevectorEstimator`, exit A3);
   `stds` are 0.
 - `noise=True`: the mean over `trajectories` Pauli trajectories (at least 2) per parameter point,
-  and `stds` its standard error (standard deviation, ddof 1, over √T). Readout errors don't enter.
-  Exit A9 checked it against an independent density matrix at N ≤ 5 at 10× the profile's rates.
+  and `stds` its standard error (standard deviation, ddof 1, over $\sqrt{T}$). Readout errors don't enter.
+  Exit A9 checked it against an independent density matrix at $N \le 5$ at $10\times$ the profile's rates.
 - No shot noise: a pub's `precision` is recorded in the metadata (`"target_precision"`), never
   applied.
 - Observables are Pauli sums (I, X, Y, Z); a projector term raises `ValueError`, as
@@ -91,7 +91,7 @@ EstimatorV2(
 - Measurement at the end only: a gate on a measured qubit, a second measurement of a qubit, a
   reset or control flow is refused (`DIGITAL_MIDCIRCUIT`). A clbit written twice keeps its last
   write, as `StatevectorSampler` does.
-- Parameters stay unbound until the simulator, each angle a real affine expression Σ aₖθₖ + b
+- Parameters stay unbound until the simulator, each angle a real affine expression $\sum a_k \theta_k + b$
   (Qiskit's transpiler keeps them so). Anything else is refused (`DIGITAL_PARAM_EXPR`).
 - Up to 16 qubits, no wider than the register; CZs within range (`DIGITAL_RANGE`). Every refusal
   raises at `run()`, before any simulation.
@@ -117,13 +117,13 @@ with cq.remote.session("vqpu:cosmiq-ref-1") as qpu:
   profile (`DIGITAL_DEVICE`). `register=` is required: the box checks each CZ's range on its
   atoms.
 - **Jobs:** each job carries the native circuit once, with at most min(256, ⌊100,000 / shots⌋)
-  of the pub's parameter rows (the site's caps: 256 rows, and 100,000 shots × rows). So 1,000
+  of the pub's parameter rows (the site's caps: 256 rows, and 100,000 shots $\times$ rows). So 1,000
   rows are 4 jobs at 100 shots, and 10 jobs of 100 rows at 1,000 (exit B1). Parameters stay
   unbound on the wire, and the box binds each row itself, without Qiskit.
 - **Physics:** the box's own. That is the profile's full noise with its readout errors, one
   trajectory per shot, at 1 to 1,000 shots a row.
 - **Run time:** a job inside every cap can still need hours of CPU near them (16 qubits, many
-  gates, 100,000 shots × rows), past a vQPU job's `limits.max_seconds` (at most 3,600 s). The
+  gates, 100,000 shots $\times$ rows), past a vQPU job's `limits.max_seconds` (at most 3,600 s). The
   box stops it at that limit, and the job ends failed with the code `timeout`.
 - **Shots:** the remote `SamplerV2`'s `default_shots` is the target's maximum, 1,000 a row, not
   Qiskit's 1,024. So `run()` without `shots=` is accepted, and `shots=` (or `default_shots=`)
@@ -136,10 +136,10 @@ with cq.remote.session("vqpu:cosmiq-ref-1") as qpu:
   through `execute`, the vQPU session on the fake site, `local()` and the local sampler).
 - **The remote `EstimatorV2`** (`default_precision=0.05`) measures each pub's Pauli terms in
   qubit-wise commuting groups, formed greedily in the order the terms come. Each group runs as
-  sampler jobs at shots = ⌈1/precision²⌉, and a precision below about 0.0317 (over 1,000 shots)
-  is refused. It computes `evs` = Σ cᵢ⟨Pᵢ⟩ and `stds` = √(Σ cᵢ²(1 − ⟨Pᵢ⟩²)/shots), the method
+  sampler jobs at $\text{shots} = \lceil 1/\text{precision}^2 \rceil$, and a precision below about 0.0317 (over 1,000 shots)
+  is refused. It computes `evs` $= \sum_i c_i \langle P_i \rangle$ and `stds` $= \sqrt{\sum_i c_i^2 (1 - \langle P_i \rangle^2)/\text{shots}}$, the method
   of Qiskit's `BackendEstimatorV2`. Readout errors enter, as on hardware. This describes the
-  method: unit tests check the grouping, the basis changes (GHZ, within 5 × precision) and the
+  method: unit tests check the grouping, the basis changes (GHZ, within $5 \times \text{precision}$) and the
   shots, but no exit compares its statistics with a reference.
 - **Results** have the local primitives' shapes. The metadata gives the target, the
   `profile_version` the box ran, the seed (`None` on the virtual QPU) and the number of jobs.

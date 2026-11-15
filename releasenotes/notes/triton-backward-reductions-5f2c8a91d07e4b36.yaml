@@ -2,7 +2,7 @@
 features:
   - |
     ``backend="triton"`` now also runs the gradient's reductions in Triton: at every rotation
-    layer of the backward sweep, each group's G = λᵀ·ψ̄ over its spectator bits, and each
+    layer of the backward sweep, each group's :math:`G = \lambda^\mathsf{T} \bar\psi` over its spectator bits, and each
     atom's partial trace of it, into the same accumulators as ``torch-kron``. complex128 is
     float64 throughout; complex64 multiplies and sums runs of at most 1,024 spectator rows in
     float32 and adds the runs in float64, as ``torch-kron`` does. Against ``torch-kron`` they

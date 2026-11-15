@@ -37,7 +37,7 @@ OMEGA_MAX = 15.0  # rad/µs: inside cosmiq-ref-1's 15.079, on its 0.001 rad/µs 
 # ## 1. The block
 #
 # Its drive_fn takes cosmiq's named parameters, as a cq.program's function does. PennyLane owns
-# the values: one tensor, in `names` order. Ω goes through a sigmoid, so no training step can
+# the values: one tensor, in `names` order. $\Omega$ goes through a sigmoid, so no training step can
 # take it past the device's maximum; the detuning sweeps between two values.
 
 # %%

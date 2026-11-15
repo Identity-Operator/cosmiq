@@ -12,7 +12,7 @@ against the reference device `cosmiq-ref-1`, and trained to raise the Rydberg po
 the README's example: the site runs it at every build, so the output below is the code's own.
 
 Plain numbers mean µs, µm and rad/µs; the multipliers in `cosmiq.units` convert into them, so
-`1.5 * MHz` is 2π·1.5 rad/µs ([Conventions](../conventions.md)).
+`1.5 * MHz` is $2\pi \cdot 1.5\,\mathrm{rad/\mu s}$ ([Conventions](../conventions.md)).
 
 ```{code-cell} python
 import torch
@@ -44,7 +44,7 @@ for _ in range(5):
 - `.to_target("cosmiq-ref-1")` checks the program against the device now, and rounds it onto
   the device's grid when it runs. A value outside a limit raises `ConstraintError`, naming the
   parameter ([Quickstart](../quickstart.md)).
-- `cq.Emulator(observable=density())` returns ⟨nᵢ⟩ for each atom, differentiable: the gradient
+- `cq.Emulator(observable=density())` returns $\langle n_i \rangle$ for each atom, differentiable: the gradient
   comes from the emulator's reversible adjoint ([The emulator](../emulator.md)).
 
 ## The same gradient from shots

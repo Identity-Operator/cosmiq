@@ -15,7 +15,7 @@ class Conventions:
     """Bumped when a meaning below changes, which is always a breaking change. Adding a
     field that gives a new meaning, and changes none, keeps the version."""
     hamiltonian: str
-    """H/ħ in rad/µs, as LaTeX."""
+    r""":math:`H/\hbar` in rad/µs, as LaTeX."""
     phase_sign: str
     local_detuning_sign: str
     bit_meaning: tuple[tuple[int, str], ...]

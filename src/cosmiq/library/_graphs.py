@@ -22,9 +22,9 @@ from cosmiq.results import Shots
 __all__ = ["EDGE", "NON_EDGE", "Graph", "from_positions", "kings", "square", "triangular"]
 
 EDGE = 2.5
-"""An edge's interaction is at least this many Ω."""
+r"""An edge's interaction is at least this many :math:`\Omega`."""
 NON_EDGE = 0.5
-"""A non-edge's interaction is at most this many Ω."""
+r"""A non-edge's interaction is at most this many :math:`\Omega`."""
 
 Bools = npt.NDArray[np.bool_]
 
@@ -188,17 +188,19 @@ def square(
     device: str | DeviceSpec = "cosmiq-ref-1",
     omega: float | None = None,
 ) -> tuple[Register, Graph]:
-    """A rows x cols square grid whose graph joins nearest neighbours.
+    r"""A rows x cols square grid whose graph joins nearest neighbours.
 
-    - `filling`: a [rows, cols] bool mask of the occupied sites (all by default). Atom k is the
-      k-th occupied site, row by row; the lattice is centred on the origin whatever the mask.
+    - `filling`: a [rows, cols] bool mask of the occupied sites (all by default). Atom :math:`k` is
+      the :math:`k`-th occupied site, row by row; the lattice is centred on the origin whatever the
+      mask.
     - `spacing`: µm; by default the middle of the window where the margins hold, on twice the
       device's position grid.
-    - `omega`: the drive's Ω in rad/µs; by default the device's largest Ω on its grid.
+    - `omega`: the drive's :math:`\Omega` in rad/µs; by default the device's largest
+      :math:`\Omega` on its grid.
 
     Positions are rounded onto the device's grid, and every pair is checked there: an edge needs
-    V ≥ 2.5 Ω and a non-edge V ≤ 0.5 Ω (`LIB_MARGIN`). The device's own register rules are
-    checked when a program is targeted."""
+    :math:`V \ge 2.5\,\Omega` and a non-edge :math:`V \le 0.5\,\Omega` (`LIB_MARGIN`). The device's
+    own register rules are checked when a program is targeted."""
     return _lattice("square", rows, cols, spacing, filling, device, omega)
 
 
@@ -222,9 +224,10 @@ def from_positions(
     device: str | DeviceSpec = "cosmiq-ref-1",
     omega: float | None = None,
 ) -> tuple[Register, Graph]:
-    """The unit-disk graph of atoms at these (x, y) positions, µm: an edge where V ≥ 2.5 Ω.
-    Positions are rounded onto the device's grid first. A pair with 0.5 Ω < V < 2.5 Ω is
-    refused (`LIB_MARGIN`): its graph would depend on more than the blockade."""
+    r"""The unit-disk graph of atoms at these (x, y) positions, µm: an edge where
+    :math:`V \ge 2.5\,\Omega`. Positions are rounded onto the device's grid first. A pair with
+    :math:`0.5\,\Omega < V < 2.5\,\Omega` is refused (`LIB_MARGIN`): its graph would depend on more
+    than the blockade."""
     spec = _spec(device)
     rounded = _round(Register(positions).positions, spec)
     rule = "an edge needs V >= 2.5 Ω and a non-edge V <= 0.5 Ω"

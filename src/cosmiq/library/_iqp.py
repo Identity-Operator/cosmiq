@@ -117,8 +117,8 @@ def random_map(register: Register, *, seed: int, device: str = "cosmiq-ref-1") -
 
 
 def probabilities(feature_map: FeatureMap, values: object = None) -> torch.Tensor:
-    """The output distribution of `feature_map` with its parameters bound to `values` (none for
-    a map without), [2^n] float64 in Qiskit's order (qubit 0 the lowest bit), from the digital
+    r"""The output distribution of `feature_map` with its parameters bound to `values` (none for a
+    map without), :math:`[2^n]` float64 in Qiskit's order (qubit 0 the lowest bit), from the digital
     path's own simulator, noise off."""
     return _probabilities(_states(feature_map, _points(feature_map, values)))[0]
 
@@ -131,10 +131,12 @@ def kernel(
     shots: int | None = None,
     seed: int | None = None,
 ) -> torch.Tensor:
-    """K[i, j] = |⟨φ(x1ᵢ)|φ(x2ⱼ)⟩|², [len(x1), len(x2)] float64 (x2 = x1 by default).
+    r""":math:`K[i, j] = |\langle \varphi(x1_i) | \varphi(x2_j) \rangle|^2`, [len(x1), len(x2)]
+    float64 (x2 = x1 by default).
 
     Exact from the simulator's states, or with `shots=` the fraction of all-zero outcomes of
-    φ(x2ⱼ)†φ(x1ᵢ) through `cosmiq.qiskit.SamplerV2` (noise off, seeded by `seed`)."""
+    :math:`\varphi(x2_j)^\dagger \varphi(x1_i)` through `cosmiq.qiskit.SamplerV2` (noise off, seeded
+    by `seed`)."""
     p1 = _points(feature_map, x1)
     p2 = p1 if x2 is None else _points(feature_map, x2)
     if shots is None:

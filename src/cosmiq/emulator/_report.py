@@ -145,7 +145,8 @@ class EmulationReport:
 
     @property
     def certificate(self) -> float | None:
-        """‖ψ₀^rebuilt - ψ₀‖₂ of the adjoint, the largest over the chunks, after a backward
+        r""":math:`\lVert \psi_0^\mathrm{rebuilt} - \psi_0 \rVert_2` of the adjoint, the largest
+        over the chunks, after a backward
         pass; None before one, or when no chunk ran the adjoint."""
         return _largest(info.certificate for info in self.engines)
 

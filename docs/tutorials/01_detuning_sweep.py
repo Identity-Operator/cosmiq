@@ -8,7 +8,7 @@
 #
 # 1. build the sweep as a cosmiq program, checked against the cosmiq-ref-1 device;
 # 2. emulate it, and read the probability of the target state;
-# 3. train the sweep with exact gradients, keeping Ω at most the device's maximum;
+# 3. train the sweep with exact gradients, keeping $\Omega$ at most the device's maximum;
 # 4. estimate the same gradient the way hardware would have to, from shots;
 # 5. sample the trained program, as the device would be read.
 #
@@ -34,10 +34,10 @@ TARGET = "rg" * (ATOMS // 2) + "r"  # "rgr", or "rgrgr"
 # %% [markdown]
 # ## 1. The program
 #
-# Ω ramps up, holds and ramps down; the detuning sweeps linearly between two trainable values.
-# We start from a sweep that's too shallow to reach the ordered state reliably. Ω is a
-# clamp-mode bounded value: an optimiser may push it right up to the device's maximum, which a
-# sigmoid would only approach.
+# $\Omega$ ramps up, holds and ramps down; the detuning sweeps linearly between two trainable
+# values. We start from a sweep that's too shallow to reach the ordered state reliably. $\Omega$
+# is a clamp-mode bounded value: an optimiser may push it right up to the device's maximum, which
+# a sigmoid would only approach.
 
 
 # %%
@@ -81,8 +81,8 @@ print(f"P({TARGET}) before training: {before:.3f}")
 # %% [markdown]
 # ## 3. Train
 #
-# `cq.project_(program, after=optimizer)` puts Ω back inside its limits after every step, so it
-# can sit exactly on the maximum.
+# `cq.project_(program, after=optimizer)` puts $\Omega$ back inside its limits after every step,
+# so it can sit exactly on the maximum.
 
 # %%
 optimizer = torch.optim.Adam(program.parameters(), lr=1.0)  # rad/µs per step, about

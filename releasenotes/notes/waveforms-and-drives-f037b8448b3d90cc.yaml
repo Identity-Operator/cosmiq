@@ -9,8 +9,8 @@ features:
     that require grad; ``Waveform.tensor()`` stacks them into one float64 [B, K]
     tensor that keeps the autograd graph.
   - |
-    Drives: ``cosmiq.GlobalDrive`` (amplitude Ω and detuning Δ, piecewise-linear;
-    phase φ, piecewise-constant or one value), ``cosmiq.LocalDetuning`` (a fixed
-    weight per atom and one piecewise-linear δ(t)) and ``cosmiq.Drive``, which
+    Drives: ``cosmiq.GlobalDrive`` (amplitude :math:`\Omega` and detuning :math:`\Delta`, piecewise-linear;
+    phase :math:`\varphi`, piecewise-constant or one value), ``cosmiq.LocalDetuning`` (a fixed
+    weight per atom and one piecewise-linear :math:`\delta(t)`) and ``cosmiq.Drive``, which
     combines them. Wrong waveform classes raise ``FormatError`` under rule R16.
     A phase built with ``cosmiq.constant`` is stored as one PWC segment.

@@ -22,8 +22,8 @@ emulators that go from a laptop CPU to a GPU box.
   (SPSA, central finite differences), with standard errors.
 - **Emulators for each job.** The full state vector; the blockade subspace on its tested cells
   (chains up to 28 atoms, triangular patches up to 35); exact noise by the density matrix up to
-  12 atoms (10 with gradients); and a tensor-network emulator for 4.8 µm chains at N = 8 and 12
-  (χ = 32) and N = 16 (χ = 64).
+  12 atoms (10 with gradients); and a tensor-network emulator for 4.8 µm chains at $N = 8$ and 12
+  ($\chi = 32$) and $N = 16$ ($\chi = 64$).
 - **Devices with calibrated noise.** Atom loss is a real outcome of a shot, next to ground and
   Rydberg. `cosmiq-ref-1` is a bundled reference device: no claim is made about any real QPU.
 - **Bridges.** PennyLane devices; Qiskit's `SamplerV2` and `EstimatorV2` on the digital path (up

@@ -88,10 +88,10 @@ class RydbergEvolution(qml.operation.Operation):
         super().__init__(params, wires=wires, id=id)
 
     def limits(self) -> tuple[torch.Tensor, torch.Tensor]:
-        """Each value's closed limits, (low, high), [P] float64 each in `names` order, ±inf
-        where there is none. A `from_program` block's clamp-mode `bounded` values keep their
-        limits (the device keeps them inside, and so must you); nothing else has any. After
-        each optimiser step: `with torch.no_grad(): theta.clamp_(*op.limits())`."""
+        r"""Each value's closed limits, (low, high), [P] float64 each in `names` order,
+        :math:`\pm\infty` where there is none. A `from_program` block's clamp-mode `bounded` values
+        keep their limits (the device keeps them inside, and so must you); nothing else has any.
+        After each optimiser step: `with torch.no_grad(): theta.clamp_(*op.limits())`."""
         drive_fn = self.hyperparameters["drive_fn"]
         if isinstance(drive_fn, ProgramDrive):
             return drive_fn.limits()

@@ -55,7 +55,7 @@ suppress_warnings = [
 
 # -- MyST and the tutorials -------------------------------------------------------------------
 
-myst_enable_extensions = ["dollarmath"]  # conventions.md's $$ ... $$
+myst_enable_extensions = ["dollarmath", "amsmath"]  # $...$, $$...$$ and amsmath environments
 myst_heading_anchors = 4  # "remote.md#the-virtual-qpu", as GitHub makes them
 myst_disable_syntax = ["html_inline"]  # "<target>" in prose is a placeholder, not a tag
 

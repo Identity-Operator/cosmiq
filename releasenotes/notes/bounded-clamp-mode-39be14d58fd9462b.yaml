@@ -2,7 +2,7 @@
 features:
   - |
     ``cq.bounded(..., mode="clamp")`` stores the value itself, inside closed limits, for an
-    optimum that lies on a limit (full Ω, for example). Project it after each optimiser step
+    optimum that lies on a limit (full :math:`\Omega`, for example). Project it after each optimiser step
     with ``cq.project_(program)``, or with ``cq.project_(program, after=optimizer)``, which does
     it after every ``optimizer.step()`` and returns the hook's handle. A clamp-mode value left
     outside its limits raises ``FormatError`` when it's called. ``mode="sigmoid"``, the

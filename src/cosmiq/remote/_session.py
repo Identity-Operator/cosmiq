@@ -481,16 +481,16 @@ class _Session(ABC):
         keep_state: bool = False,
         clock: Literal["fast", "realistic"] | None = None,
     ) -> EmulationResult:
-        """`Emulator.run(schedule, ...)`, on the session's box. The arguments are
+        r"""`Emulator.run(schedule, ...)`, on the session's box. The arguments are
         `Emulator.run`'s, with `emulator` for its options (default: the session's).
 
-        When the schedule's slots carry a gradient (a program's output, grad on), the
-        expectations come back attached to its graph, so `loss.backward()` gives exactly
-        local autograd's gradient. `gradient`: "auto" takes the Jacobian in the same job while
-        O <= 64 scalar outputs a row and B·O·S <= 524,288, else (warning once) the vjp path, a
-        second job in the backward pass; "jacobian" or "vjp" choose; "none" asks for no
-        gradient. Shot mode, samples-only mode and `gradient="none"` emulators bring no
-        gradient back.
+        When the schedule's slots carry a gradient (a program's output, grad on), the expectations
+        come back attached to its graph, so `loss.backward()` gives exactly local autograd's
+        gradient. `gradient`: "auto" takes the Jacobian in the same job while :math:`O \le 64`
+        scalar outputs a row and :math:`B \cdot O \cdot S \le 524{,}288`, else (warning once) the
+        vjp path, a second job in the backward pass; "jacobian" or "vjp" choose; "none" asks for no
+        gradient. Shot mode, samples-only mode and `gradient="none"` emulators bring no gradient
+        back.
 
         Not carried yet (NotImplementedError, with the local alternative): `initial`,
         `keep_state`, NoiseModel objects (`noise="device"` and `"hardware"` are), `diagonal(fn)`.

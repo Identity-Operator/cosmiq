@@ -2,7 +2,8 @@
 
 - **Markdown docstrings.** cosmiq's docstrings are Markdown. Each one's first paragraph is
   turned into plain reStructuredText (so autosummary can take its first sentence), and the rest
-  is rendered by MyST, through the `cosmiq-md` directive.
+  is rendered by MyST, through the `cosmiq-md` directive. Their math is reStructuredText's
+  `:math:` role, in both parts. napoleon doesn't read an attribute's first line as a type.
 - **The API pages,** one per public module, written from api/public_api.txt before Sphinx reads
   anything, so they can't drift from the snapshot (which tests/test_public_api.py checks).
 - **Tutorials,** read from their jupytext percent scripts, with "Open in Code Studio" first and
@@ -30,6 +31,7 @@ from docutils.parsers.rst import directives
 from docutils.statemachine import StringList
 from docutils.utils import new_document
 from sphinx.application import Sphinx
+from sphinx.errors import ExtensionError
 from sphinx.util import logging
 from sphinx.util.docutils import SphinxDirective
 
@@ -157,6 +159,8 @@ RULE = re.compile(r"^\s*[-=~^\"'`#*+.:_]{3,}\s*$")
 EMPHASIS = re.compile(
     r"(\*\*[^*\s](?:[^*]*[^*\s])?\*\*|(?<![\w*])\*[^*\s](?:[^*]*[^*\s])?\*(?![\w*]))"
 )
+MATH_ROLE = re.compile(r":math:`([^`]+)`")
+"""A docstring's math, `:math:` as in reStructuredText (MyST's `{math}` in the Markdown part)."""
 GOOGLE = re.compile(r"^\s*(?::param |:type |:returns?:|:rtype:|:raises |\.\. rubric::)")
 
 
@@ -173,7 +177,16 @@ def rst_text(text: str) -> str:
 
 
 def rst_line(line: str) -> str:
-    """One line of a Markdown paragraph as reStructuredText: code spans become literals."""
+    """One line of a Markdown paragraph as reStructuredText: code spans become literals, and
+    `:math:` roles stay roles."""
+    parts = MATH_ROLE.split(line)  # text, math, text, ...
+    return "".join(
+        f"\\ :math:`{p}`\\ " if i % 2 else rst_code_line(p) for i, p in enumerate(parts)
+    )
+
+
+def rst_code_line(line: str) -> str:
+    """Markdown text with code spans (no math) as reStructuredText: code spans become literals."""
     out, last = [], 0
     for match in CODE_SPAN.finditer(line):
         out.append(rst_text(line[last : match.start()]))
@@ -222,7 +235,7 @@ def process_docstring(
     body = "\n".join(rest).strip("\n")
     if body.strip():
         key = hashlib.sha256(body.encode()).hexdigest()[:16]
-        MARKDOWN[key] = body
+        MARKDOWN[key] = MATH_ROLE.sub(r"{math}`\1`", body)
         # An empty comment first, so autosummary's summary is empty rather than the directive.
         new = [*(new or [".."]), "", f".. cosmiq-md:: {key}", ""]
     lines[:] = new
@@ -554,8 +567,9 @@ def rst_problems(text: str) -> bool:
 
 
 def escape_pipes(text: str) -> str:
-    """A note's "|Δ|" is an absolute value, not a substitution: escape | outside literals."""
-    parts = re.split(r"(``.*?``)", text, flags=re.S)
+    """A note's "|Δ|" is an absolute value, not a substitution: escape | outside literals and
+    math."""
+    parts = re.split(r"(``.*?``|:math:`[^`]*`)", text, flags=re.S)
     return "".join(p if i % 2 else p.replace("|", "\\|") for i, p in enumerate(parts))
 
 
@@ -578,6 +592,29 @@ def write_switcher(app: Sphinx, exception: Exception | None) -> None:
     path.write_text(json.dumps(app.config.cosmiq_versions, indent=2) + "\n", encoding="utf-8")
 
 
+def napoleon_without_inline_types(app: Sphinx) -> None:
+    """napoleon, except that it never reads an attribute's, a property's or a value's first line
+    as Google style's inline type. Our docstrings are prose: on "Where the state lived: "cpu",
+    "cuda:0"." it took "Where the state lived" for a type, and the page lost the docstring's
+    start and showed a stray ":type: Where the state lived" line. So napoleon reads those
+    docstrings as it reads a function's: its sections still work there."""
+    app.setup_extension("sphinx.ext.napoleon")
+    listeners = app.events.listeners["autodoc-process-docstring"]
+    found = [x for x in listeners if x.handler.__module__.startswith("sphinx.ext.napoleon")]
+    if len(found) != 1:
+        raise ExtensionError(f"cosmiq_docs: expected napoleon's one listener, found {len(found)}")
+    napoleon = found[0]
+    app.disconnect(napoleon.id)
+
+    def process(
+        app: Sphinx, what: str, name: str, obj: Any, options: Any, lines: list[str]
+    ) -> None:
+        inline = what in ("attribute", "data", "property")
+        napoleon.handler(app, "object" if inline else what, name, obj, options, lines)
+
+    app.connect("autodoc-process-docstring", process, priority=napoleon.priority)
+
+
 def setup(app: Sphinx) -> dict[str, Any]:
     app.add_config_value("code_studio_url_template", "", "html", str)
     app.add_config_value("colab_url_template", "", "html", str)
@@ -589,6 +626,7 @@ def setup(app: Sphinx) -> dict[str, Any]:
     app.add_directive("cosmiq-release-notes", ReleaseNotes)
     app.add_directive("cosmiq-buttons", Buttons)
     app.connect("builder-inited", write_api_pages)
+    napoleon_without_inline_types(app)
     app.connect("autodoc-process-docstring", process_docstring, priority=600)
     app.connect("doctree-read", add_run_buttons)
     app.connect("html-page-context", page_context)

@@ -26,11 +26,11 @@ has the full list for its part.
 - **Memory estimates above the tested sizes** are checked at the measured cells only (exit M);
   they aren't claimed as bounds for other sizes, batches or cell counts.
 - **`space="blockade"`** shows no error estimate (its self-check failed as a bound). Its 20 ns
-  step error is measured at N ≤ 12, at 18 programs at N = 16 and one at N = 20, and nowhere else.
+  step error is measured at $N \le 12$, at 18 programs at $N = 16$ and one at $N = 20$, and nowhere else.
   Time and memory were measured at one cap only (the chain 28 sweep on CUDA).
-- **`space="tensor"`:** 4.8 µm chains at N = 8 and 12 (χ = 32) and N = 16 (χ = 64), on the CPU,
-  in complex128. N = 20, 28 and 32 tripped the truncation guard and are refused; nothing beyond
-  N = 16 is claimed. Its codes can't be bypassed in v0.1. No error estimate is shown.
+- **`space="tensor"`:** 4.8 µm chains at $N = 8$ and 12 ($\chi = 32$) and $N = 16$ ($\chi = 64$), on the CPU,
+  in complex128. $N = 20$, 28 and 32 tripped the truncation guard and are refused; nothing beyond
+  $N = 16$ is claimed. Its codes can't be bypassed in v0.1. No error estimate is shown.
 - **Not built yet:** Krylov gradients, non-diagonal observables, trainable positions, several
   GPUs ([What it doesn't do yet](../emulator.md#what-it-doesnt-do-yet)).
 
@@ -54,7 +54,7 @@ has the full list for its part.
 
 ## Exports
 
-- Noise off only, N ≤ 6, and the corpus of 12 programs only. On Braket's local simulator a step
+- Noise off only, $N \le 6$, and the corpus of 12 programs only. On Braket's local simulator a step
   edge can take effect one step late ([Limits](../export.md#limits)).
 
 ## PennyLane

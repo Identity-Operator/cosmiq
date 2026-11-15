@@ -3,11 +3,11 @@ upgrade:
   - |
     The bundled devices ``cosmiq-ref-1``, ``cosmiq-ref-1-ideal`` and ``cosmiq-ref-1-future``
     have new limits of their own (decision D44), replacing values that matched Pulser's
-    example devices: at most 120 atoms (was 100), Ω at most 2π·2.4 MHz =
-    15.079644737231007 rad/µs (was 2π·2.5 MHz), |Δ| and the local δ minimum 2π·18 MHz =
-    113.09733552923255 rad/µs (was 2π·20 MHz), a minimum spacing of 4.8 µm (was 5 µm) and
+    example devices: at most 120 atoms (was 100), :math:`\Omega` at most :math:`2\pi \cdot 2.4\,\mathrm{MHz} = 15.079644737231007\,\mathrm{rad/\mu s}`
+    (was :math:`2\pi \cdot 2.5\,\mathrm{MHz}`), :math:`|\Delta|` and the local :math:`\delta` minimum
+    :math:`2\pi \cdot 18\,\mathrm{MHz} = 113.09733552923255\,\mathrm{rad/\mu s}` (was :math:`2\pi \cdot 20\,\mathrm{MHz}`), a minimum spacing of 4.8 µm (was 5 µm) and
     at most 5 µs (was 6 µs). The 4 ns clock, the grids and every other limit are unchanged.
-    A program near the old limits may now fail ``to_target`` or its forward: the largest Ω
+    A program near the old limits may now fail ``to_target`` or its forward: the largest :math:`\Omega`
     to play is 15.079 rad/µs (was 15.707). Their ``capabilities_version`` is 2.0.0 (was
     1.0.0), and so is the strict envelope's; the version's rules are now written on
     ``DeviceInfo.capabilities_version``.

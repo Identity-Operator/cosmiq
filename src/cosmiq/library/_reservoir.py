@@ -30,14 +30,16 @@ F64 = torch.float64
 
 
 class Reservoir:
-    """The reservoir on `register`, targeted at `device`.
+    r"""The reservoir on `register`, targeted at `device`.
 
     - `window`: inputs per sample; `segment`: µs per input, on the device's clock.
-    - `omega`: the constant Ω, rad/µs (2π·1.5 MHz by default), ramped up and down over `ramp` µs
-      at the window's ends. It's the program's one parameter ("params.omega").
-    - `detuning`: the (low, high) Δ, rad/µs, that the ends of `input_range` map onto, linearly
-      (±2π·0.5 MHz by default: a wider range wraps the phase, exit L6's first draw).
-      Between segments Δ moves linearly over `ramp` µs.
+    - `omega`: the constant :math:`\Omega`, rad/µs (:math:`2\pi \cdot 1.5\,\mathrm{MHz}` by
+      default), ramped up and down over `ramp` µs at the window's ends. It's the program's one
+      parameter ("params.omega").
+    - `detuning`: the (low, high) :math:`\Delta`, rad/µs, that the ends of `input_range` map
+      onto, linearly (:math:`\pm 2\pi \cdot 0.5\,\mathrm{MHz}` by default: a wider range wraps
+      the phase, exit L6's first draw). Between segments :math:`\Delta` moves linearly over
+      `ramp` µs.
 
     Noise off, on the full-space emulator."""
 
@@ -90,9 +92,9 @@ class Reservoir:
     def features(
         self, inputs: object, *, shots: int | None = None, seed: int | None = None
     ) -> torch.Tensor:
-        """[B, N + N(N-1)/2] float64: ⟨nᵢ⟩ for each atom, then ⟨nᵢnⱼ⟩ for i < j (row by row),
-        at the end of each window. Exact, or with `shots=` the means over that many shots per
-        window (seeded by `seed`)."""
+        r""":math:`[B, N + N(N-1)/2]` float64: :math:`\langle n_i \rangle` for each atom, then
+        :math:`\langle n_i n_j \rangle` for :math:`i < j` (row by row), at the end of each window.
+        Exact, or with `shots=` the means over that many shots per window (seeded by `seed`)."""
         schedule = self.program(self.windows(inputs))
         n = len(self.program.register)
         upper = torch.triu_indices(n, n, 1)
@@ -154,7 +156,8 @@ def poly_features(window: object, degree: int) -> torch.Tensor:
 
 
 class Ridge:
-    """Ridge regression in closed form, float64: min ‖Xw + b - y‖² + alpha·‖w‖², the intercept b
+    r"""Ridge regression in closed form, float64:
+    :math:`\min \lVert Xw + b - y \rVert^2 + \alpha \lVert w \rVert^2`, the intercept :math:`b`
     unpenalised (fitted on centred data)."""
 
     def __init__(self, alpha: float = 1e-6) -> None:
@@ -183,15 +186,17 @@ class Ridge:
 
 
 def nmse(prediction: object, target: object) -> float:
-    """The normalised mean squared error: mean((prediction - target)²) / var(target)."""
+    r"""The normalised mean squared error:
+    :math:`\mathrm{mean}((\mathrm{prediction}-\mathrm{target})^2)/\mathrm{var}(\mathrm{target})`."""
     p = torch.as_tensor(np.asarray(prediction, dtype=np.float64))
     t = torch.as_tensor(np.asarray(target, dtype=np.float64))
     return float(((p - t) ** 2).mean() / t.var(correction=0))
 
 
 def narma2(length: int, *, seed: int) -> tuple[torch.Tensor, torch.Tensor]:
-    """NARMA2: inputs u(t) uniform in [0, 0.5) (numpy's default_rng(seed)), and y(t+1) =
-    0.4 y(t) + 0.4 y(t) y(t-1) + 0.6 u(t)³ + 0.1 from y(0) = y(1) = 0. Both [length] float64."""
+    r"""NARMA2: inputs :math:`u(t)` uniform in :math:`[0, 0.5)` (numpy's default_rng(seed)), and
+    :math:`y(t+1) = 0.4\, y(t) + 0.4\, y(t)\, y(t-1) + 0.6\, u(t)^3 + 0.1` from
+    :math:`y(0) = y(1) = 0`. Both [length] float64."""
     if isinstance(length, bool) or not isinstance(length, int) or length < 2:
         raise ValueError(f"length must be an int >= 2, got {length!r}")
     u = np.random.default_rng(seed).uniform(0.0, 0.5, length)

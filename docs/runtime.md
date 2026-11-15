@@ -222,7 +222,7 @@ cosmiq, torch, numpy and Python versions, the determinism flags, the unverified 
 and `.rng`. The file is a magic, a version, a JSON header and one raw little-endian blob, with a
 sha256 over the whole; there's no pickle anywhere in the runtime (a test checks it). Every leaf
 is typed: tensors (dense; bool to complex128, bfloat16 included), numpy arrays (the same dtypes less
-bfloat16, plus uint32 and uint64; little-endian, no objects or records), generators, and JSON values, with NaN and infinities and integers past 2⁵³
+bfloat16, plus uint32 and uint64; little-endian, no objects or records), generators, and JSON values, with NaN and infinities and integers past $2^{53}$
 tagged so they come back bitwise. At most 32 MiB (`CHECKPOINT_TOO_LARGE`, checked before
 reading). A damaged file is refused by the first rule it breaks, in this order:
 `CHECKPOINT_TRUNCATED`, `CHECKPOINT_MAGIC`, `CHECKPOINT_VERSION`, `CHECKPOINT_SHA256`,
@@ -281,7 +281,7 @@ process lives to write it (not when it's killed).
 `train.local(cfg, rehearse="vqpu:cosmiq-ref-1")` runs the function as above, and every
 `cq.remote.session("vqpu:cosmiq-ref-1")` in it is a rehearsed session: each job is checked
 against the site's modelled rules (below: the job's own rules, the site's caps on rows and on
-shots × rows, and the target's atom cap), booked with the site's projected seconds, and run at
+shots $\times$ rows, and the target's atom cap), booked with the site's projected seconds, and run at
 once on this machine, along
 the virtual QPU's own path (the pool box's `execute`, with a lease). **No job leaves this
 machine, and nothing is priced.** It tells you, before you queue a loop on the virtual QPU, how
@@ -309,11 +309,11 @@ again = train.local(
     kept.
 
   Each source's values are checked as the site's columns are: the target is the one rehearsed,
-  a known status, `shot_rate_hz` a finite number > 0, `job_overhead_s` a finite number ≥ 0 and
+  a known status, `shot_rate_hz` a finite number $> 0$, `job_overhead_s` a finite number $\ge 0$ and
   `max_atoms` a whole number from 1 to 64 (`REHEARSAL_SNAPSHOT` otherwise). The snapshot keeps
   `target`, `status`, `calibration_id`, `shot_rate_hz`, `job_overhead_s` and `max_atoms`, and no
   queue, window or key: a rehearsal makes no queue, window or receipt claim.
-- `rehearse_seed`: the root of the jobs' shots, an int in [0, 2⁶³). Default: drawn, printed and
+- `rehearse_seed`: the root of the jobs' shots, an int in $[0, 2^{63})$. Default: drawn, printed and
   recorded in the report, so passing it back repeats the run.
 
 The parent prints one line to stderr, "rehearsing <target> under <snapshot_id> (seed <n>): no job
@@ -326,7 +326,7 @@ order:
 1. a closed session refuses it (`session_closed`), as a real one does;
 2. any bypass so far in the run refuses it (`REHEARSAL_UNVERIFIED`, below);
 3. the job's own rules, as the client and the box check them;
-4. the site's request caps on a vQPU job: more than 256 rows, or more than 100,000 shots × rows,
+4. the site's request caps on a vQPU job: more than 256 rows, or more than 100,000 shots $\times$ rows,
    is a `RemoteError` with code `invalid_job` and the site's text;
 5. the target's atom cap: more atoms than the snapshot's `max_atoms` is a `RemoteError` with code
    `invalid_job`, the site's answer. A job refused at steps 1-5 isn't booked;
@@ -349,7 +349,7 @@ among `jobs_failed`. Its
 **The report**, `run.rehearsal` (a `cq.runtime.Rehearsal`) and `rehearsal.json`
 (`cosmiq.rehearsal/1`): `target`, `snapshot`, `cosmiq`, `seed`, `seed_source` ("given" or
 "drawn"), `status`, `code`, `jobs` (the jobs booked), `jobs_completed`, `jobs_failed` (every other
-outcome), `shots` (shots × rows, over the jobs), `projected_seconds` (summed exactly, `math.fsum`), `executed_calibration_ids` (shown,
+outcome), `shots` (shots $\times$ rows, over the jobs), `projected_seconds` (summed exactly, `math.fsum`), `executed_calibration_ids` (shown,
 not checked against the snapshot's), `priced` (always false), `path_dependent` (always true: when
 the loop's jobs depend on its results, the totals cover this run's path only) and `log`.
 
@@ -373,7 +373,7 @@ the function caught. The run ends `failed`, exit 2, code `REHEARSAL_UNVERIFIED`,
 Nov 2026, cosmiq a44cb62 with the site at cdfbfe1). E4 ran a fixed loop of
 `cq.remote.session("vqpu:cosmiq-ref-1")` jobs twice: once rehearsed (the snapshot fetched from
 the site, nothing sent), once on the site's local stack, where the real vQPU pool ran them. Both
-gave 18 jobs, 636 shots and Σ `projected_seconds` 354.0: a relative difference of 0.0, against
+gave 18 jobs, 636 shots and $\sum$ `projected_seconds` 354.0: a relative difference of 0.0, against
 the bound 1e-9. The check ran against the site's local stack, not the production site.
 
 - **The same run, again:** the same seed, snapshot and single-threaded order of jobs give a
@@ -394,7 +394,7 @@ the bound 1e-9. The check ran against the site's local stack, not the production
 **Not modelled, so not claimed:**
 
 - of the site's submit rules, exactly these are modelled: the job's own rules, the caps of 256
-  rows and of 100,000 shots × rows a job, and the atom cap;
+  rows and of 100,000 shots $\times$ rows a job, and the atom cap;
 - not modelled: `no_target`, the per-key queued cap, the realistic clock's per-user backlog cap
   (`backlog_full`) and the daily cap;
 - queue waits, maintenance windows and the target's status;
@@ -415,8 +415,8 @@ the bound 1e-9. The check ran against the site's local stack, not the production
 | `REHEARSAL_DIGITAL` | a digital job in a rehearsed session (rehearsing digital jobs is deferred) |
 | `NOT_IN_V1` | `rehearse=` with `resume_from=` (the job counter and seeds aren't in checkpoints); `submit(rehearse=)`; a session's vQPU caps (`max_vqpu_seconds=`, `max_shots=`, `max_jobs=`: caps aren't rehearsed) |
 | `RUNTIME_LOCAL_ONLY` | an `emu:*` session in a rehearsal, as in any run |
-| `FormatError` | a target `session()` doesn't know, as anywhere; `rehearse_seed` not an int in [0, 2⁶³) (or a bool); `rehearse_seed` or `rehearse_snapshot` without `rehearse` |
-| `RemoteError` `invalid_job` | a job with more than 256 rows, more than 100,000 shots × rows (a real session refuses these two before sending, with the same error: [remote.md](remote.md#the-sites-request-caps)), or more atoms than the snapshot's `max_atoms` |
+| `FormatError` | a target `session()` doesn't know, as anywhere; `rehearse_seed` not an int in $[0, 2^{63})$ (or a bool); `rehearse_seed` or `rehearse_snapshot` without `rehearse` |
+| `RemoteError` `invalid_job` | a job with more than 256 rows, more than 100,000 shots $\times$ rows (a real session refuses these two before sending, with the same error: [remote.md](remote.md#the-sites-request-caps)), or more atoms than the snapshot's `max_atoms` |
 | `RemoteError` `session_closed` | a job on a closed rehearsed session |
 
 ## Remote runs, on your own GPU box
@@ -566,11 +566,14 @@ network for up to 120 s (`CHECKPOINT_UNREACHABLE`; never a silent start from ste
   run's process dies with it.
 - **Labels are self-reported:** a run's `unverified` labels (its checkpoints', its events', its
   status's) say "your run reported bypassing a check". User code can write its own events too.
-- **Not measured yet:** the remote runtime's exits (the stop, kill and resume timings, the
-  outages, the request counts, the bitwise checks on a box, CUDA's determinism) run in stage 7c.
-  Until they pass, nothing in this section is a measured number or a tested claim; the CPU claim
-  above holds on the box only for a resume in a session you reused (the same box), with the same
-  thread count and versions.
+- **Measured in stage 7c,** the remote runtime's exits ([Tested claims](claims/tested.md#runs-rehearsals-and-remote-runs)):
+  on `emu:gpu`, resume is bitwise on the CPU after a stop, a killed process, a corrupted
+  checkpoint, or the loss of the whole box with a resume on a fresh one (E1d; it was graded twice
+  from one run, as the first grading had a grader bug). A site outage of up to 10 minutes loses
+  no remote run (E2(iii): it passes at 45 s, 60 s and 600 s). No remote run starts twice, none
+  is orphaned, and a lost box is detected within 160 s (E7, and R22): 50 of 50, passed on its
+  6th try (tries 1-5 missed only on faults in the test harness, each recorded), and a lost box
+  detected in 124 s. CUDA has no claim (the table above).
 
 ### Remote refusals
 

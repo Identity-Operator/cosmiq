@@ -10,7 +10,7 @@ fixes:
   - |
     Canonical JSON sorts object keys by UTF-16 code units, as RFC 8785 and JavaScript do (it
     differed for keys above U+FFFF); a signed or digested vQPU document refuses an integer
-    beyond ±2^53 and a string that isn't valid Unicode.
+    beyond :math:`\pm 2^{53}` and a string that isn't valid Unicode.
   - |
     ``GET /v1/targets`` is read strictly (types, the status's four values, finite rates, bounded
     counts, well-formed keys): anything else is ``RemoteError("bad_response")``.

@@ -1,9 +1,10 @@
-"""Versioned JSON formats (WP7, agent B): `cosmiq.schedule/1` and `cosmiq.device/1` (D24), and
+r"""Versioned JSON formats (WP7, agent B): `cosmiq.schedule/1` and `cosmiq.device/1` (D24), and
 Stage 4's `cosmiq.job/1` and `cosmiq.result/1` (docs/remote.md).
 
 `cosmiq.schedule/1` is a skeleton (register, device, channels with kinds and breakpoint
 times, fixed values, a slot table with stable ids such as "amplitude.v[1]") plus `rows`
-[B, n_slots] float64, an optional `jacobian` (∂slots/∂parameters, sparse per row, or one
+[B, n_slots] float64, an optional `jacobian`
+(:math:`\partial\,\mathrm{slots}/\partial\,\mathrm{parameters}`, sparse per row, or one
 shared J with `affine: true` when the writer asks for it), and a sha256 digest of the
 canonical skeleton. Slots are the `free` values, in CHANNEL_ORDER then index order.
 
@@ -47,11 +48,12 @@ def dumps(
     tensors, computed with autograd: one matrix per batch row (`affine: false`), exact at
     these parameter values.
 
-    `assume_affine=True` is your promise that drive() has no value-dependent control flow
-    (no `min(w, cap)`, no `if` on a value), so that slots = s₀ + J·θ for every θ. Autograd
-    sees one evaluation and can't verify that. cosmiq checks what it can see (the graph is
-    affine, J and s₀ are the same in every row, rounding moved no free slot), and writes one
-    shared J with `affine: true` only when all of that holds; otherwise `affine: false`.
+    `assume_affine=True` is your promise that drive() has no value-dependent control flow (no
+    `min(w, cap)`, no `if` on a value), so that :math:`\mathrm{slots} = s_0 + J\theta` for every
+    :math:`\theta`. Autograd sees one evaluation and can't verify that. cosmiq checks what it can
+    see (the graph is affine, :math:`J` and :math:`s_0` are the same in every row, rounding moved no
+    free slot), and writes one shared J with `affine: true` only when all of that holds; otherwise
+    `affine: false`.
 
     A mapping is a `cosmiq.job/1` or `cosmiq.result/1` document (by its "format"): checked
     against its model and its size cap (1 MiB, 8 MiB) and written as given, canonically.
