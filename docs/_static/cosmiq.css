@@ -2170,3 +2170,65 @@ html body { --pst-sidebar-secondary: 20rem; }
 html body .bd-breadcrumbs,
 html body nav[aria-label="Breadcrumb"] { display: none !important; }
 html body a.headerlink { display: none !important; }
+
+
+/* ── The page's actions in one row under the title (the founder's review, 15 Nov) ─────────── */
+/* Built by _static/cosmiq-actions.js from the tutorials' run buttons plus "Edit on GitHub".
+   The website's buttons: the red primary for Code Studio, the secondary (card, 1px line,
+   rounded-lg, px-3 py-2, text-sm font-medium) for the rest; Lucide icons. */
+.bd-article .io-page-actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0.5rem 0 2rem;
+}
+.bd-article .io-page-actions a {
+  align-items: center;
+  background: var(--io-card);
+  border: 1px solid var(--io-line);
+  border-radius: 0.5rem;
+  box-shadow: none;
+  color: var(--io-fg-secondary) !important;
+  display: inline-flex;
+  font-size: 0.875rem;
+  font-weight: 500;
+  gap: 0.5rem;
+  line-height: 1.25rem;
+  padding: 0.5rem 0.75rem;
+  text-decoration: none !important;
+  transition: color 0.15s, background-color 0.15s, border-color 0.15s;
+}
+.bd-article .io-page-actions a:hover {
+  background: var(--io-raised);
+  border-color: var(--io-line-strong);
+  color: var(--io-fg) !important;
+}
+.bd-article .io-page-actions a.cosmiq-run-studio {
+  background: var(--io-primary);
+  border-color: var(--io-primary);
+  color: #fff !important;
+  font-weight: 600;
+}
+.bd-article .io-page-actions a.cosmiq-run-studio:hover {
+  background: var(--io-primary-light);
+  border-color: var(--io-primary-light);
+  color: #fff !important;
+}
+.bd-article .io-page-actions a::before {
+  background-color: currentColor;
+  content: "";
+  display: inline-block;
+  flex: none;
+  height: 16px;
+  -webkit-mask: var(--io-icon) center / contain no-repeat;
+  mask: var(--io-icon) center / contain no-repeat;
+  width: 16px;
+}
+.bd-article .io-page-actions a.cosmiq-run-studio { --io-icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22m18%2016%204-4-4-4%22/%3E%3Cpath%20d%3D%22m6%208-4%204%204%204%22/%3E%3Cpath%20d%3D%22m14.5%204-5%2016%22/%3E%3C/svg%3E"); }
+.bd-article .io-page-actions a.cosmiq-run-colab { --io-icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpolygon%20points%3D%226%203%2020%2012%206%2021%206%203%22/%3E%3C/svg%3E"); }
+.bd-article .io-page-actions a[href$=".py"],
+.bd-article .io-page-actions a[href$=".ipynb"] { --io-icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M21%2015v4a2%202%200%200%201-2%202H5a2%202%200%200%201-2-2v-4%22/%3E%3Cpolyline%20points%3D%227%2010%2012%2015%2017%2010%22/%3E%3Cline%20x1%3D%2212%22%20x2%3D%2212%22%20y1%3D%2215%22%20y2%3D%223%22/%3E%3C/svg%3E"); }
+.bd-article .io-page-actions a.cosmiq-run-edit { --io-icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M12%203H5a2%202%200%200%200-2%202v14a2%202%200%200%200%202%202h14a2%202%200%200%200%202-2v-7%22/%3E%3Cpath%20d%3D%22M18.375%202.625a1%201%200%200%201%203%203l-9.013%209.014a2%202%200%200%201-.853.505l-2.873.84a.5.5%200%200%201-.62-.62l.84-2.873a2%202%200%200%201%20.506-.852z%22/%3E%3C/svg%3E"); margin-left: auto; }
+/* The right column no longer carries the edit link (the script moves it); hide the empty holder. */
+html body .bd-sidebar-secondary .tocsection.editthispage { display: none !important; }
