@@ -1025,14 +1025,14 @@ def session(
     if target not in TARGETS:
         targets = ", ".join(repr(t) for t in (*TARGETS, *VQPU_TARGETS))
         raise FormatError(f"target is one of {targets}, not {target!r}")
-    for name, value in (
+    for cap, given in (
         ("max_vqpu_seconds", max_vqpu_seconds),
         ("max_shots", max_shots),
         ("max_jobs", max_jobs),
     ):
-        if value is not None:
+        if given is not None:
             raise TypeError(
-                f"session({target!r}) takes no {name}: caps are a vqpu:* session's (your own "
+                f"session({target!r}) takes no {cap}: caps are a vqpu:* session's (your own "
                 "box is bounded by max_minutes)"
             )
     if max_minutes is None:
