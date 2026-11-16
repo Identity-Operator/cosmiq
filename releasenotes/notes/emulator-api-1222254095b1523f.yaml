@@ -11,7 +11,7 @@ features:
     the constructor's ``observable``, so ``nn.Sequential(program, emulator)`` works.
   - |
     Diagonal observables, reduced from the state in float64: ``density()`` [B, N],
-    ``correlation()`` [B, N, N], ``probabilities()`` [B, 2^N] (refused above 2 GiB unless
+    ``correlation()`` [B, N, N], ``probabilities()`` :math:`[B, 2^N]` (refused above 2 GiB unless
     ``allow_large=True``), ``projector(bitstrings)`` and ``diagonal(weights_or_fn,
     name=)``, whose weights may be a vector, a trainable tensor, or a function of the bits.
   - |
@@ -22,8 +22,8 @@ features:
     and left out, the standard error over the trajectories, the calibration id, the seed,
     the device ref, the chunks, the wall time and every automatic choice.
   - |
-    ``Emulator.vjp(data, observables, cotangents)`` returns ∂L/∂slots [B, n_slots] for a
-    loaded document, L = Σ cotangent·value: the server side of a gradient, which the client
+    ``Emulator.vjp(data, observables, cotangents)`` returns :math:`\partial L/\partial\,\mathrm{slots}` [B, n_slots] for a
+    loaded document, :math:`L = \sum \mathrm{cotangent} \cdot \mathrm{value}`: the server side of a gradient, which the client
     multiplies by its document's Jacobian.
   - |
     Shots are sampled with a float64 cumulative sum, so any N works, with labels 0, 1, 2 and

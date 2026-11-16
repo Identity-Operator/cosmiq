@@ -9,12 +9,12 @@ features:
     class A's six knots in the gradient cells. Everything else is refused by a ``TN_*`` code,
     and none of them can be bypassed through ``unverified=`` in v0.1. The report's ``tensor``
     field gives the bond dimension used, the substeps, the dropped tail and the discarded
-    weight, which is a diagnostic, not an error bound or estimate. At N >= 28 there is no
-    reference to the exact dynamics: what was tested there is agreement with χ = 64 and with
+    weight, which is a diagnostic, not an error bound or estimate. At :math:`N \ge 28` there is no
+    reference to the exact dynamics: what was tested there is agreement with :math:`\chi = 64` and with
     TeNPy's TDVP.
   - |
     ``Emulator(bond_dim=...)``: valid only with ``space="tensor"``: None, or the cell's tested
-    value (32 at N <= 12, 64 at N = 16).
+    value (32 at :math:`N \le 12`, 64 at :math:`N = 16`).
 fixes:
   - |
     6c-2's code audit: an engine gate built by hand can no longer open a held code

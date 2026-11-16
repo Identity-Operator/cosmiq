@@ -6,12 +6,12 @@ features:
     (complex128, up to 12 atoms, differentiable by plain autograd), the reference the
     other methods converge to. ``split`` is a symmetric splitting of each cell: Strang
     (order 2) or Blanes and Moan's six-stage method (order 4), with the interaction phase
-    taken in float64 and reduced mod 2π, and the single-atom factors in closed form. It
+    taken in float64 and reduced mod :math:`2\pi`, and the single-atom factors in closed form. It
     comes in ``torch-ref`` (one multiply-add per atom) and ``torch-kron`` (five atoms per
     batched 32x32 GEMM) implementations. ``krylov`` is a batched Lanczos step per cell
     with per-row stopping, forward only.
   - |
-    ``split`` controls its own error: 2^p/(2^p − 1)·‖ψ_n − ψ_2n‖₂ at the end of the run for
+    ``split`` controls its own error: :math:`2^p/(2^p - 1) \cdot \lVert\psi_n - \psi_{2n}\rVert_2` at the end of the run for
     order p, against ``tol`` (1e-6 in complex128, 1e-4 in complex64). On every call, probe
     pairs on the problem itself measure the truncation of each order, and the order that
     needs fewer rotation layers runs; a probe run that already meets ``tol`` is the answer.
@@ -24,10 +24,10 @@ features:
     too many substeps.
   - |
     Exact gradients through ``split`` by the reversible adjoint: one autograd Function per
-    run keeps only ψ(T), rebuilds the states on the way back, and returns the cotangents
+    run keeps only :math:`\psi(T)`, rebuilds the states on the way back, and returns the cotangents
     of each cell's 2x2 factors, which autograd differentiates in closed form. The backward
     pass costs about 3-4x the forward. Every backward pass reports a certificate,
-    ‖ψ₀^rebuilt − ψ₀‖₂. When it's above 1e-8 (complex128) or 1e-4 (complex64), the gradient
+    :math:`\lVert\psi_0^\mathrm{rebuilt} - \psi_0\rVert_2`. When it's above 1e-8 (complex128) or 1e-4 (complex64), the gradient
     is recomputed by checkpointing, which ``gradient="checkpoint"`` also forces; it stores
     at most 64 states, with more levels of recomputation for longer runs. Memory doesn't grow
     with the number of cells beyond the per-cell inputs: the closed-form factors are built

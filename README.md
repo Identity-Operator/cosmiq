@@ -106,4 +106,4 @@ to run the checks. Report security issues privately: [SECURITY.md](SECURITY.md).
 
 Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
-Made by [Identity Operator](https://identityoperator.com).
+Made by [Identity Quantum Computing](https://identityoperator.com).

@@ -30,8 +30,8 @@ class Register:
     _positions: _Floats
 
     def __init__(self, positions: Positions, labels: Sequence[str] | None = None) -> None:
-        """Structural checks only: 2D (RD), finite (RF), N >= 1, unique labels, no two atoms
-        at the same point (cosmiq._structure). Device limits (count, field of view, spacing)
+        r"""Structural checks only: 2D (RD), finite (RF), :math:`N \ge 1`, unique labels, no two
+        atoms at the same point (cosmiq._structure). Device limits (count, field of view, spacing)
         are checked when a program is targeted, not here. Raises FormatError."""
         if isinstance(positions, torch.Tensor):
             # Explicitly, not through np.array: older torch's __array__ warns under NumPy 2.
@@ -62,7 +62,8 @@ class Register:
     def rectangular(
         cls, rows: int, cols: int, spacing: float, *, center: bool = True
     ) -> "Register":
-        """rows by cols atoms on a square grid, row by row (atom index = row · cols + col)."""
+        r"""rows by cols atoms on a square grid, row by row
+        (:math:`\text{atom index} = \text{row} \cdot \text{cols} + \text{col}`)."""
         _check_count(rows, "rows")
         _check_count(cols, "cols")
         grid = [(float(c), float(r)) for r in range(rows) for c in range(cols)]

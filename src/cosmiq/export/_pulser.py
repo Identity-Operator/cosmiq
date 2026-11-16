@@ -84,16 +84,16 @@ def _waveform(times: list[int], values: Floats, start: int, stop: int) -> dict[s
 def to_pulser(
     schedule: Schedule | ScheduleData, *, batch_index: int = 0, spec: DeviceSpec | None = None
 ) -> str:
-    """One batch row as a Pulser sequence (Pulser has no batch axis), on a Pulser device
+    r"""One batch row as a Pulser sequence (Pulser has no batch axis), on a Pulser device
     built from the schedule's target: `spec`, or else the schedule's device when it's a
     bundled one (module docstring).
 
-    Raises CapabilityError when Pulser can't represent the target or the schedule (a C6
-    other than Pulser's level-70 value, a clock off whole nanoseconds, a local detuning
-    the device lacks, δ > 0, weights outside [0, 1]); FormatError for a malformed schedule,
-    a batch_index outside it, an untargeted schedule without `spec`, a device that isn't
-    bundled without `spec`, or a `spec` for another device than the schedule's; and
-    TypeError for an argument of the wrong type."""
+    Raises CapabilityError when Pulser can't represent the target or the schedule (a :math:`C_6`
+    other than Pulser's level-70 value, a clock off whole nanoseconds, a local detuning the device
+    lacks, :math:`\delta > 0`, weights outside :math:`[0, 1]`); FormatError for a malformed
+    schedule, a batch_index outside it, an untargeted schedule without `spec`, a device that isn't
+    bundled without `spec`, or a `spec` for another device than the schedule's; and TypeError for an
+    argument of the wrong type."""
     if spec is not None and not isinstance(spec, DeviceSpec):
         raise TypeError(f"spec must be a DeviceSpec or None, not {type(spec).__name__}")
     one = row(schedule, batch_index, "Pulser")

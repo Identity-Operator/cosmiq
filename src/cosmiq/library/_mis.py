@@ -45,12 +45,12 @@ __all__ = [
 DURATION = 4.0
 """The graded sweep's length, µs (exit L3)."""
 RAMP = 0.3
-"""Ω's ramp up and down, µs; Δ holds at its ends meanwhile."""
+r""":math:`\Omega`'s ramp up and down, µs; :math:`\Delta` holds at its ends meanwhile."""
 DELTA_START = -2 * math.pi * 5.0
-"""Δ before the sweep, rad/µs (-2π·5 MHz)."""
+r""":math:`\Delta` before the sweep, rad/µs (:math:`-2\pi \cdot 5\,\mathrm{MHz}`)."""
 DELTA_END = 2 * math.pi * 4.5
-"""Δ after the sweep, rad/µs (2π·4.5 MHz): below a kings edge's V at the default spacing, above
-the tails of the interaction beyond it."""
+r""":math:`\Delta` after the sweep, rad/µs (:math:`2\pi \cdot 4.5\,\mathrm{MHz}`): below a kings
+edge's :math:`V` at the default spacing, above the tails of the interaction beyond it."""
 LIMIT = 24
 """The largest graph `exact_size`, `count_sets` and `report` take (exit L4)."""
 
@@ -65,14 +65,16 @@ def program(
     delta_end: float = DELTA_END,
     ramp: float = RAMP,
 ) -> AnalogProgram:
-    """The sweep, targeted at `device`: Ω ramps from 0 to `omega` (by default the device's
-    largest Ω on its grid) over `ramp`, Δ goes linearly from `delta_start` to `delta_end` while
-    Ω holds, and Ω ramps back to 0 with Δ at `delta_end`. `omega`, `delta_start` and
+    r"""The sweep, targeted at `device`: :math:`\Omega` ramps from 0 to `omega` (by default the
+    device's largest :math:`\Omega` on its grid) over `ramp`, :math:`\Delta` goes linearly from
+    `delta_start` to `delta_end` while :math:`\Omega` holds, and :math:`\Omega` ramps back to 0
+    with :math:`\Delta` at `delta_end`. `omega`, `delta_start` and
     `delta_end` are the program's parameters ("params.omega" and so on). Times are µs and must
     sit on the device's clock; the device's check runs now (ConstraintError).
 
-    The register's margins are checked at this `omega` (`LIB_MARGIN`): a graph built at one Ω
-    and driven at another, with a pair between 0.5 Ω and 2.5 Ω at the drive, is refused. Build
+    The register's margins are checked at this `omega` (`LIB_MARGIN`): a graph built at one
+    :math:`\Omega` and driven at another, with a pair between :math:`0.5\,\Omega` and
+    :math:`2.5\,\Omega` at the drive, is refused. Build
     the graph with the same `omega` and `device` as the program."""
     spec = _spec(device)
     for name, value in (("duration", duration), ("ramp", ramp)):
@@ -126,7 +128,8 @@ def postprocess(bits: object, graph: Graph) -> npt.NDArray[np.uint8]:
 
 
 def exact_size(graph: Graph) -> int:
-    """The size of a maximum independent set, by exhaustive branching (n <= 24, `LIB_SIZE`): a
+    r"""The size of a maximum independent set, by exhaustive branching (:math:`n \le 24`,
+    `LIB_SIZE`): a
     vertex of degree 0 or 1 is always taken, any other is tried both ways."""
     _check_size(graph, "exact_size")
     neighbours = _masks(graph)
@@ -160,8 +163,8 @@ class Counts:
 
 
 def count_sets(graph: Graph) -> Counts:
-    """Every maximal independent set enumerated (Bron-Kerbosch with a pivot, on the complement;
-    n <= 24, `LIB_SIZE`), counted by size."""
+    r"""Every maximal independent set enumerated (Bron-Kerbosch with a pivot, on the complement;
+    :math:`n \le 24`, `LIB_SIZE`), counted by size."""
     _check_size(graph, "count_sets")
     n = graph.n
     full = (1 << n) - 1
@@ -205,8 +208,8 @@ class Report:
 
 
 def report(bits: object, graph: Graph) -> Report:
-    """`bits` (raw or post-processed, as `postprocess` takes them) measured against the exact
-    maximum independent set of `graph` (n <= 24, `LIB_SIZE`)."""
+    r"""`bits` (raw or post-processed, as `postprocess` takes them) measured against the exact
+    maximum independent set of `graph` (:math:`n \le 24`, `LIB_SIZE`)."""
     _check_size(graph, "report")
     x = as_bits(bits, graph.n)
     independent = graph.independent(x)

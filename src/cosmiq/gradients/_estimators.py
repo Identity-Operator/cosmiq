@@ -57,7 +57,7 @@ class Jacobian:
     """What `spsa` and `finite_diff` return."""
 
     value: torch.Tensor
-    """[*out, P]: ∂fn/∂theta, float64."""
+    r"""[*out, P]: :math:`\partial\,\mathrm{fn}/\partial\,\mathrm{theta}`, float64."""
     stderr: torch.Tensor | None
     """Same shape: SPSA's standard error, the spread of its samples (0 when they can't vary,
     NaN with one sample; never the bias). None from `finite_diff`, whose single evaluation
@@ -76,13 +76,14 @@ def spsa(
     low: torch.Tensor | None = None,
     high: torch.Tensor | None = None,
 ) -> Jacobian:
-    """SPSA's estimate of ∂fn/∂theta, from `samples` random directions.
+    r"""SPSA's estimate of :math:`\partial\,\mathrm{fn}/\partial\,\mathrm{theta}`, from
+    `samples` random directions.
 
-    `fn` takes a detached float64 [P] tensor and returns a float64 [*out] tensor, which may be
-    a shot-noise estimate. `step` is c, the size of each step along every axis. `seed` draws
-    the directions (None: from torch's generator); fn's own randomness is its business.
-    `low` and `high` are [P] limits (±inf for none): a value whose step would cross one takes
-    a one-sided difference anchored at theta instead (see the module docstring)."""
+    `fn` takes a detached float64 [P] tensor and returns a float64 [*out] tensor, which may be a
+    shot-noise estimate. `step` is c, the size of each step along every axis. `seed` draws the
+    directions (None: from torch's generator); fn's own randomness is its business. `low` and `high`
+    are [P] limits (:math:`\pm\infty` for none): a value whose step would cross one takes a
+    one-sided difference anchored at theta instead (see the module docstring)."""
     point = _theta(theta)
     c = _step(step)
     lows, highs = _limits(low, high, point)
@@ -100,10 +101,10 @@ def finite_diff(
     low: torch.Tensor | None = None,
     high: torch.Tensor | None = None,
 ) -> Jacobian:
-    """Finite differences of `fn` along every axis of `theta`, a step of `step`: central (2
-    calls a value), or, where a step would cross a limit in `low` or `high` ([P], ±inf for
-    none), second-order one-sided and anchored at theta (2 calls a value, plus one at theta).
-    `fn` takes a detached float64 [P] tensor and returns a float64 [*out] one."""
+    r"""Finite differences of `fn` along every axis of `theta`, a step of `step`: central (2 calls a
+    value), or, where a step would cross a limit in `low` or `high` ([P], :math:`\pm\infty` for
+    none), second-order one-sided and anchored at theta (2 calls a value, plus one at theta). `fn`
+    takes a detached float64 [P] tensor and returns a float64 [*out] one."""
     point = _theta(theta)
     h = _step(step)
     lows, highs = _limits(low, high, point)

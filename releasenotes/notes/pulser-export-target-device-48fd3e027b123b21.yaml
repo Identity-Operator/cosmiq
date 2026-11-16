@@ -7,8 +7,8 @@ upgrade:
   - |
     ``to_pulser`` no longer exports to Pulser's ``MockDevice``. It writes a Pulser virtual
     device built from the schedule's target (``spec=``, or the schedule's bundled device):
-    named after it, with its C6, atom count, spacing, Ω and |Δ| maxima, clock, minimum
-    segment and duration, and a DMM down to its δ minimum, so Pulser enforces those limits
+    named after it, with its :math:`C_6`, atom count, spacing, :math:`\Omega` and :math:`|\Delta|` maxima, clock, minimum
+    segment and duration, and a DMM down to its :math:`\delta` minimum, so Pulser enforces those limits
     too. An untargeted schedule, or one for a device that isn't bundled, needs ``spec=``
     (``FormatError``), and a ``spec`` for another device than the schedule's is refused.
 fixes:

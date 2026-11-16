@@ -13,8 +13,9 @@ _PWL_HINT = "use cq.pwl, cq.constant or cq.sampled"
 
 @dataclass(frozen=True)
 class GlobalDrive:
-    """The global Rydberg drive. Ω (amplitude) and Δ (detuning) are PWL, φ (phase) is PWC or
-    a constant. Ω ≥ 0 and the other device limits are checked when the program is targeted.
+    r"""The global Rydberg drive. :math:`\Omega` (amplitude) and :math:`\Delta` (detuning) are
+    PWL, :math:`\varphi` (phase) is PWC or a constant. :math:`\Omega \ge 0` and the other device
+    limits are checked when the program is targeted.
 
     A phase built with `cq.constant` (two breakpoints, one value) is a constant, so it is
     stored as the equivalent one-segment PWC waveform."""
@@ -43,11 +44,11 @@ class GlobalDrive:
 
 @dataclass(frozen=True)
 class LocalDetuning:
-    """The local detuning map: a fixed weight c_i in [0, 1] per atom, and one PWL waveform
-    δ(t) <= 0 shared by all, entering as -c_i·δ(t)·n_i.
+    r"""The local detuning map: a fixed weight :math:`c_i \in [0, 1]` per atom, and one PWL
+    waveform :math:`\delta(t) \le 0` shared by all, entering as :math:`-c_i \delta(t)\, n_i`.
 
-    The weights' range [0, 1] and δ <= 0 are device rules (R18), checked when the program is
-    targeted; here they need only be fixed, finite numbers, one per atom."""
+    The weights' range :math:`[0, 1]` and :math:`\delta \le 0` are device rules (R18), checked
+    when the program is targeted; here they need only be fixed, finite numbers, one per atom."""
 
     weights: Sequence[float]
     detuning: Waveform

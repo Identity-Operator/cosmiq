@@ -8,7 +8,7 @@ features:
     once (the ``digital`` payload of ``cosmiq.job/1``); the box binds the rows
     itself, without Qiskit, at the digital profile's full noise. The remote
     estimator measures qubit-wise commuting groups at
-    shots = ceil(1 / precision²), at most 1,000.
+    :math:`\mathrm{shots} = \lceil 1/\mathrm{precision}^2 \rceil`, at most 1,000.
   - |
     A digital result's ``vqpu`` block names its ``profile_version``, and
     ``cq.remote.verify`` checks that a digital job's receipt signs it.

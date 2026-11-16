@@ -10,7 +10,7 @@ readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.11"
-authors = [{ name = "Identity Operator" }]
+authors = [{ name = "Identity Quantum Computing" }]
 keywords = ["quantum", "neutral atoms", "rydberg", "hybrid", "quantum machine learning", "pytorch"]
 classifiers = [
   "Development Status :: 3 - Alpha",
@@ -111,6 +111,24 @@ qiskit-check = ["stim>=1.12; sys_platform != 'darwin' or platform_machine != 'x8
 # Test-only: 8.4's exact matching reference at d = 5, scipy's `milp` (BSD-3). With the extra:
 # `uv sync --extra qec --group qec-check`.
 qec-check = ["scipy>=1.11; sys_platform != 'darwin' or platform_machine != 'x86_64'"]
+# The docs site (docs/conf.py; D92-D96), built with every extra so the API pages and the
+# tutorials import: `uv sync --extra pennylane --extra qiskit --extra qec --group docs`. Each
+# tool's licence, as its own package metadata gives it (checked on the build box, 15 Nov 2026):
+# Sphinx BSD-2-Clause (autodoc, autosummary, napoleon, intersphinx and mathjax are Sphinx's);
+# myst-nb BSD-3-Clause, which brings myst-parser (MIT) and runs the tutorials through ipykernel
+# (BSD-3-Clause); jupytext MIT; pydata-sphinx-theme BSD (its classifier names no clause count);
+# sphinx-copybutton MIT; reno Apache-2.0 (also in dev). The 53 packages they add to the lock are
+# Apache-2.0, BSD, MIT, ISC or 0BSD by their own metadata.
+docs = [
+  "sphinx>=8.1",
+  "myst-nb>=1.2",
+  "myst-parser>=4.0",
+  "jupytext>=1.16",
+  "ipykernel>=6.29",
+  "pydata-sphinx-theme>=0.16",
+  "sphinx-copybutton>=0.5.2",
+  "reno>=4.1",
+]
 
 [tool.uv]
 # The lock must stay installable on the founders' Intel Mac (Python 3.12 there: torch 2.2
@@ -139,8 +157,9 @@ extend-exclude = ["review", "audits"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "PT", "S", "N"]
-# S101: asserts are how pytest tests work. S603/S607: the repository checks call git.
-per-file-ignores = { "tests/**" = ["S101"], "tests_upstream/**" = ["S101"], "tools/**" = ["S603", "S607"] }
+# S101: asserts are how pytest tests work, and how a tutorial checks what it prints.
+# S603/S607: the repository checks call git.
+per-file-ignores = { "tests/**" = ["S101"], "tests_upstream/**" = ["S101"], "docs/tutorials/**" = ["S101"], "tools/**" = ["S603", "S607"] }
 
 [tool.mypy]
 strict = true

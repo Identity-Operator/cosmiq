@@ -2,7 +2,7 @@
 features:
   - |
     ``cosmiq.gradients``, one gradient selector: ``estimate(program, loss_fn, method=...)``
-    returns ∂loss/∂θ for every parameter that requires grad, with its standard error, the shots
+    returns :math:`\partial\,\mathrm{loss}/\partial\theta` for every parameter that requires grad, with its standard error, the shots
     used and the emulator runs. ``"adjoint"`` and ``"checkpoint"`` are exact (a copy of the
     emulator runs with that ``gradient=``); ``"spsa"`` and ``"finite-diff"`` (central) sample, as
     the hardware would have to, on the raw parameters, with every seed derived from ``seed=``;
@@ -10,7 +10,7 @@ features:
     adjoint, falling back to checkpointing when its certificate fails, with the mode used in
     the result's ``method`` (``"autograd"`` for a dense emulator). A clamp-mode ``bounded``
     value whose step would cross a limit takes a second-order one-sided difference anchored at
-    its value (bias O(h²)), so no evaluation leaves the limits and the estimate stays right on
+    its value (bias :math:`O(h^2)`), so no evaluation leaves the limits and the estimate stays right on
     the limit itself.
   - |
     ``cosmiq.gradients.spsa`` and ``cosmiq.gradients.finite_diff``, the two estimators for any

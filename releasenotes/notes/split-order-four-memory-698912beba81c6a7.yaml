@@ -10,7 +10,7 @@ fixes:
     memory, and otherwise the next choice is (with a note), instead of a MemoryError.
   - |
     The adjoint's backward sweep no longer stores the conjugates of the interaction phases:
-    it applies conj(P) to λ in place, as conj(P·conj(λ)), bitwise the same product. The
+    it applies :math:`\mathrm{conj}(P)` to :math:`\lambda` in place, as :math:`\mathrm{conj}(P \cdot \mathrm{conj}(\lambda))`, bitwise the same product. The
     fourth-order scheme has five phase arrays of a state's size (with shared positions),
     Strang two: the memory estimate of a 27-atom, 25-cell complex64 gradient falls from
     18.36 to 13.58 GiB with the fourth-order scheme, and from 12.35 to 10.57 GiB with

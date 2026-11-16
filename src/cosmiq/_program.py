@@ -283,22 +283,24 @@ _Module = TypeVar("_Module", bound=torch.nn.Module)
 
 
 class Bounded(torch.nn.Module):
-    """A value kept inside [low, high]. Call it to get the value: `self.omega()`.
+    r"""A value kept inside [low, high]. Call it to get the value: `self.omega()`.
 
     The trainable parameter is `raw`, and `mode` says how it maps to the value:
 
-    - **"sigmoid"** (the default): value = low + (high - low)·sigmoid(raw). With only one
-      limit, a softplus keeps the value on its side: low + softplus(raw), or
-      high - softplus(raw). Every raw is inside, so any optimiser works unchanged, but the
-      limits are only approached: the gradient vanishes there. `init` must lie strictly
-      inside the limits.
+    - **"sigmoid"** (the default):
+      :math:`\mathrm{value}=\mathrm{low}+(\mathrm{high}-\mathrm{low})\cdot\mathrm{sigmoid}(\mathrm{raw})`.
+      With only one limit, a softplus keeps the value on its side:
+      :math:`\mathrm{low} + \mathrm{softplus}(\mathrm{raw})`, or
+      :math:`\mathrm{high} - \mathrm{softplus}(\mathrm{raw})`. Every raw is inside, so any optimiser
+      works unchanged, but the limits are only approached: the gradient vanishes there. `init` must
+      lie strictly inside the limits.
     - **"clamp"**: raw *is* the value, and the limits are closed: `init` may sit on one.
       After each optimiser step, project it back inside with `cq.project_(program)`, or let
       `cq.project_(program, after=optimizer)` do it after every `optimizer.step()`. A value
       left outside raises FormatError when it's called. Use it when the optimum may lie on
-      a limit, full Ω for example. With an optimum at cosmiq-ref-1's Ω maximum (15.079
-      rad/µs on its grid), Adam (lr 0.25) reached it exactly in clamp mode, at step 29 of
-      60, while the sigmoid was still 0.045 rad/µs short at step 60 (tests/test_program.py).
+      a limit, full :math:`\Omega` for example. With an optimum at cosmiq-ref-1's :math:`\Omega`
+      maximum (15.079 rad/µs on its grid), Adam (lr 0.25) reached it exactly in clamp mode, at step
+      29 of 60, while the sigmoid was still 0.045 rad/µs short at step 60 (tests/test_program.py).
 
     A "device" limit is read from the target's spec at `field` when the program is
     targeted, and moved onto the device's grid (see `resolve`); until then calling the value

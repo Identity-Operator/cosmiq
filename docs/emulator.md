@@ -1,7 +1,7 @@
 # The emulator
 
 `cosmiq.emulator` runs a program on a simulated device and returns its final state,
-expectation values and shots. It's a full state-vector emulator (2^N amplitudes per row) in
+expectation values and shots. It's a full state-vector emulator ($2^N$ amplitudes per row) in
 PyTorch, so every expectation value is differentiable: gradients flow back through the
 device's rounding to the program's parameters, and to any network in front of it.
 
@@ -62,14 +62,14 @@ from the state in float64.
 
 | Observable                       | Value per row         | What it is                                       |
 | -------------------------------- | --------------------- | ------------------------------------------------ |
-| `density()`                      | [N]                   | ⟨nᵢ⟩, the Rydberg probability of each atom       |
-| `correlation()`                  | [N, N]                | ⟨nᵢnⱼ⟩, with ⟨nᵢ⟩ on the diagonal                |
-| `probabilities()`                | [2^N]                 | the bitstring distribution, in the state order   |
+| `density()`                      | [N]                   | $\langle n_i \rangle$, the Rydberg probability of each atom       |
+| `correlation()`                  | [N, N]                | $\langle n_i n_j \rangle$, with $\langle n_i \rangle$ on the diagonal                |
+| `probabilities()`                | $[2^N]$               | the bitstring distribution, in the state order   |
 | `projector(["0101", "1010"])`    | []                    | the probability of any of these bitstrings       |
-| `diagonal(weights, name="cost")` | []                    | Σ_b w_b·P(b); `weights` is a [2^N] vector or a function of the bits |
+| `diagonal(weights, name="cost")` | []                    | $\sum_b w_b P(b)$; `weights` is a $[2^N]$ vector or a function of the bits |
 
 A bitstring is atom 0 first: `"0110"`, `"grrg"` or `[0, 1, 1, 0]`. `diagonal` with a function
-calls it once with the bits, a [2^N, N] int64 tensor, so a cost such as
+calls it once with the bits, a $[2^N, N]$ int64 tensor, so a cost such as
 `lambda bits: bits.sum(1).double()` is one line. `probabilities()` is refused above 2 GiB
 unless you pass `allow_large=True`.
 
@@ -92,8 +92,8 @@ result = cq.Emulator().run(schedule, initial=psi, keep_state=True)
 `run` returns an `EmulationResult`:
 
 - `expectations`: each observable's value by name, [B, ...] float64;
-- `state`: ψ(T), [B, 2^N] complex, with `keep_state=True` (noiseless runs only);
-- `probabilities()`: the `probabilities()` observable when the run asked for it, else |ψ|² of the
+- `state`: $\psi(T)$, $[B, 2^N]$ complex, with `keep_state=True` (noiseless runs only);
+- `probabilities()`: the `probabilities()` observable when the run asked for it, else $|\psi|^2$ of the
   kept state, computed when you call it;
 - `shots`: one `cosmiq.results.Shots` per batch row, with `shots=`;
 - `report`: an `EmulationReport`.
@@ -103,7 +103,7 @@ result = cq.Emulator().run(schedule, initial=psi, keep_state=True)
 - the method, backend, dtype, cells (`n_cells`, `dt`) and substeps (`n_sub`);
 - the engine's error estimate, and the time the error control took (`estimate_seconds`: the
   probe runs other than the one kept, about half a forward pass);
-- after `backward()`, the adjoint's `certificate` (‖ψ₀^rebuilt − ψ₀‖₂) and the `gradient_mode`;
+- after `backward()`, the adjoint's `certificate` ($\lVert \psi_0^\mathrm{rebuilt} - \psi_0 \rVert_2$) and the `gradient_mode`;
 - the noise used and the noise left out (with why), and the standard error over the
   trajectories;
 - the calibration id, the seed and the device ref;
@@ -111,10 +111,10 @@ result = cq.Emulator().run(schedule, initial=psi, keep_state=True)
 
 ## Gradients
 
-Gradients come from the engine's reversible adjoint, which keeps only ψ(T) and rebuilds the
+Gradients come from the engine's reversible adjoint, which keeps only $\psi(T)$ and rebuilds the
 states on the way back, so their memory doesn't grow with the pulse length. When its
 certificate is too large (above 1e-8 in complex128, 1e-4 in complex64) the engine recomputes
-the gradient by √n_t checkpointing, and the report says so.
+the gradient by $\sqrt{n_t}$ checkpointing, and the report says so.
 
 - `cq.Emulator(gradient="adjoint" | "checkpoint" | "none")` forces a mode; `"none"` runs without
   gradients (the inputs are detached).
@@ -126,7 +126,7 @@ the gradient by √n_t checkpointing, and the report says so.
 ### Server-side gradients: `vjp`
 
 `cq.Emulator.vjp(data, observables, cotangents)` takes a loaded document and the cotangents of its
-observables, and returns ∂L/∂slots, [B, n_slots], for L = Σ cotangent·value. The client
+observables, and returns $\partial L/\partial\,\text{slots}$, [B, n_slots], for $L = \sum \text{cotangent} \cdot \text{value}$. The client
 multiplies it by the document's Jacobian (`formats.dumps(schedule, jacobian_wrt=...)`):
 
 ```python
@@ -165,22 +165,22 @@ exactly the noiseless answer. A hand-built model with a `laser.detuning_offset_s
 | `filling.vacancy_probability`                | T0   | an empty site: its drive is zeroed, `pre = 0`; densities leave it out      |
 | `spam.preparation_error`                     | T0   | **our model:** the atom isn't driven, is present, and reads as ground       |
 | `loss.sequence_probability`                  | T0   | lost at readout: label 2, whatever the outcome; no effect on expectations  |
-| `laser.amplitude_sigma`                      | T1   | Ω·(1 + σξ) per trajectory                                                  |
-| `laser.waist`                                | T1   | **our model:** the beam propagates along y, so Ωᵢ = Ω·exp(−xᵢ²/w²)          |
-| `laser.detuning_sigma`                       | T1   | a global Δ jitter per trajectory                                           |
-| `laser.detuning_offset_sigma`                | T1   | one global Δ offset per calibration snapshot, seeded by its id             |
-| `thermal.doppler_sigma`                      | T1   | a Δ offset per atom per trajectory                                         |
+| `laser.amplitude_sigma`                      | T1   | $\Omega\,(1 + \sigma\xi)$ per trajectory                                   |
+| `laser.waist`                                | T1   | **our model:** the beam propagates along $y$, so $\Omega_i = \Omega \exp(-x_i^2/w^2)$          |
+| `laser.detuning_sigma`                       | T1   | a global $\Delta$ jitter per trajectory                                    |
+| `laser.detuning_offset_sigma`                | T1   | one global $\Delta$ offset per calibration snapshot, seeded by its id      |
+| `thermal.doppler_sigma`                      | T1   | a $\Delta$ offset per atom per trajectory                                  |
 | `thermal.position_sigma`                     | T1   | position jitter per atom per trajectory (so V per trajectory)              |
-| `local.weight_sigma`                         | T1   | each local weight cᵢ·(1 + σξ) per trajectory                               |
-| `local.crosstalk`                            | T1   | an atom within 1.5× the nearest-neighbour distance of an addressed atom gets that fraction of its δ |
-| `spam.false_positive`, `spam.false_negative` | T3   | g read as r with ε, r read as g with ε′, on shots and exactly on expectations |
-| `coherence.*`, `ramp.*`                      | T2   | `noise="hardware"` only (below); under `"device"` the report lists them as unused, "opt-in: noise='hardware'". cosmiq-ref-1's ramp corrections, at 52, 100 and 200 ns, are cosmiq's model, not a measurement: Ω reached = 1 − exp(−t/τ) at the ramp time t, with τ = 25 ns |
+| `local.weight_sigma`                         | T1   | each local weight $c_i (1 + \sigma\xi)$ per trajectory                     |
+| `local.crosstalk`                            | T1   | an atom within $1.5\times$ the nearest-neighbour distance of an addressed atom gets that fraction of its $\delta$ |
+| `spam.false_positive`, `spam.false_negative` | T3   | $g$ read as $r$ with $\varepsilon$, $r$ read as $g$ with $\varepsilon'$, on shots and exactly on expectations |
+| `coherence.*`, `ramp.*`                      | T2   | `noise="hardware"` only (below); under `"device"` the report lists them as unused, "opt-in: noise='hardware'". cosmiq-ref-1's ramp corrections, at 52, 100 and 200 ns, are cosmiq's model, not a measurement: $\Omega$ reached $= 1 - \exp(-t/\tau)$ at the ramp time $t$, with $\tau = 25\,\mathrm{ns}$ |
 
 **Two modes:**
 
 - **Expectation mode** (no `shots`): the observables are averaged over K trajectories (100 by
   default, `trajectories=` to change it), with the readout map applied exactly. It's
-  differentiable: the T1 noise is reparameterised, value + σξ with ξ fixed, so gradients pass to
+  differentiable: the T1 noise is reparameterised, $\text{value} + \sigma\xi$ with $\xi$ fixed, so gradients pass to
   the pulse. The report has the standard error over K.
 - **Shot mode** (`shots=S`): one trajectory per shot up to 1,000, then the shots are spread over
   them, and the report gives the effective sample size. A trajectory's noise is drawn once, so
@@ -217,35 +217,35 @@ plus three mechanisms that act during the sequence. The virtual QPU always runs 
 ([remote.md](remote.md#the-virtual-qpu)); `"device"` is unchanged, bitwise.
 
 - **T2, by quantum jumps.** Per atom, two channels:
-  - **relaxation**, L₁ = √(1/T1)·|g⟩⟨r| (`coherence.t1_rydberg`, µs): the atom falls back to g
+  - **relaxation**, $L_1 = \sqrt{1/T_1}\,|g\rangle\langle r|$ (`coherence.t1_rydberg`, µs): the atom falls back to $g$
     and stays driven, as in Pulser's standard model;
-  - **dephasing**, L₂ = √(2·rate)·n (`coherence.dephasing_rate`, 1/µs, "1/T2"): the g–r
+  - **dephasing**, $L_2 = \sqrt{2 \cdot \text{rate}}\; n$ (`coherence.dephasing_rate`, 1/µs, "1/T2"): the $g$–$r$
     coherence decays at the rate itself, Pulser's convention (`sqrt(2*rate)·σ_rr`).
 
-  Each trajectory evolves under H_eff = H − (i/2)·Σᵢ (1/T1 + 2·rate)·nᵢ, the damping a
+  Each trajectory evolves under $H_\mathrm{eff} = H - \frac{i}{2} \sum_i (1/T_1 + 2 \cdot \text{rate})\, n_i$, the damping a
   magnitude on `split`'s diagonal step, and is renormalised at the end of every cell. Its jump
-  clock, in float64, adds each cell's own norm decay, −ln(‖ψ̃_end‖²/‖ψ̃_start‖²) (the exact
-  integral of Σᵢ (1/T1 + 2·rate)·⟨nᵢ⟩ over the cell); when it passes a threshold E = −ln(u), a
-  jump is applied **at the end of that cell** (the channel and atom drawn ∝ their rate times ⟨nᵢ⟩
+  clock, in float64, adds each cell's own norm decay, $-\ln(\lVert\tilde\psi_\mathrm{end}\rVert^2/\lVert\tilde\psi_\mathrm{start}\rVert^2)$ (the exact
+  integral of $\sum_i (1/T_1 + 2 \cdot \text{rate}) \langle n_i \rangle$ over the cell); when it passes a threshold $E = -\ln(u)$, a
+  jump is applied **at the end of that cell** (the channel and atom drawn $\propto$ their rate times $\langle n_i \rangle$
   then), the state is renormalised, and a new threshold is drawn. **That's first order in the
   cell:** a jump lands on average about half a cell late. Computed exactly for one atom on the
   4 ns clock (`tests/reference/_scheme.py`, no sampling noise), the bias in a density is +0.0014
-  at a dephasing rate of 0.5/µs and +0.0025 at 1/µs (a resonant 2π·1 MHz drive over 0.8 µs,
-  where T2's effect is 0.045 and 0.082), −0.0013 for relaxation alone at T1 = 0.8 µs, and
-  +0.0005 at cosmiq-ref-1's own rates on a detuned drive (2π·2.5 MHz, Δ = 2π·2 MHz, 4 µs; T2's
+  at a dephasing rate of 0.5/µs and +0.0025 at 1/µs (a resonant $2\pi \cdot 1\,\mathrm{MHz}$ drive over 0.8 µs,
+  where T2's effect is 0.045 and 0.082), −0.0013 for relaxation alone at $T_1 = 0.8\,\mathrm{\mu s}$, and
+  +0.0005 at cosmiq-ref-1's own rates on a detuned drive ($2\pi \cdot 2.5\,\mathrm{MHz}$, $\Delta = 2\pi \cdot 2\,\mathrm{MHz}$, 4 µs; T2's
   effect 0.037). It halves with the cell. **At most one jump per cell and trajectory:** the
-  clock's overshoot past E is dropped and it restarts at the end of the cell, so a further jump
-  due in the same cell isn't lost but delayed; that lowers the jump rate λ by about λ·dt/2,
-  relative (first order too: at most about 0.5%, with all 20 atoms of cosmiq-ref-1 in r, on its
+  clock's overshoot past $E$ is dropped and it restarts at the end of the cell, so a further jump
+  due in the same cell isn't lost but delayed; that lowers the jump rate $\lambda$ by about $\lambda \cdot dt/2$,
+  relative (first order too: at most about 0.5%, with all 20 atoms of cosmiq-ref-1 in $r$, on its
   4 ns clock).
 - **The ramp filter.** The global amplitude passes through a first-order low-pass,
-  dΩ̃/dt = (Ω − Ω̃)/τ with Ω̃(0) = 0, each cell taking the filtered value's exact average over
-  the cell; the phase, the detuning and the local detuning aren't filtered. τ comes from the
-  `ramp.rabi_correction_*` values cₖ at tₖ = 52, 100 and 200 ns: τₖ = −tₖ/ln(1 − cₖ), which
-  must agree within 2% (cosmiq-ref-1: τ ≈ 24.9 ns). cosmiq-ref-1-future's corrections
-  ("half the shortfall") fit no single τ that way: there a fraction A of the amplitude goes
-  through the filter and the rest passes straight, c(t) = 1 − A·exp(−t/τ), A fitted on the
-  two shortest ramps (A ≈ 0.5, τ ≈ 24.9 ns). Corrections that fit neither are refused.
+  $d\tilde\Omega/dt = (\Omega - \tilde\Omega)/\tau$ with $\tilde\Omega(0) = 0$, each cell taking the filtered value's exact average over
+  the cell; the phase, the detuning and the local detuning aren't filtered. $\tau$ comes from the
+  `ramp.rabi_correction_*` values $c_k$ at $t_k = 52$, 100 and 200 ns: $\tau_k = -t_k/\ln(1 - c_k)$, which
+  must agree within 2% (cosmiq-ref-1: $\tau \approx 24.9\,\mathrm{ns}$). cosmiq-ref-1-future's corrections
+  ("half the shortfall") fit no single $\tau$ that way: there a fraction $A$ of the amplitude goes
+  through the filter and the rest passes straight, $c(t) = 1 - A \exp(-t/\tau)$, $A$ fitted on the
+  two shortest ramps ($A \approx 0.5$, $\tau \approx 24.9\,\mathrm{ns}$). Corrections that fit neither are refused.
 - **Loss during the sequence.** The atoms the T0 draw loses (the same atoms as under
   `"device"` for the same seed, with one shot per trajectory) are lost at a time drawn
   uniformly over the sequence: at the end of that cell the atom is measured (Born
@@ -264,7 +264,7 @@ under `torch.no_grad()`, are fine. `method="density_matrix"` (below) takes gradi
 `"dense"` raise: the evolution isn't Hermitian. It never runs on Triton. Its error control runs
 on the problem without damping or jumps and fixes n_sub; the run itself is a separate one at
 that n_sub (no reuse of the kept probe: 1.5-1.6x a `"device"` run's time, measured at
-N = 8-16), so `error_estimate` is the noiseless discretisation's, and the report notes that the
+$N = 8\text{-}16$), so `error_estimate` is the noiseless discretisation's, and the report notes that the
 jumps' part is statistical and gives the jump counts.
 
 **Seeds.** A trajectory's jumps come from its own stream, `child_seed(root, row, trajectory,
@@ -275,7 +275,7 @@ no other draw.
 **`NoiseModel` and `hardware`.** `from_spec(spec, hardware=True)` reads the groups
 `"coherence"` and `"ramp"` too; asking for them without it raises FormatError, and so does a
 model by hand with those keys unless `hardware=True`. `scaled(f)` scales the rates 1/T1 and the
-dephasing rate (T1 becomes T1/f) and the ramp filter's τ; `scaled(0)` switches each off without
+dephasing rate ($T_1$ becomes $T_1/f$) and the ramp filter's $\tau$; `scaled(0)` switches each off without
 raising. T2 and loss during the sequence count as drawn per trajectory (`stochastic`).
 
 **Not modelled:** transfer to nearby Rydberg states by black-body radiation (push-out reads
@@ -283,38 +283,38 @@ those atoms as 1) and decay to dark states; leakage.
 
 ### `method="density_matrix"`: the exact noise, up to 12 atoms
 
-`cq.Emulator(method="density_matrix")` evolves the density matrix ρ instead of a state vector,
+`cq.Emulator(method="density_matrix")` evolves the density matrix $\rho$ instead of a state vector,
 so T2 needs no trajectories: it's the Lindblad equation of the cell model, solved to the
 integrator's `tol`. It takes every noise model, `"hardware"` included.
 
-- **Limits.** Up to 12 atoms forward (ρ is 268 MB a row there) and 10 with a gradient; above
+- **Limits.** Up to 12 atoms forward ($\rho$ is 268 MB a row there) and 10 with a gradient; above
   either, FormatError names the limit, before any memory estimate. complex128 only:
   `precision="single"` is refused. CPU only: it's tested on CPU only, so another device is
-  refused. On `torch-kron` or `torch-ref` (`backend="triton"` is refused). `keep_state=True` is refused (there's no ψ); `initial=` takes
-  a state vector, which starts ρ = |ψ⟩⟨ψ| (noiseless runs, as for every method).
-- **The scheme.** ρ is held as a state of 2N "atoms" (its ket and bra bits), so a rotation layer
-  is (⊗uᵢ) ⊗ (⊗ūᵢ) and the interaction phase is e^{−icτ·(V(a) − V(b))}, on `split`'s own
-  kernels. Each substep is D(τ/2)·Strang(τ)·D(τ/2), with D(t) the exact single-atom channels:
-  ρ_rr → e^{−t/T1}·ρ_rr into ρ_gg, and the coherences ρ_gr → e^{−(1/(2T1) + rate)·t}·ρ_gr
+  refused. On `torch-kron` or `torch-ref` (`backend="triton"` is refused). `keep_state=True` is refused (there's no $\psi$); `initial=` takes
+  a state vector, which starts $\rho = |\psi\rangle\langle\psi|$ (noiseless runs, as for every method).
+- **The scheme.** $\rho$ is held as a state of $2N$ "atoms" (its ket and bra bits), so a rotation layer
+  is $(\bigotimes_i u_i) \otimes (\bigotimes_i \bar u_i)$ and the interaction phase is $e^{-ic\tau (V(a) - V(b))}$, on `split`'s own
+  kernels. Each substep is $D(\tau/2)\,\mathrm{Strang}(\tau)\,D(\tau/2)$, with $D(t)$ the exact single-atom channels:
+  $\rho_{rr} \to e^{-t/T_1} \rho_{rr}$ into $\rho_{gg}$, and the coherences $\rho_{gr} \to e^{-(1/(2T_1) + \text{rate})\,t} \rho_{gr}$
   (`coherence.dephasing_rate`, the same convention as the jumps). It's second order; order 4
   is refused (`n_sub=` with `order=2` fixes the substeps).
 - **The error control** is split's, run on the full problem, the channels included: Richardson
-  on the Hilbert–Schmidt norm ‖ρ_c − ρ_n‖, with a rounding term for 2N atoms. Against a dense
-  Lindblad solver at N ≤ 4, `tol=1e-11` gives ρ within 1e-10.
-- **Rows.** T2 alone draws nothing: one row per batch row (K = 1), and `trajectories=` is
+  on the Hilbert–Schmidt norm $\lVert\rho_c - \rho_n\rVert$, with a rounding term for $2N$ atoms. Against a dense
+  Lindblad solver at $N \le 4$, `tol=1e-11` gives $\rho$ within 1e-10.
+- **Rows.** T2 alone draws nothing: one row per batch row ($K = 1$), and `trajectories=` is
   ignored. T0 and T1 (vacancies, preparation errors, the Rabi and detuning jitter, position
-  jitter) are drawn per row as for the state vector, K = 100 by default; so are the atoms lost
-  during the sequence. Observables and shots read diag(ρ) as they'd read |ψ|².
+  jitter) are drawn per row as for the state vector, $K = 100$ by default; so are the atoms lost
+  during the sequence. Observables and shots read $\mathrm{diag}(\rho)$ as they'd read $|\psi|^2$.
 - **Loss during the sequence** keeps `"hardware"`'s semantics with an exact measurement: the
   same atoms and loss times as in expectation mode (one shot a trajectory, whatever `shots=`),
-  and at the end of its loss cell the atom gets the channel |g⟩⟨g|, |g⟩⟨r| (its populations
-  merge into g and its coherences vanish); its drive is off from the next cell, and it reads as
+  and at the end of its loss cell the atom gets the channel $|g\rangle\langle g|$, $|g\rangle\langle r|$ (its populations
+  merge into $g$ and its coherences vanish); its drive is off from the next cell, and it reads as
   lost.
 - **Gradients** (up to 10 atoms) come from autograd through the integrator, each cell under
-  `torch.utils.checkpoint`: Ω, φ, Δ and ψ₀, as for the state vector, and through the ramp
+  `torch.utils.checkpoint`: $\Omega$, $\varphi$, $\Delta$ and $\psi_0$, as for the state vector, and through the ramp
   filter. The report's `gradient_mode` reads `"autograd"` after `backward()`; `gradient="none"`
   works, and `"adjoint"` and `"checkpoint"` are refused. Memory grows with the cells: autograd
-  keeps every cell's input ρ (16 MB a row at 10 atoms).
+  keeps every cell's input $\rho$ (16 MB a row at 10 atoms).
 - **Not in the job format:** the virtual QPU and `cosmiq.job/1` refuse
   `method="density_matrix"`.
 
@@ -333,7 +333,7 @@ gradient".
   its record summed on the way: the jump clock's terms from the replayed norms, the channel
   and atom chosen, the Born probability of each loss outcome. The gradient is the pathwise one
   within each record plus a score-function term over the records,
-  (O − b)·∇log p, b the mean of the other trajectories of the row (leave-one-out); the value is
+  $(O - b)\,\nabla \log p$, $b$ the mean of the other trajectories of the row (leave-one-out); the value is
   the plain mean.
 - **When.** Only with `noise="hardware"` (or a `NoiseModel(..., hardware=True)`) whose T2 or
   loss during the sequence acts; on `method="split"` or `"auto"`, `torch-kron` or `torch-ref`;
@@ -367,29 +367,29 @@ reg = cq.Register.triangular(5, 7, 4.8)      # 35 atoms
 result = emu.run(cq.Schedule.from_drive(reg, cq.Drive(drive)), spec=device, observables=[density()])
 ```
 
-- **The model:** local SW3 at r_c = 2, the third-order Schrieffer-Wolff Hamiltonian on the
+- **The model:** local SW3 at $r_c = 2$, the third-order Schrieffer-Wolff Hamiltonian on the
   blockade subspace with configuration-dependent denominators, keeping the third-order terms
   whose two flips are within two lattice spacings. It runs on **20 ns cells, not the device's
-  4 ns clock**: each cell is one Chebyshev expansion to |J_k| < 1e-13 at its midpoint's Ω and
-  Δ (see "The 20 ns step" below). The result is read in the lab frame (the first-order
-  e^{−S1}), on the subspace and the configurations one blockade violation away. V uses the
+  4 ns clock**: each cell is one Chebyshev expansion to $|J_k| < 10^{-13}$ at its midpoint's $\Omega$ and
+  $\Delta$ (see "The 20 ns step" below). The result is read in the lab frame (the first-order
+  $e^{-S_1}$), on the subspace and the configurations one blockade violation away. $V$ uses the
   register's actual positions; the blockade graph uses the matched shape's.
 - **The checks on every run,** for every batch row before any row runs: the regime check,
-  G/(Ω·w) >= κ = 10 on every blockade edge in every driven cell (G = V − max(Δ + local
-  detuning) of the pair); and a phase step's leakage, (Ω·w/2G)²·4 sin²(δφ/2) <= 1e-4 on every
+  $G/(\Omega w) \ge \kappa = 10$ on every blockade edge in every driven cell ($G = V - \max(\Delta + \text{local detuning})$
+  of the pair); and a phase step's leakage, $(\Omega w/2G)^2 \cdot 4 \sin^2(\delta\varphi/2) \le 10^{-4}$ on every
   edge (the jump rule).
 - **Gradients** come from autograd, each cell under `torch.utils.checkpoint` (`gradient_mode`
   reads `"checkpoint"`); only class f's knots, only final densities. When a gradient is asked,
   a program in class f's layout is class f even if its knots draw another class's program.
 - **Precision and device:** complex128 on the CPU at every cell below. complex128 on CUDA only
-  at the cells the GPU validation session passed, all at N >= 24, and a phase step there only
+  at the cells the GPU validation session passed, all at $N \ge 24$, and a phase step there only
   inside the program it was tested in (listed under the table); smaller registers run on the
   CPU. `precision="single"` (complex64) on CUDA only, in densities only, at its cells in the
   table.
 - **What it refuses besides the table:** `keep_state`, `initial=`, `diagonal()`, any `dt=`
   other than 0.02, `method=`, `backend=` and `tol=` other than their defaults,
   `samples_only=True`, gradients other than `"auto"`, `"checkpoint"` or `"none"`, and a device
-  whose C6 isn't 5420158.53 rad·µm⁶/µs. Every refusal names its code (`[BLK_SIZE] ...`); the
+  whose $C_6$ isn't $5420158.53\,\mathrm{rad \cdot \mu m^6/\mu s}$. Every refusal names its code (`[BLK_SIZE] ...`); the
   table under "Unverified mode" lists them all.
 - **Memory:** a call that bypassed a refusal through `unverified=` meets a memory guard: before
   anything of the subspace's size is allocated, it counts the subspace and estimates the call's
@@ -401,79 +401,79 @@ result = emu.run(cq.Schedule.from_drive(reg, cq.Drive(drive)), spec=device, obse
 - **Only in your process:** a job carries no space, so a session (`cq.remote.session`,
   `cq.remote.local()`) or the `cosmiq.remote` PennyLane device given `space="blockade"` refuses
   it (`RemoteError`, code `blockade_local_only`) rather than run the full space.
-- **How a program matches a class.** As a function of time, not on the 20 ns cells: Ω and Δ
+- **How a program matches a class.** As a function of time, not on the 20 ns cells: $\Omega$ and $\Delta$
   (piecewise linear) must equal the class's within 1e-6 rad/µs at every time, whatever their
   breakpoints (they are compared at every breakpoint of either, between which both are
-  linear); the phase may change once, at exactly t = 2 µs (within 1e-9 µs).
-- **The program classes as cosmiq programs.** a: Ω `pwl([0, 0.5, 3.5, 4], [0, Ω, Ω, 0])`
-  with Ω = 15.079644737231007 rad/µs (2π·2.4 MHz), and Δ linear from −40 to
-  113.09733552923255 rad/µs over 4 µs. b: Ω = 15.079644737231007 and Δ = 0 for 4 µs. d: the
-  same two at the kings pairs, Ω = 3.4, 2.2 or 1.4 rad/µs, with the sweep's Δ scaled by s:
-  - (4.8 µm, 3.4): s = 3.4/15.079644737231007 = 0.2254695027135184, Δ from
+  linear); the phase may change once, at exactly $t = 2\,\mathrm{\mu s}$ (within 1e-9 µs).
+- **The program classes as cosmiq programs.** a: $\Omega$ `pwl([0, 0.5, 3.5, 4], [0, Ω, Ω, 0])`
+  with $\Omega = 15.079644737231007\,\mathrm{rad/\mu s}$ ($2\pi \cdot 2.4\,\mathrm{MHz}$), and $\Delta$ linear from −40 to
+  113.09733552923255 rad/µs over 4 µs. b: $\Omega = 15.079644737231007$ and $\Delta = 0$ for 4 µs. d: the
+  same two at the kings pairs, $\Omega = 3.4$, 2.2 or 1.4 rad/µs, with the sweep's $\Delta$ scaled by $s$:
+  - (4.8 µm, 3.4): $s = 3.4/15.079644737231007 = 0.2254695027135184$, $\Delta$ from
     −9.018780108540735 to 25.5;
-  - (5.2 µm, 2.2): s = 0.12992414899712462, Δ from −5.196965959884984 to 14.694075072477807;
-  - (5.6 µm, 1.4): s = 0.08437966027007719, Δ from −3.375186410803088 to 9.543114749407573.
+  - (5.2 µm, 2.2): $s = 0.12992414899712462$, $\Delta$ from −5.196965959884984 to 14.694075072477807;
+  - (5.6 µm, 1.4): $s = 0.08437966027007719$, $\Delta$ from −3.375186410803088 to 9.543114749407573.
 
-  Off 4.8 µm, s = 0.995·(V_diag − 10Ω)/93.96016858807848, the energy scale that keeps
-  G/Ω >= 10 (93.96016858807848 = −40 + (113.09733552923255 + 40)·3.5/4, the sweep's Δ at
-  3.5 µs). e: a or b (d on kings) with a phase `pwc([0, 2, 4], [φ0, φ0 + δφ])`, |δφ| <= 0.3
+  Off 4.8 µm, $s = 0.995\,(V_\mathrm{diag} - 10\,\Omega)/93.96016858807848$, the energy scale that keeps
+  $G/\Omega \ge 10$ ($93.96016858807848 = -40 + (113.09733552923255 + 40) \cdot 3.5/4$, the sweep's $\Delta$ at
+  3.5 µs). e: a or b (d on kings) with a phase `pwc([0, 2, 4], [φ0, φ0 + δφ])`, $|\delta\varphi| \le 0.3$
   (a constant phase is no step); the program without the step must itself be allowed at that
-  family and N (so the square constant drive, refused, can't be reached through a step). f:
+  family and $N$ (so the square constant drive, refused, can't be reached through a step). f:
   exactly `pwl([0, 0.5, 2, 3.5, 4], [0, θ0, θ1, θ2, 0])` and `pwl([0, 2, 4], [θ3, θ4, θ5])`,
-  with the knots within the tested pulses' extremes: Ω in [6.2127201606066995,
-  15.079644737231007] and Δ in [−89.59489001081295, 113] rad/µs (kings at 4.8 µm: Ω in
-  [1.4007789251102427, 3.4], Δ in [−99.21035395202898, 25.5]).
+  with the knots within the tested pulses' extremes: $\Omega \in [6.2127201606066995, 15.079644737231007]$
+  and $\Delta \in [-89.59489001081295, 113]$ rad/µs (kings at 4.8 µm: $\Omega \in
+  [1.4007789251102427, 3.4]$, $\Delta \in [-99.21035395202898, 25.5]$).
 - **Class c (feature programs) is refused through the API.** The tested ones (round 5's P2
-  and P3) all carried a φ ramp and per-atom Ω weights. A cosmiq program can express neither:
+  and P3) all carried a $\varphi$ ramp and per-atom $\Omega$ weights. A cosmiq program can express neither:
   its phase is piecewise-constant (R16), and its weights are the local detuning's. So no
   cosmiq program matches a tested feature program, and a local detuning is refused (D66).
 
 #### The allowed cells
 
 The contract's table, with the corrections of the 6b code audit and the GPU session (D66):
-tri 3×3's and square 4×6's gradients refused, complex64 in densities only and without tri 30,
-and correlations named by the pairs that were tested. On CUDA, square 4×6's sweep and its step
+tri $3 \times 3$'s and square $4 \times 6$'s gradients refused, complex64 in densities only and without tri 30,
+and correlations named by the pairs that were tested. On CUDA, square $4 \times 6$'s sweep and its step
 are refused too, and a step runs only inside the program it was tested in (the 6b fix audit).
 Chains run only at their tested lengths (D67).
 
-**Spacing:** 4.8 µm only. Kings are allowed only at its three (a µm, peak Ω rad/µs) pairs:
+**Spacing:** 4.8 µm only. Kings are allowed only at its three (a µm, peak $\Omega$ rad/µs) pairs:
 (4.8, 3.4), (5.2, 2.2) and (5.6, 1.4). The 5.15–5.45 µm band is refused.
 
 **Shapes.** These are whitelists. Every atom must be within 0.01 µm (Euclidean) of its
 position, after a translation. Rotated or reflected registers don't match.
-- **chain:** N atoms in a line, N = 8, 12, 16, 20, 24 or 28 only (D67: no lengths in between).
-- **tri:** the row-offset patch, odd rows shifted by +a/2, as round 1's `tri`. Allowed shapes:
-  3×3, 3×4, 4×4, 4×5, 4×6, 4×7, 5×6, 4×8 and 5×7.
-- **square:** 3×4, 4×4, 4×5 and 4×6.
-- **kings:** `blockade="kings"` on 3×3, 3×4, 4×4, 4×5 and 4×6.
+- **chain:** $N$ atoms in a line, $N = 8$, 12, 16, 20, 24 or 28 only (D67: no lengths in between).
+- **tri:** the row-offset patch, odd rows shifted by $+a/2$, as round 1's `tri`. Allowed shapes:
+  $3 \times 3$, $3 \times 4$, $4 \times 4$, $4 \times 5$, $4 \times 6$, $4 \times 7$, $5 \times 6$, $4 \times 8$ and $5 \times 7$.
+- **square:** $3 \times 4$, $4 \times 4$, $4 \times 5$ and $4 \times 6$.
+- **kings:** `blockade="kings"` on $3 \times 3$, $3 \times 4$, $4 \times 4$, $4 \times 5$ and $4 \times 6$.
 
 **Program classes:**
-- **a. Sweep.** Round 1's sweep: Ω ramps 0 → Ω_max over 0.5 µs, holds, then ramps down over
-  the last 0.5 µs. Δ goes linearly from −40 to +113.09733552923255. T = 4 µs.
-- **b. Constant drive.** Ω_max, Δ = 0, T = 4 µs.
+- **a. Sweep.** Round 1's sweep: $\Omega$ ramps $0 \to \Omega_\mathrm{max}$ over 0.5 µs, holds, then ramps down over
+  the last 0.5 µs. $\Delta$ goes linearly from −40 to +113.09733552923255. $T = 4\,\mathrm{\mu s}$.
+- **b. Constant drive.** $\Omega_\mathrm{max}$, $\Delta = 0$, $T = 4\,\mathrm{\mu s}$.
 - **c. Feature programs.** Refused through the API (above). Round 5 tested the ones
-  `run5.py`'s P2 and P3 generator makes, within its limits: Ω starting and ending at 0 with the
-  device slew; 2–5 φ segments, |φ̇| ≤ 30, |φ| ≤ 50; static local detuning in [−113, 0];
-  weights in [0, 1]; a 20 ns grid; T = 2–5 µs; per family, the Δ range, peak Ω and minimum
-  G/(Ωw) capped at the tested values.
+  `run5.py`'s P2 and P3 generator makes, within its limits: $\Omega$ starting and ending at 0 with the
+  device slew; 2–5 $\varphi$ segments, $|\dot\varphi| \le 30$, $|\varphi| \le 50$; static local detuning in $[-113, 0]$;
+  weights in $[0, 1]$; a 20 ns grid; $T = 2\text{–}5\,\mathrm{\mu s}$; per family, the $\Delta$ range, peak $\Omega$ and minimum
+  $G/(\Omega w)$ capped at the tested values.
 - **d. Kings sweep and constant drive.** The energy-scaled programs `run5.py` ran at each pair.
-- **e. A single phase step.** One step at t = 2 µs, admitted by the 1e-4 jump rule, with
-  |δφ| ≤ 0.3. Only inside class a or b (d on kings), allowed there on its own. On CUDA, only
+- **e. A single phase step.** One step at $t = 2\,\mathrm{\mu s}$, admitted by the 1e-4 jump rule, with
+  $|\delta\varphi| \le 0.3$. Only inside class a or b (d on kings), allowed there on its own. On CUDA, only
   inside the program the GPU session stepped: the constant drive on chain, tri and kings; on
-  square, the sweep, which is itself refused on CUDA at 4×6, so no step runs on square
+  square, the sweep, which is itself refused on CUDA at $4 \times 6$, so no step runs on square
   registers on CUDA.
 - **f. Gradients.** Derivatives of final densities with respect to the 6 knot values of
-  round 4's fixed pulse layout (T = 4 µs; the sweep and Q1's random global pulses). No
+  round 4's fixed pulse layout ($T = 4\,\mathrm{\mu s}$; the sweep and Q1's random global pulses). No
   features.
 
 **Cells:**
 
 | Family (shapes) | a. sweep | b. constant | c. features | d. kings | e. one step | f. gradients | c64 (CUDA) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| chain (8, 12, 16, 20, 24, 28) | N 8, 12, 16, 20 and 24, all observables†; 28, density only | all six, all† | refused | — | 12, 16, 20 and 24 | 8, 12 and 16 | a at 24; b at 24 and 28; densities only |
-| tri | 9–24 all†; 28, 30, 32, 35 density only | 9–35, all† | refused | — | 12–24 | 12–16 (3×3 refused) | a and b at 24, 28 and 32; densities only |
-| square (3×4–4×6) | 12–24, all† | — | refused | — | 12–24 (on a only) | 12–20 (4×6 refused) | — |
-| kings (3×3–4×6) | — | — | refused | its three pairs, 9–24 | (4.8, 3.4), 12–24 | (4.8, 3.4), 12–24 | — |
+| chain (8, 12, 16, 20, 24, 28) | $N$ 8, 12, 16, 20 and 24, all observables†; 28, density only | all six, all† | refused | — | 12, 16, 20 and 24 | 8, 12 and 16 | a at 24; b at 24 and 28; densities only |
+| tri | 9–24 all†; 28, 30, 32, 35 density only | 9–35, all† | refused | — | 12–24 | 12–16 ($3 \times 3$ refused) | a and b at 24, 28 and 32; densities only |
+| square ($3 \times 4$–$4 \times 6$) | 12–24, all† | — | refused | — | 12–24 (on a only) | 12–20 ($4 \times 6$ refused) | — |
+| kings ($3 \times 3$–$4 \times 6$) | — | — | refused | its three pairs, 9–24 | (4.8, 3.4), 12–24 | (4.8, 3.4), 12–24 | — |
 
 **† The observables:**
 - **Allowed:** atom densities, and the correlations of the blockade graph's pairs (nearest
@@ -484,7 +484,7 @@ position, after a translation. Rotated or reflected registers don't match.
 
 **Noise:**
 - **Allowed:** T3 readout only, on the CPU. It is an exact classical map on bitstrings, checked
-  in round 4 (full SW3, N ≤ 12).
+  in round 4 (full SW3, $N \le 12$).
 - **Refused:** T0, T1 and T2 in the subspace, and T3 on CUDA (the GPU session ran without
   readout errors).
 
@@ -496,35 +496,35 @@ length is refused as an untested shape.
 **Refused, with named messages:** anything outside the table, including:
 - every feature program (class c) and any local detuning;
 - chains of any length but 8, 12, 16, 20, 24 and 28 (D67);
-- tri 3×3 gradients (class f): against the full space on the device's 4 ns clock its
+- tri $3 \times 3$ gradients (class f): against the full space on the device's 4 ns clock its
   densities missed the 1e-3 rule (1.0022708198137997e-3, round 4's random pulse r2);
-- square 4×6 gradients (class f): their Jacobians against round 5's stored reference
+- square $4 \times 6$ gradients (class f): their Jacobians against round 5's stored reference
   Jacobians weren't run (the CPU box ran out of memory, and 24 checkpointed backward passes per
   pulse didn't fit the GPU session);
 - programs other than 4 µs;
 - several phase steps, a step at any time but 2 µs, or a step inside a gradient layout;
 - a step on a program not allowed on its own (the square constant drive);
 - kings gradients and steps other than at (4.8, 3.4);
-- on CUDA, square 4×6's sweep (class a): the GPU session ran no case of its own. Its only square
-  4×6 case was round 5's P5 sweep, whose branches all step the phase at 2 µs, so the sweep
+- on CUDA, square $4 \times 6$'s sweep (class a): the GPU session ran no case of its own. Its only square
+  $4 \times 6$ case was round 5's P5 sweep, whose branches all step the phase at 2 µs, so the sweep
   without a step was compared only up to 2 µs. A step inside it (class e) is refused on CUDA
   with it. Both run on the CPU;
 - on CUDA, a phase step inside any program but the one the GPU session stepped (chain, tri and
   kings: the constant drive);
 - complex128 on CUDA outside its cells (below), and complex64 outside its cells (the table): the
-  GPU session ran neither at N < 24, nor on tri 5×7, nor the chain sweep above 24 (nor
+  GPU session ran neither at $N < 24$, nor on tri $5 \times 7$, nor the chain sweep above 24 (nor
   complex128's tri sweep at 30).
 
 **complex128 on CUDA:** chain a at 24; chain b at 24 and 28; chain e at
 24, inside the constant drive; tri a at 24, 28 and 32; tri b at 24, 28, 30 and 32; tri e at 24,
 inside the constant drive; kings d at 24 at its three pairs; kings e at 24 at (4.8, 3.4), inside
-the kings constant drive; kings f at 24 at (4.8, 3.4). Nothing on square registers: square 4×6's
+the kings constant drive; kings f at 24 at (4.8, 3.4). Nothing on square registers: square $4 \times 6$'s
 sweep had no case of its own on CUDA (above), and its step runs only inside it. Everything else
 on CUDA is refused by name (fix: `device="cpu"`).
 
 #### The evidence
 
-Round 5 of the feasibility study (local SW3 at r_c = 2 against the full space at N <= 12 and
+Round 5 of the feasibility study (local SW3 at $r_c = 2$ against the full space at $N \le 12$ and
 its L2 reference above): 93 cells pass, 1 fails (P4, the estimate as a bound), 7 weren't run
 (refused above). The rules: density and NN correlation within 1e-3, TVD within 1e-2, shots
 beyond the sampling SE within 1e-2, complex64 within 1e-4 of complex128.
@@ -537,38 +537,38 @@ beyond the sampling SE within 1e-2, complex64 within 1e-4 of complex128.
 | tri 9-24, sweep (28-35: density) | 4.5e-5 / 3.7e-5 / 3.4e-5 (28-35: 5.9e-5) |
 | tri 4x8 / square 4x6 / kings 4x6 features, 20 programs each (class c: refused through the API) | 7.1e-5 / 6.8e-5 / 7.9e-5 |
 | kings at (4.8, 3.4), (5.2, 2.2), (5.6, 1.4), 9-24, sweep and constant | 3.4e-4 / 1.3e-4 / 1.7e-3 |
-| one phase step, ±0.05-0.3 at 2 µs, 12-24 (248 admitted branches) | 2.7e-4 worst density |
-| gradients: relJ against the reference Jacobian (tri 3×3 and square 4×6: refused) | chain/tri <= 7.4e-4, square <= 6.6e-4, kings <= 1.1e-3 |
+| one phase step, $\pm 0.05\text{-}0.3$ at 2 µs, 12-24 (248 admitted branches) | 2.7e-4 worst density |
+| gradients: relJ against the reference Jacobian (tri $3 \times 3$ and square $4 \times 6$: refused) | chain/tri $\le 7.4 \times 10^{-4}$, square $\le 6.6 \times 10^{-4}$, kings $\le 1.1 \times 10^{-3}$ |
 
 **What the numbers are against.** Every figure above is against the full space on the same
-20 ns cells (the program's 20 ns staircase) at every N: the exact full space at N <= 12, the
+20 ns cells (the program's 20 ns staircase) at every N: the exact full space at $N \le 12$, the
 L2 reference above. They measure the subspace model, not the 20 ns step.
 
 **The 20 ns step.** Against `space="full"` on the device's 4 ns clock, which adds the 20 ns
-step's own error, it was measured at N <= 12 (exit B3.3: every allowed family and class there,
+step's own error, it was measured at $N \le 12$ (exit B3.3: every allowed family and class there,
 T3 readout included, 73 programs). The worst density was 1.0022708198137997e-3, on tri
-3×3's gradient layout with round 4's random pulse r2: above the 1e-3 rule, so that cell is
+$3 \times 3$'s gradient layout with round 4's random pulse r2: above the 1e-3 rule, so that cell is
 refused (the subspace itself is 2.1e-5 from the full space on 20 ns cells there). On every
 allowed cell: density 3.604039731986697e-4, nearest-neighbour correlation
-7.809280759994136e-5, TVD 2.0558870159661847e-3 (rules 1e-3, 1e-3 and 1e-2). At N = 16, on the
+7.809280759994136e-5, TVD 2.0558870159661847e-3 (rules 1e-3, 1e-3 and 1e-2). At $N = 16$, on the
 GPU session's box (on its CPU, through `Emulator(space="blockade")` against `space="full"`), 18
 programs passed: chain and tri a, b, e and f, square a, e and f, and kings d, e and f at
 (4.8, 3.4); e a +0.3 rad step (inside the sweep; kings: the constant drive), f round 4's random
 pulse r2 and the sweep pulse. The worst were density 2.1106001409872122e-4, NN
-correlation 5.234678398454806e-5 and TVD 1.4524851149723063e-3. At N = 20 one program ran and
+correlation 5.234678398454806e-5 and TVD 1.4524851149723063e-3. At $N = 20$ one program ran and
 passed, kings f at (4.8, 3.4) on r2: density 2.6837698148257237e-6, NN correlation
 1.334908216277759e-10, TVD 4.846753031658949e-5. **At every other N and program (the kings
-pairs at 5.2 and 5.6 µm above N = 12 included), the step error is not measured, and not
+pairs at 5.2 and 5.6 µm above $N = 12$ included), the step error is not measured, and not
 claimed.**
 
 **The GPU validation session** (one RTX 3090; the production code on CUDA, torch 2.14):
 - **complex128 on CUDA** (its cells above): one round 5 case of its own per cell, every
   branch, run through the production engine cell by cell (not through `Emulator.run`, except
-  on kings 4×6, below): densities and NN correlations every 200 ns against round 5's stored numbers
+  on kings $4 \times 6$, below): densities and NN correlations every 200 ns against round 5's stored numbers
   within 2.5979218776228663e-14, and against round 5's prototype rerun on the same box within
   7.105427357601002e-15, the final distribution included (rule 1e-8). The phase step ran inside
   one program per family: the constant drive on chain, tri and kings, the sweep on square.
-- **Kings 4×6 through the API:** its ten cases (the three pairs' sweep and constant drive, and
+- **Kings $4 \times 6$ through the API:** its ten cases (the three pairs' sweep and constant drive, and
   the gradient layout's four pulses at (4.8, 3.4)) also ran through
   `Emulator(device="cuda", space="blockade")`: final densities and NN correlations within
   9.992007221626409e-16 of the stored ones (rule 1e-8), with shots (below). Its gradients at
@@ -579,17 +579,17 @@ claimed.**
   8.681856605778543e-6 (rules 1e-4).
 - **Shots** through `Emulator(space="blockade")`, 20 draws of 10,000 per branch (B3.1's
   statistic: the empirical TVD beyond the exact sampler's plus its SE, rule 1e-2). On CUDA:
-  kings 4×6's ten cases, one branch each, at most 6.381504520596999e-4. On the box's CPU, not on
-  CUDA: 132 round 5 cases up to N = 24, kings 4×6's included (313 branches), at most
+  kings $4 \times 6$'s ten cases, one branch each, at most 6.381504520596999e-4. On the box's CPU, not on
+  CUDA: 132 round 5 cases up to $N = 24$, kings $4 \times 6$'s included (313 branches), at most
   1.301462513918499e-3, with final densities and NN correlations within 7.699396675775461e-13
-  of round 5's stored numbers. The cases at N = 28–35 weren't run with shots.
+  of round 5's stored numbers. The cases at $N = 28$–35 weren't run with shots.
 - **Time and memory** (exit B3.5) were measured at one cap only: the chain 28 sweep in
   complex128, through `Emulator(device="cuda", space="blockade")`, took 335.7546844482422 s and
   peaked at 8.759590148925781 GiB of GPU memory. That cell is itself refused on CUDA (its
-  accuracy case wasn't run there). At every other cap (tri 5×7, square 4×6, kings 4×6,
+  accuracy case wasn't run there). At every other cap (tri $5 \times 7$, square $4 \times 6$, kings $4 \times 6$,
   complex64, gradients) the time and memory are not measured, and none is claimed.
 
-T3 readout is an exact classical map on bitstrings, checked in round 4 (full SW3, N <= 12).
+T3 readout is an exact classical map on bitstrings, checked in round 4 (full SW3, $N \le 12$).
 Chains run only at the lengths tested here (D67).
 
 ## Unverified mode (Stages 6c-1 and 6c-2)
@@ -625,8 +625,8 @@ through an unverified emulator keeps its claim, and reports `verified=True`.
   check and the engine, while the programs are still matched against the tested constants.
 - **What a bypassed full-space call runs (6c-2).** No new engine code: the code that runs the
   tested sizes runs the request as asked.
-  - `DM_SIZE` (the density matrix above 12 atoms, forward): the same engine on 2N atoms. ρ takes
-    16·4^N bytes a row (1 GiB at 13 atoms).
+  - `DM_SIZE` (the density matrix above 12 atoms, forward): the same engine on $2N$ atoms. $\rho$ takes
+    $16 \cdot 4^N$ bytes a row (1 GiB at 13 atoms).
   - `DM_GRAD_SIZE` (the density matrix's gradient, or `vjp`, above 10 atoms): autograd, each
     cell checkpointed, as at 10 atoms or fewer. A `vjp` meets it twice (its own check and the
     run's): the warning and the report name it once, and the warning shows both lines. Its
@@ -636,7 +636,7 @@ through an unverified emulator keeps its claim, and reports `verified=True`.
   - `TRAJ_SIZE` (the trajectory gradient above 6 atoms): the record pass and the replay, as at 6
     atoms or fewer. Like TRAJ_C64 it's met on every call through a `gradient="trajectory"`
     emulator, so **a forward call through one is labelled too.** `TRAJ_CHUNK` stays hard, and
-    it's this bypass's ceiling: every row (batch × trajectories) must fit one chunk.
+    it's this bypass's ceiling: every row (batch $\times$ trajectories) must fit one chunk.
   - `TRAJ_C64` (the trajectory gradient in complex64, at its tested sizes, 6 atoms or fewer): the
     record pass and the replay in complex64 (the report's `dtype` says so); `ENG_TOL_FLOOR`
     stays hard at complex64's floor. TRAJ_C64 is met when such an emulator is built with
@@ -674,7 +674,7 @@ through an unverified emulator keeps its claim, and reports `verified=True`.
   - registers that aren't a tested family at its spacing, programs outside classes a, b, d, e
     and f, and the 5.15-5.45 µm band: they would need a blockade-graph rule and a kick rule,
     which are physics choices nobody has designed or tested;
-  - the regime check (κ = 10): below κ, measured errors reached 0.44 (round 4, Q2). It is
+  - the regime check ($\kappa = 10$): below $\kappa$, measured errors reached 0.44 (round 4, Q2). It is
     necessary but not sufficient (ud9 passed it and still missed 1e-3); under the hatch it is
     the only accuracy guard left;
   - the jump rule: the subspace drops the norm a phase step leaks out of it (2.5e-3 to 7.3e-3
@@ -709,15 +709,15 @@ through an unverified emulator keeps its claim, and reports `verified=True`.
   allocator peak (the profiler's memory events, one thread, 2 cells, batch 1; not RSS), with the
   engine called directly and the code accepted, against the engine's estimate at the run's
   substeps (64 MiB of runtime overhead left out of both):
-  - density N = 13 forward (DM_SIZE): 6,442,618,144 bytes measured, 6,979,555,104 estimated,
+  - density $N = 13$ forward (DM_SIZE): 6,442,618,144 bytes measured, 6,979,555,104 estimated,
     n_sub 3. Passed in 6c-2, so `DM_SIZE` is bypassable;
-  - density N = 11 with a gradient (DM_GRAD_SIZE): 1,677,800,536 measured, n_sub 3. 6c-2's
-    estimate, 1,610,833,088, was one ρ row (64 MiB) short: it left out ρ(T)'s cotangent, which
+  - density $N = 11$ with a gradient (DM_GRAD_SIZE): 1,677,800,536 measured, n_sub 3. 6c-2's
+    estimate, 1,610,833,088, was one $\rho$ row (64 MiB) short: it left out $\rho(T)$'s cotangent, which
     autograd holds while it recomputes the last cell. With it the estimate is
     1,677,941,952 (about 1.00008 times the measured peak). Passed, so `DM_GRAD_SIZE` is
     bypassable;
-  - the trajectory gradient at N = 10, K = 4,096 (TRAJ_SIZE): 1,425,015,102 measured, n_sub 5.
-    6c-2's estimate (the replay's need), 1,174,974,464, left out ψ(T)'s cotangent, the kron
+  - the trajectory gradient at $N = 10$, $K = 4{,}096$ (TRAJ_SIZE): 1,425,015,102 measured, n_sub 5.
+    6c-2's estimate (the replay's need), 1,174,974,464, left out $\psi(T)$'s cotangent, the kron
     factors of the cell being recomputed (two states' worth at 10 atoms) and the products
     they're built from, the state the renormalisation keeps, and the events' copies (the rows a
     loss measurement reads and projects, and the copies of the state they're written into). The
@@ -842,7 +842,7 @@ rows composed by phase: the building row with the earlier rows' results, or the 
 concatenation at the end), and with a gradient the frame series' graph, one saved state per
 cell, the backward pass's recompute of the costliest cell and the checkpointed cells' autograd
 graph, plus 256 MiB for the runtime. A cell's Chebyshev terms are bounded from that cell's own
-|Ω| and |Δ_eff|, at the last term `chebyshev` takes at the bounding z, plus a margin of one.
+$|\Omega|$ and $|\Delta_\mathrm{eff}|$, at the last term `chebyshev` takes at the bounding $z$, plus a margin of one.
 
 **The graph term is fitted, not derived.** torch's non-reentrant checkpoint keeps every
 operation's node of every cell until the backward pass, which the first derivation missed: at
@@ -855,13 +855,13 @@ exit 7c's chain 24 gradient and the held-out cells below.
 
 Above the budget (`max_memory=`, else on the CPU half the machine's total RAM or, on Linux, the
 memory available now, whichever is less, and on CUDA 80% of the free memory) the call is
-refused with `BLK_MEMORY`, naming D_P, the estimate and the budget. Off Linux free memory isn't
+refused with `BLK_MEMORY`, naming $D_P$, the estimate and the budget. Off Linux free memory isn't
 checked: the default is half the total RAM. `max_memory=` is taken by an unverified emulator
 only; a strict one refuses it (`BLK_OPTIONS`), and a tested call through an unverified one
 notes "max_memory= not applied: the guard is for bypassing calls only". More than 63 atoms is refused first
 (`BLK_ATOMS_63`: the keys are int64).
 
-The Chebyshev bound assumes every Schrieffer-Wolff denominator is at least κ·Ω·w, which the
+The Chebyshev bound assumes every Schrieffer-Wolff denominator is at least $\kappa\,\Omega w$, which the
 regime check enforces for the first order only; near a third-order (two-photon) resonance a
 gradient run can need more memory than estimated, in its backward pass and in its graph.
 
@@ -874,14 +874,14 @@ estimates below are this release's (with the two tightenings of the 6c-1 code au
 Chebyshev terms from its own drive, and the readout composed by phase); the engine the peaks were
 measured on is this release's. Forward runs are class a (kings: its class d sweep) and gradient
 runs the class f layout; densities only, so the readout term R isn't checked here. The rule is
-estimate ≥ peak; the ratio is reported, not a rule. All 14 measured cells hold: forward estimates
+estimate $\ge$ peak; the ratio is reported, not a rule. All 14 measured cells hold: forward estimates
 are 1.94 to 9.79 times the peak, gradient estimates 3.59 to 6.97 times. The gradient cells but
 chain 24 are the ones the graph term was fitted on (above), so they don't test it. The 8 cells
 marked "not run (box time)" didn't fit the gate's box time and claim nothing. The 2 cells marked
 "refused, peak not measured" have estimates over that box's budget (half its RAM), so the guard
 would refuse them there; they weren't started.
 
-| Cell | Run | Batch | D_P | Estimate (GiB) | Peak RSS (GiB) | Estimate/peak | Holds | Seconds |
+| Cell | Run | Batch | $D_P$ | Estimate (GiB) | Peak RSS (GiB) | Estimate/peak | Holds | Seconds |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | chain 16 | forward | 1 | 2584 | 0.278 | 0.030 | 9.19 | yes | 2.8 |
 | chain 16 | forward | 8 | 2584 | 0.278 | 0.028 | 9.79 | yes | 22.4 |
@@ -909,13 +909,13 @@ would refuse them there; they weren't started.
 | kings 4x6 at (4.8, 3.4) | gradient | 8 | 4375 | 16.977 | 2.594 | 6.55 | yes | 357.2 |
 
 **The held-out check (D75).** The graph term was then checked on cells it wasn't fitted on, with
-the rule fixed before they ran: estimate ≥ measured peak RSS on chain 20 gradient at batches 1 and
+the rule fixed before they ran: estimate $\ge$ measured peak RSS on chain 20 gradient at batches 1 and
 4, tri 4x5 gradient at batch 4, square 4x5 gradient at batch 1 and kings 4x5 forward at batch 8
 (tested cells run with the guard switched on, to read the estimate a call through the hatch would
 get), on the same box type (2970WX, 125.8 GiB RAM, torch 2.14.1+cpu). All 5 hold, at 4.53 to 10.20
 times the peak.
 
-| Cell | Run | Batch | D_P | Estimate (GiB) | Peak RSS (GiB) | Estimate/peak | Holds | Seconds |
+| Cell | Run | Batch | $D_P$ | Estimate (GiB) | Peak RSS (GiB) | Estimate/peak | Holds | Seconds |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | chain 20 | gradient | 1 | 17711 | 3.020 | 0.667 | 4.53 | yes | 87.2 |
 | chain 20 | gradient | 4 | 17711 | 10.131 | 1.949 | 5.20 | yes | 324.1 |
@@ -933,51 +933,51 @@ emu.last_report.tensor  # bond_dim, max_bond_used, n_sub, discarded_weight, cell
 ```
 
 **The method.** The state is an MPS with open boundaries, complex128 on the CPU. The
-Hamiltonian is an exact MPO holding every pair, Vᵢⱼ = C6/|rᵢ - rⱼ|⁶ from the actual positions
-(r_c = N - 1, so nothing is dropped). Time runs on the emulator's 20 ns cells with H at each
+Hamiltonian is an exact MPO holding every pair, $V_{ij} = C_6/|r_i - r_j|^6$ from the actual positions
+($r_c = N - 1$, so nothing is dropped). Time runs on the emulator's 20 ns cells with H at each
 cell's midpoint, one symmetric two-site TDVP sweep pair per cell. Local exponentials are Lanczos
 to a residual of 1e-12 (at most 40 vectors). A stop at 40 vectors above 1e-12 warns and is
 recorded in the report. Above 6.883286570759669e-08, 20 times the worst recorded passing stop
-(20 × 3.441643285379835e-09, class B at N = 16), the run is refused (`TN_LANCZOS`). That is a convergence guard: the accuracy
-claims rest on E2 and E3 at the tested programs, not on the residual. Truncation keeps sᵢ/s₁ >= 1e-10, at most χ = 32.
+(20 $\times$ 3.441643285379835e-09, class B at $N = 16$), the run is refused (`TN_LANCZOS`). That is a convergence guard: the accuracy
+claims rest on E2 and E3 at the tested programs, not on the residual. Truncation keeps $s_i/s_1 \ge 10^{-10}$, at most $\chi = 32$.
 Gradients are reverse-mode autograd through this discrete map, checkpointed cell by cell; the
 SVD's backward is the exact derivative of the truncated forward, for complex matrices,
 Lorentzian-broadened only at degenerate values. A run whose summed discarded weight passes
 1e-6 is refused (`TN_TRUNCATION`). The discarded weight is reported as a diagnostic, not an
 error bound or estimate. No error estimate is shown.
 
-**Why r_c = N - 1.** The contract had r_c = 8. The probe found the dropped tail off the full
-space by 6.8e-6 at N = 10 and 2.0e-4 at N = 16; with every pair, 1.1e-10 and 4.4e-9. The MPO
+**Why $r_c = N - 1$.** The contract had $r_c = 8$. The probe found the dropped tail off the full
+space by 6.8e-6 at $N = 10$ and 2.0e-4 at $N = 16$; with every pair, 1.1e-10 and 4.4e-9. The MPO
 now holds every pair (the lead's rule R1, before any exit ran).
 
 #### The allowed cells
 
 The register is `Register.chain(N, 4.8)`, every atom within 0.01 µm after a translation, on
-cosmiq-ref-1's C6. Class A is round 4 Q1's layout (Ω knots at 0, 0.5, 2, 3.5 and 4 µs, 0 at
-both ends; Δ knots at 0, 2 and 4 µs; φ = 0; 4 µs). Its tested programs are `sweep` (blockade
-class a) and Q1's `r1`, `r2` and `r3`; its envelope is those plus any knots in Ω
-[6.2127201606066995, 15.079644737231007], Δ [-89.59489001081295, 113.0] rad/µs. Class B is the constant drive (Ω_max, Δ = 0, 4 µs).
+cosmiq-ref-1's $C_6$. Class A is round 4 Q1's layout ($\Omega$ knots at 0, 0.5, 2, 3.5 and 4 µs, 0 at
+both ends; $\Delta$ knots at 0, 2 and 4 µs; $\varphi = 0$; 4 µs). Its tested programs are `sweep` (blockade
+class a) and Q1's `r1`, `r2` and `r3`; its envelope is those plus any knots in $\Omega$
+$[6.2127201606066995, 15.079644737231007]$, $\Delta$ $[-89.59489001081295, 113.0]$ rad/µs. Class B is the constant drive ($\Omega_\mathrm{max}$, $\Delta = 0$, 4 µs).
 
 | Cell | N | Programs | Values | Evidence |
 | --- | --- | --- | --- | --- |
-| class A forward | 8, 12 (χ = 32); 16 (χ = 64) | the envelope | densities, the full correlation matrix | E1 (N = 8), E2 (N = 12, 16), E3 |
-| class B forward | 12 (χ = 32); 16 (χ = 64) | the constant drive | densities, correlations | E2, E3 |
-| class A gradients | 8, 12 (χ = 32); 16 (χ = 64) | the envelope (tested on `sweep` and `r1`) | ∂(densities)/∂(6 knots) | E4 |
+| class A forward | 8, 12 ($\chi = 32$); 16 ($\chi = 64$) | the envelope | densities, the full correlation matrix | E1 ($N = 8$), E2 ($N = 12$, 16), E3 |
+| class B forward | 12 ($\chi = 32$); 16 ($\chi = 64$) | the constant drive | densities, correlations | E2, E3 |
+| class A gradients | 8, 12 ($\chi = 32$); 16 ($\chi = 64$) | the envelope (tested on `sweep` and `r1`) | $\partial(\text{densities})/\partial(\text{6 knots})$ | E4 |
 
 **Not claimed (refused), with why:**
-- N = 20, 28 and 32, and N = 16 at χ = 32: at each, a χ = 32 run tripped the truncation guard.
-  N = 16 then passed at χ = 64 (revision 2, D95, below); 20 and 28 weren't retested. The summed
+- $N = 20$, 28 and 32, and $N = 16$ at $\chi = 32$: at each, a $\chi = 32$ run tripped the truncation guard.
+  $N = 16$ then passed at $\chi = 64$ (revision 2, D95, below); 20 and 28 weren't retested. The summed
   discarded weights were 1.032718607733083e-06 (r1), 1.014180541033958e-06 (r2) and
-  1.0164479911115988e-06 (class B) at N = 16; 1.0084276173051503e-06 (class B) and
-  1.0009871714249896e-06 (r1, gradient run) at N = 20; 1.0035946700895294e-06 (sweep) at 28;
+  1.0164479911115988e-06 (class B) at $N = 16$; 1.0084276173051503e-06 (class B) and
+  1.0009871714249896e-06 (r1, gradient run) at $N = 20$; 1.0035946700895294e-06 (sweep) at 28;
   and 1.0002644498714979e-06 (r1, gradient run) at 32, all against 1e-6. A miss fails the cell.
-- Class B at N = 8: E1 missed its 1e-6 rule, at 3.2458225981413236e-06 (densities and
-  correlations). Class A at N = 8 passed at 1.4378858381736137e-09 or below. Class B is
-  claimed at N = 12 with a similar difference (1.78e-6) because E2's rule there is 1e-4: E1
-  holds N <= 10 to 1e-6. At both sizes the difference comes from 2TDVP's projection while the
-  bonds are still rank-deficient after the sudden drive from |g…g⟩.
-- N = 10: tested (E1), but not a cell.
-- N = 24 and 48: their full-space references cost too much to run.
+- Class B at $N = 8$: E1 missed its 1e-6 rule, at 3.2458225981413236e-06 (densities and
+  correlations). Class A at $N = 8$ passed at 1.4378858381736137e-09 or below. Class B is
+  claimed at $N = 12$ with a similar difference (1.78e-6) because E2's rule there is 1e-4: E1
+  holds $N \le 10$ to 1e-6. At both sizes the difference comes from 2TDVP's projection while the
+  bonds are still rank-deficient after the sudden drive from $|g\ldots g\rangle$.
+- $N = 10$: tested (E1), but not a cell.
+- $N = 24$ and 48: their full-space references cost too much to run.
 
 Everything else is refused by a `TN_*` code (the refusal table above). None can be bypassed
 through `unverified=` in v0.1. Remote sessions, `cq.remote.local()`, the virtual QPU,
@@ -986,9 +986,9 @@ PennyLane and `vjp` refuse a tensor emulator (`TN_PATH`). Local use as `emulator
 
 #### The evidence
 
-All runs are complex128 on the CPU at χ = 32 and n_sub = 1, on box 60628013 (AMD EPYC 7B13,
+All runs are complex128 on the CPU at $\chi = 32$ and $n_\mathrm{sub} = 1$, on box 60628013 (AMD EPYC 7B13,
 2 threads per process, torch 2.14.1+cpu), 14 Nov 2026. SV is cosmiq's full-space emulator on
-the same program, tol 1e-10 at N <= 10 and 1e-8 above. Every value is the largest absolute
+the same program, tol 1e-10 at $N \le 10$ and 1e-8 above. Every value is the largest absolute
 difference over the atoms (and pairs).
 
 | Exit | Rule | N | sweep | r1 | r2 | r3 | class B |
@@ -999,29 +999,29 @@ difference over the atoms (and pairs).
 | E3, densities against SV on the 4 ns clock | 1e-3 | 8 | 0.00026634526561919447 | 0.0001628740326078265 | 0.00035695272168354 | 0.0003038691767500712 | 3.2458009573410607e-06 |
 | E3 | 1e-3 | 12 | 5.407525366529775e-05 | 9.917739453488283e-05 | 0.00017070773333308087 | 0.0003037261527227275 | 1.781568853997939e-06 |
 
-E4, gradients of L = Σ wᵢ⟨nᵢ⟩ (w = `default_rng(8208).uniform(-1, 1, N)`) with respect to the
-six knots, against the full space's on the same cells, ‖g - g_SV‖∞:
-- N = 8, rule 1e-6: sweep 5.2472809151590805e-08, r1 1.1354353377651671e-08;
-- N = 12, rule 1e-3·max(‖g_SV‖∞, 1) = 1e-3: sweep 7.38792385155014e-08, r1 1.484336730438185e-08.
+E4, gradients of $L = \sum w_i \langle n_i \rangle$ ($w$ = `default_rng(8208).uniform(-1, 1, N)`) with respect to the
+six knots, against the full space's on the same cells, $\lVert g - g_\mathrm{SV} \rVert_\infty$:
+- $N = 8$, rule 1e-6: sweep 5.2472809151590805e-08, r1 1.1354353377651671e-08;
+- $N = 12$, rule $10^{-3} \cdot \max(\lVert g_\mathrm{SV} \rVert_\infty, 1) = 10^{-3}$: sweep 7.38792385155014e-08, r1 1.484336730438185e-08.
 
 E7: every `TN_*` code is raised at its site (tests/emulator/test_tensor_api.py), and the two
-injected χ = 4 runs at N = 20 on class B trip `TN_TRUNCATION`. The guard also tripped in the
+injected $\chi = 4$ runs at $N = 20$ on class B trip `TN_TRUNCATION`. The guard also tripped in the
 seven runs named above, so "no E1-E6 run trips the guard" doesn't hold: those cells are refused.
 
 E8, wall time and peak RSS per claimed cell's runs (one process each, 2 threads):
 
 | Run | Seconds | Peak RSS (KiB) | Largest bond |
 | --- | --- | --- | --- |
-| N = 8 forward, sweep / r1 / r2 / r3 | 32.6 / 38.7 / 33.1 / 34.8 | 259436 / 259328 / 259740 / 260292 | 15 / 16 / 15 / 15 |
-| N = 8 gradient, sweep / r1 | 238.2 / 230.6 | 3102068 / 3190588 | 15 / 16 |
-| N = 12 forward, sweep / r1 / r2 / r3 / class B | 131.3 / 144.9 / 128.2 / 86.9 / 166.4 | 274552 / 272556 / 270984 / 271708 / 272960 | 32 |
-| N = 12 gradient, sweep / r1 | 677.3 / 737.4 | 5803476 / 6107804 | 32 |
+| $N = 8$ forward, sweep / r1 / r2 / r3 | 32.6 / 38.7 / 33.1 / 34.8 | 259436 / 259328 / 259740 / 260292 | 15 / 16 / 15 / 15 |
+| $N = 8$ gradient, sweep / r1 | 238.2 / 230.6 | 3102068 / 3190588 | 15 / 16 |
+| $N = 12$ forward, sweep / r1 / r2 / r3 / class B | 131.3 / 144.9 / 128.2 / 86.9 / 166.4 | 274552 / 272556 / 270984 / 271708 / 272960 | 32 |
+| $N = 12$ gradient, sweep / r1 | 677.3 / 737.4 | 5803476 / 6107804 | 32 |
 
-Anything else, including other machines and thread counts: not measured. In the N = 12 class B and r3 runs (and r3 at N = 10), a Lanczos
-step reached m = 40 above the 1e-12 residual (worst 4.38368553219427e-11). The run warned, and
+Anything else, including other machines and thread counts: not measured. In the $N = 12$ class B and r3 runs (and r3 at $N = 10$), a Lanczos
+step reached $m = 40$ above the 1e-12 residual (worst 4.38368553219427e-11). The run warned, and
 its report records the worst residual. Their exits passed as shown.
 
-**N = 16 at χ = 64** (revision 2, D95; box 60734414, AMD Ryzen 9 3900X, 2026-11-15; SV tol 1e-7):
+**$N = 16$ at $\chi = 64$** (revision 2, D95; box 60734414, AMD Ryzen 9 3900X, 2026-11-15; SV tol 1e-7):
 - E2 (1e-4), densities (correlations): sweep 3.9959591191518484e-10 (9.697663783114763e-10),
   r1 1.0239332437489423e-09 (1.0239349923502061e-09), r2 5.874772890379631e-10
   (5.874791209059538e-10), r3 3.094640377288016e-09 (6.781714814718676e-09), class B
@@ -1036,8 +1036,8 @@ its report records the worst residual. Their exits passed as shown.
   code's limit then was 1e-9; the limit is now 20 times their worst stop.
 
 These are code-against-code checks: the tensor space agrees with cosmiq's full-space emulator
-within the numbers above, at the claimed sizes only. Nothing beyond N = 16 is claimed. E5, E6
-and E10 (χ = 64, finite differences and TeNPy at N = 28 and 32) weren't run, because those
+within the numbers above, at the claimed sizes only. Nothing beyond $N = 16$ is claimed. E5, E6
+and E10 ($\chi = 64$, finite differences and TeNPy at $N = 28$ and 32) weren't run, because those
 sizes were refused first.
 
 
@@ -1058,18 +1058,18 @@ gradient. The virtual QPU builds on it, with `noise="hardware"`.
   refused (it has no complex128).
 - `precision="auto"` is complex128 on the CPU and complex64 on CUDA, with float64 phases, norms
   and reductions; `"single"` and `"double"` override it.
-- In complex64, `split`'s error estimate adds a rounding term, κ·√N·eps per rotation layer. κ
+- In complex64, `split`'s error estimate adds a rounding term, $\kappa \sqrt{N} \cdot \mathrm{eps}$ per rotation layer. $\kappa$
   is measured on `torch-kron`: 0.1 for Strang, 0.05 for the fourth-order scheme. `torch-ref`
   applies each atom's complex64 factor in turn and rounds more: 0.3 and 0.2. Triton's forward
-  pass does the same, so it takes `torch-ref`'s κ until it's measured on a GPU. With the larger
-  κ, a run reports a missed `tol` sooner; under `precision="auto"` on CUDA it moves sooner to
+  pass does the same, so it takes `torch-ref`'s $\kappa$ until it's measured on a GPU. With the larger
+  $\kappa$, a run reports a missed `tol` sooner; under `precision="auto"` on CUDA it moves sooner to
   complex128, or to `krylov` in complex64 from 20 atoms, and `method="auto"` may move to `krylov`
-  sooner. In complex128 the term is negligible whatever κ is.
+  sooner. In complex128 the term is negligible whatever $\kappa$ is.
 - A gradient run on `backend="triton"` also runs the backward sweep's reductions in Triton,
   after a one-time self-test: float64 in complex128; in complex64, float32 runs added in
   float64, as `torch-kron` does. Under `backend="auto"` they stay `torch-kron`'s until a GPU
   session measures them faster.
-- The batch (rows × trajectories) is cut into chunks that fit the memory budget
+- The batch (rows $\times$ trajectories) is cut into chunks that fit the memory budget
   (`max_memory=`, in bytes; by default 80% of the free GPU memory, or half the RAM). A gradient
   run in more than one chunk checkpoints each one, so it never holds every chunk at once.
 
@@ -1079,6 +1079,6 @@ gradient. The virtual QPU builds on it, with `noise="hardware"`.
   (`method="density_matrix"` takes them up to 10, and `gradient="trajectory"` estimates them
   on `split`): Stage 6;
 - non-diagonal observables, trainable positions, several GPUs;
-- `space="tensor"` beyond its cells (N = 8 and 12 at χ = 32, N = 16 at χ = 64, CPU): larger chains, 2D, local
+- `space="tensor"` beyond its cells ($N = 8$ and 12 at $\chi = 32$, $N = 16$ at $\chi = 64$, CPU): larger chains, 2D, local
   detuning and phase, noise, shots, CUDA and complex64, other bond dimensions and spacings,
   the remote paths, and an escape hatch for its `TN_*` codes.

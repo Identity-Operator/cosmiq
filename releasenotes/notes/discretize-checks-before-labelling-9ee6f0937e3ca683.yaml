@@ -13,5 +13,5 @@ upgrade:
 fixes:
   - |
     ``devices.discretize`` labelled a schedule for a device without checking it, so a
-    document could claim a check that never ran (Ω = 500 rad/µs exported to Braket as
+    document could claim a check that never ran (:math:`\Omega = 500\,\mathrm{rad/\mu s}` exported to Braket as
     5e8 rad/s).

@@ -3,8 +3,8 @@ features:
   - |
     ``cosmiq.units.format_frequency(value, versus=None)``: given the value it's shown
     beside, the MHz part gets the digits that tell the two apart. Check messages use it, so
-    the largest playable Ω on ``cosmiq-ref-1`` reads "15.707 rad/µs (2π·2.4998 MHz)", not
-    "(2π·2.500 MHz)", the limit's own text.
+    the largest playable :math:`\Omega` on ``cosmiq-ref-1`` reads ``"15.707 rad/µs (2π·2.4998 MHz)"``, not
+    ``"(2π·2.500 MHz)"``, the limit's own text.
   - |
     ``cosmiq.devices.discretize`` takes a bundled device's id as well as a ``DeviceSpec``.
 fixes:

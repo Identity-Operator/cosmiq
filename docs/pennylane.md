@@ -81,11 +81,11 @@ applied in torch; other single-qubit gates (PauliX, S, T, SX, a one-qubit `Qubit
 
 The gates are emulator-only: cosmiq-ref-1 has no local Rabi drive, so hardware couldn't play
 them between blocks. The basis is cosmiq's state order, atom 0 first, which is PennyLane's
-wire order, and 1 is the Rydberg state, so `qml.Projector([1], wires=i)` is nᵢ.
+wire order, and 1 is the Rydberg state, so `qml.Projector([1], wires=i)` is $n_i$.
 
 The analog drive in PennyLane's terms (cosmiq's convention D9, docs/conventions.md): with no
-detuning and atoms far apart, a resonant pulse of area θ = ∫Ω dt at phase φ = 0 is RX(θ) on
-every atom, and at φ = π/2 it's RY(θ). The device's tests pin this.
+detuning and atoms far apart, a resonant pulse of area $\theta = \int \Omega\, dt$ at phase $\varphi = 0$ is $\mathrm{RX}(\theta)$ on
+every atom, and at $\varphi = \pi/2$ it's $\mathrm{RY}(\theta)$. The device's tests pin this.
 
 ## RydbergEvolution
 
@@ -96,7 +96,7 @@ RydbergEvolution(params, *, register, drive_fn, names, wires, dt=None)
 - `params`: one 1-D tensor of values, in `names` order. PennyLane owns them: they're the
   trainable parameters. A `[B, P]` tensor broadcasts over B rows.
 - `drive_fn(params)`: the drive, from a mapping of name to value (0-d float64 tensors). Any
-  torch arithmetic works inside, e.g. a sigmoid that keeps Ω below the device's maximum.
+  torch arithmetic works inside, e.g. a sigmoid that keeps $\Omega$ below the device's maximum.
 - `register`, `wires`: one wire per atom.
 - `dt`: the cell length in µs; the target's clock by default.
 
@@ -111,7 +111,7 @@ evaluates `program.drive()` with given values in their place. Names are the para
 parameter of several values gets one name each (`"w[0]"`, `"w[1]"`, ...).
 
 **Limits:** `op.limits()` gives each value's closed limits, `(low, high)`, [P] float64 each
-(±inf for none). A `from_program` block keeps its clamp-mode `bounded` values' limits, and the
+($\pm\infty$ for none). A `from_program` block keeps its clamp-mode `bounded` values' limits, and the
 device refuses a value outside them. `cq.project_` can't help there, since PennyLane trains its
 own tensor, so clamp that after each optimiser step:
 
@@ -137,7 +137,7 @@ provide a decomposition").
 | `qml.sample`, `qml.counts` | not supported | yes |
 
 - **Observables:** PauliX, PauliY, PauliZ, Identity and `Projector`, and products, sums and
-  scalar multiples of those. nᵢ = `qml.Projector([1], wires=i)`, and nᵢnⱼ is the product
+  scalar multiples of those. $n_i$ = `qml.Projector([1], wires=i)`, and $n_i n_j$ is the product
   `qml.Projector([1], wires=i) @ qml.Projector([1], wires=j)`.
 - **Sums:** an `expval` of a sum is measured whole, in float64. With shots it's split into its
   terms (`split_to_single_terms`), each sampled in its own basis. A `var`, `probs`, `sample` or
@@ -159,7 +159,7 @@ vector-Jacobian product itself.
   directions and the shots. A clamp-mode value's steps stay inside its limits (one-sided at
   a limit).
   - **The step and the device's grid:** each difference divides by the step asked for, but
-    the device plays the values rounded onto its grids (Ω to 0.001 rad/µs on cosmiq-ref-1). A
+    the device plays the values rounded onto its grids ($\Omega$ to 0.001 rad/µs on cosmiq-ref-1). A
     step that isn't a multiple of the grid so adds a random error of up to about half a grid
     step over the step: about 0.5% per difference at `step=0.1`. Keep the step a multiple of
     every grid the block's values are on (0.1 is, on cosmiq-ref-1; the values themselves
@@ -283,7 +283,7 @@ is waited for (each more job is one more round trip, logged at INFO on `cosmiq.r
 **Limits** (each is refused before anything is sent, saying what to cut): 10,000 operations and
 64 measurements per tape, 30 wires, an observable of at most 1,024 terms and factors and 16
 levels deep, a circuit that fits a 1 MiB job, and a result of 8 MiB per job (the Jacobian's
-size grows with outputs × trainable values). A `Projector` onto a state vector
+size grows with outputs $\times$ trainable values). A `Projector` onto a state vector
 isn't carried (basis states are), nor are complex scalar factors. Everything `cosmiq.emulator`
 refuses, `cosmiq.remote` refuses alike.
 
@@ -292,4 +292,4 @@ refuses, `cosmiq.remote` refuses alike.
 - [Tutorial 2](tutorials/02_pennylane_variational.py): rotations around a block, trained with
   torch, and the same gradient by SPSA from shots.
 - [Tutorial 3](tutorials/03_pennylane_mis.py): a maximum independent set on a unit-disk
-  graph, with nᵢ and nᵢnⱼ.
+  graph, with $n_i$ and $n_i n_j$.

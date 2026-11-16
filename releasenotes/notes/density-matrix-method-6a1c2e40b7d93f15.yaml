@@ -4,17 +4,17 @@ features:
     ``Emulator(method="density_matrix")`` evolves the density matrix, so ``noise="hardware"``'s
     T2 and mid-sequence loss are exact channels instead of quantum-jump trajectories (Stage 6a,
     contracts §A1). Up to 12 atoms forward and 10 with a gradient, in complex128, on the CPU
-    (it's tested on CPU only), on ``torch-kron`` or ``torch-ref``. Each substep is D(τ/2)·Strang(τ)·D(τ/2) on ρ held as a
+    (it's tested on CPU only), on ``torch-kron`` or ``torch-ref``. Each substep is :math:`D(\tau/2)\,\mathrm{Strang}(\tau)\,D(\tau/2)` on :math:`\rho` held as a
     2N-atom state, with D the exact single-atom relaxation and dephasing channels; the error
     control is split's, on the full problem, in the Hilbert-Schmidt norm. T2 alone runs one row
     (K = 1); T0, T1 and the lost atoms are drawn per row as before. A lost atom gets the
     channel ``K0 = |g><g|``, ``K1 = |g><r|`` at the end of its loss cell. Gradients come from autograd,
     checkpointed per cell (``gradient_mode`` reads ``"autograd"``), with ``noise="hardware"``
-    and ``vjp`` too. Against a dense Lindblad solver at N <= 4, ``tol=1e-11`` gives ρ within
-    1e-10; without T2 or loss, ρ equals ``|ψ><ψ|`` of ``split`` to 1e-12 at N <= 10.
+    and ``vjp`` too. Against a dense Lindblad solver at :math:`N \le 4`, ``tol=1e-11`` gives :math:`\rho` within
+    1e-10; without T2 or loss, :math:`\rho` equals ``|ψ><ψ|`` of ``split`` to 1e-12 at :math:`N \le 10`.
 other:
   - |
-    The ramp filter keeps Ω's graph under ``method="density_matrix"``, so gradients pass through
+    The ramp filter keeps :math:`\Omega`'s graph under ``method="density_matrix"``, so gradients pass through
     it; ``split``'s forward-only ``noise="hardware"`` runs still detach it, as before.
   - |
     ``method="density_matrix"`` refuses ``backend="triton"``, ``precision="single"``,

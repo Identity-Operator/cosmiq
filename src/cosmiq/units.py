@@ -30,14 +30,15 @@ kHz: float = 2 * math.pi * 1e-3  # noqa: N816 (the unit's real spelling)
 
 
 def format_frequency(value: float, *, versus: float | None = None) -> str:
-    """An angular frequency for people, in both units: "15.080 rad/µs (2π·2.400 MHz)".
+    r"""An angular frequency for people, in both units: `"15.080 rad/µs (2π·2.400 MHz)"`.
 
     Three decimals; magnitudes below 0.01 or from 1e7 up switch to scientific notation, so a
-    resolution such as 1e-6 rad/µs doesn't print as zero. The sign goes in front of 2π.
+    resolution such as 1e-6 rad/µs doesn't print as zero. The sign goes in front of :math:`2\pi`.
 
     `versus` is a value shown beside this one, such as the limit it's compared with. When the
     two differ but their MHz parts would print the same, the MHz part gets the digits that
-    tell them apart: 15.079 rad/µs against the limit 2π·2.4 MHz is "(2π·2.3999 MHz)".
+    tell them apart: 15.079 rad/µs against the limit :math:`2\pi \cdot 2.4\,\mathrm{MHz}` is
+    `"(2π·2.3999 MHz)"`.
     """
     value = float(value) + 0.0  # -0.0 prints as 0
     sign = "-" if value < 0 else ""

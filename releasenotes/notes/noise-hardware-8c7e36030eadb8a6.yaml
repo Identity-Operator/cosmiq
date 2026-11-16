@@ -2,9 +2,9 @@
 features:
   - |
     ``Emulator.run(noise="hardware")``: ``noise="device"`` plus everything else the calibration
-    describes, forward only. **T2 by quantum jumps**: per atom, relaxation √(1/T1)·|g⟩⟨r|
+    describes, forward only. **T2 by quantum jumps**: per atom, relaxation :math:`\sqrt{1/T_1}\,|g\rangle\langle r|`
     (``coherence.t1_rydberg``; the atom returns to g and stays driven, as in Pulser's model)
-    and dephasing √(2·rate)·n (``coherence.dephasing_rate``, so the g-r coherence decays at the
+    and dephasing :math:`\sqrt{2 \cdot \mathrm{rate}}\; n` (``coherence.dephasing_rate``, so the :math:`g`-:math:`r` coherence decays at the
     rate, Pulser's convention). Each trajectory evolves under the non-Hermitian H_eff on
     ``split`` (its damping is a magnitude on the diagonal phase step), is renormalised at every
     cell, and jumps at the end of the cell where its float64 integrated-rate clock passes a
@@ -34,5 +34,5 @@ upgrade:
 other:
   - |
     The engine contract (``cosmiq.emulator._contracts``) gains per-atom damping rates and a
-    per-cell boundary callback; drive masks from a cell on are Ω = 0 there. The engine still
+    per-cell boundary callback; drive masks from a cell on are :math:`\Omega = 0` there. The engine still
     knows no calibration.

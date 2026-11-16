@@ -1,0 +1,47 @@
+{#- identityoperator.com's footer (src/components/layout/Footer.tsx): always dark, the brand and
+    three columns of links, then a rule and the line at the bottom. -#}
+<div class="cosmiq-footer">
+  <div class="cosmiq-footer__grid">
+    <div class="cosmiq-footer__brand">
+      <a href="https://identityoperator.com/" aria-label="Identity">
+        <img class="cosmiq-footer__logo" src="{{ pathto('_static/logo-footer.png', 1) }}" alt="Identity" width="1954" height="466" />
+      </a>
+      <p>cosmiq: train neutral-atom quantum programs like neural networks.</p>
+    </div>
+    <div>
+      <h3>Documentation</h3>
+      <ul>
+        <li><a href="{{ pathto('get-started/index') }}">Get started</a></li>
+        <li><a href="{{ pathto('using') }}">Using cosmiq</a></li>
+        <li><a href="{{ pathto('tutorials/index') }}">Tutorials</a></li>
+        <li><a href="{{ pathto('claims/index') }}">Claims and limits</a></li>
+        <li><a href="{{ pathto('api/index') }}">API reference</a></li>
+        <li><a href="{{ pathto('release/index') }}">Release news</a></li>
+        <li><a href="{{ pathto('project/index') }}">Project</a></li>
+      </ul>
+    </div>
+    <div>
+      <h3>Identity</h3>
+      <ul>
+        <li><a href="https://identityoperator.com/en/studio">Studio</a></li>
+        <li><a href="https://identityoperator.com/en/pricing">Pricing</a></li>
+        <li><a href="https://identityoperator.com/en/resources">Resources</a></li>
+        <li><a href="https://identityoperator.com/en/about">About Us</a></li>
+        <li><a href="https://identityoperator.com/en/contact">Contact</a></li>
+      </ul>
+    </div>
+    <div class="cosmiq-footer__contact">
+      <h3>Contact Us</h3>
+      <a href="mailto:contact@identityoperator.com">contact@identityoperator.com</a>
+      <ul>
+        <li><a href="https://www.linkedin.com/in/identity-quantum-computing-256374404/" target="_blank" rel="noopener noreferrer">LinkedIn</a></li>
+        <li><a href="https://github.com/Identity-Operator/cosmiq" target="_blank" rel="noopener noreferrer">GitHub</a></li>
+      </ul>
+    </div>
+  </div>
+  <div class="cosmiq-footer__bottom">
+    <p>&copy; {{ copyright }}. Released under the <a href="{{ pathto('project/licence') }}">Apache License 2.0</a>.</p>
+  </div>
+</div>
+<script src="{{ pathto('_static/cosmiq-actions.js', 1) }}" defer></script>
+<script src="{{ pathto('_static/cosmiq-ui.js', 1) }}" defer></script>

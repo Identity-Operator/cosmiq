@@ -21,9 +21,9 @@ r.logical_error_rate, r.sigma, r.heralds_per_shot
 ## Codes
 
 - **Built in:** Stim's generated `surface_code:rotated_memory_z` (`"surface"`) and
-  `repetition_code:memory` (`"repetition"`), at **d = 3 or 5, with rounds = d**: the tested
+  `repetition_code:memory` (`"repetition"`), at **$d = 3$ or 5, with $\text{rounds} = d$**: the tested
   sizes. A code that isn't built in or registered is refused (`QEC_CODE`). Any other distance,
-  or rounds other than d, is refused (`QEC_DISTANCE`).
+  or rounds other than $d$, is refused (`QEC_DISTANCE`).
 - `qec.code(name, d)` gives the code object: `circuit(noise, rounds)` (a `stim.Circuit`),
   `erasure_locations()` and `distance`.
 
@@ -94,10 +94,10 @@ device with no digital profile is refused (`DIGITAL_DEVICE`).
   so it can decode from several threads.
 - Shortest paths are networkx's Dijkstra. The matching is networkx's blossom algorithm, with
   every fired detector matched to another or to the boundary. The matching runs on integer
-  weights, the path lengths times 2^40, rounded, where the blossom algorithm is exact. The
+  weights, the path lengths times $2^{40}$, rounded, where the blossom algorithm is exact. The
   reported weight is the float sum of the matched paths.
 - **Pure Python, one core.** On the gate box (AMD EPYC 7713, one process per core), in exit Q2's
-  cells at p = 1e-3, the **mean** CPU time a shot was 0.011-0.32 ms for the repetition code and
+  cells at $p = 10^{-3}$, the **mean** CPU time a shot was 0.011-0.32 ms for the repetition code and
   0.050-3.0 ms for the surface code, the loss-aware decoder the slower. These means count every
   shot, most with few or no detection events; a shot costs more as its detection events grow, so
   they are not a per-shot bound.
@@ -129,33 +129,33 @@ through it (exit Q7). None is used now: a cleared path to them is post-v0.1.
 
 The claims are exactly these exits' cells. Outside them, no accuracy or advantage is claimed.
 
-- **Q1, our matching is exact.** Grid: {surface, repetition} × d {3, 5} × p {5e-4, 1e-3, 2e-3}
-  × p_loss {0, 0.01}, 24 cells. At d = 3, 5,000 shots a cell against an exhaustive reference
-  (every pairing of the fired detectors, over Floyd-Warshall distances). At d = 5, 2,000 shots a
+- **Q1, our matching is exact.** Grid: {surface, repetition} $\times$ $d$ {3, 5} $\times$ $p$ {5e-4, 1e-3, 2e-3}
+  $\times$ $p_\mathrm{loss}$ {0, 0.01}, 24 cells. At $d = 3$, 5,000 shots a cell against an exhaustive reference
+  (every pairing of the fired detectors, over Floyd-Warshall distances). At $d = 5$, 2,000 shots a
   cell against scipy's `milp` (the minimum-weight edge set with the syndrome as its boundary).
   Both references parse the error model with their own parser. Both of our decoders were graded
   on the same syndromes, each against the reference with its own weights. **Result:** our total
   matching weight equals the reference's within 1e-9 relative on every shot of all 24 cells.
-  At d = 3, our predicted observable flips equal the reference's on every shot where it proves
-  the minimum unique. At d = 5, both LERs agree within 3σ in every cell; most of those LERs are
+  At $d = 3$, our predicted observable flips equal the reference's on every shot where it proves
+  the minimum unique. At $d = 5$, both LERs agree within $3\sigma$ in every cell; most of those LERs are
   0, so the per-shot weight equality is what carries Q1 there.
-- **Q2, loss-aware beats loss-blind,** at p = 1e-3, both decoders on the same samples, by a
-  one-sided exact McNemar test at 99%. **Result:** 8 of 8 graded cells pass: surface d = 3 and
-  d = 5 at p_loss 0.01 and 0.02 (2×10⁴ shots each), repetition d = 3 at 0.01 and 0.02 (10⁵),
-  repetition d = 5 at 0.04 and 0.06 (2×10⁵). A pilot of 10⁴ shots per repetition cell, run and
-  recorded before the graded run, found every cell graded. p_loss = 0.005 is reported only.
+- **Q2, loss-aware beats loss-blind,** at $p = 10^{-3}$, both decoders on the same samples, by a
+  one-sided exact McNemar test at 99%. **Result:** 8 of 8 graded cells pass: surface $d = 3$ and
+  $d = 5$ at $p_\mathrm{loss}$ 0.01 and 0.02 ($2 \times 10^4$ shots each), repetition $d = 3$ at 0.01 and 0.02 ($10^5$),
+  repetition $d = 5$ at 0.04 and 0.06 ($2 \times 10^5$). A pilot of $10^4$ shots per repetition cell, run and
+  recorded before the graded run, found every cell graded. $p_\mathrm{loss} = 0.005$ is reported only.
 - **Q3, erasure distance.** Code capacity, perfect measurement, the loss-aware decoder: every
-  pattern of weight ≤ 2 on the surface code at d = 3 (46 patterns, with every Pauli assignment:
-  613 cases), 10⁴ sampled patterns of weight ≤ 4 at d = 5, and every pattern of weight ≤ d - 1 on
+  pattern of weight $\le 2$ on the surface code at $d = 3$ (46 patterns, with every Pauli assignment:
+  613 cases), $10^4$ sampled patterns of weight $\le 4$ at $d = 5$, and every pattern of weight $\le d - 1$ on
   the repetition code (61 and 2,101 cases). **Result:** all decoded right.
-- **Q4, heralds.** The herald count is within 4σ of p_loss × the qubit-rounds, in each code at
-  d = 3 and 5, at p_loss 0.01 and 0.02 (4,000 shots each).
+- **Q4, heralds.** The herald count is within $4\sigma$ of $p_\mathrm{loss} \times$ the qubit-rounds, in each code at
+  $d = 3$ and 5, at $p_\mathrm{loss}$ 0.01 and 0.02 (4,000 shots each).
 - **Q5, the device map.** Each mapped field equals its source, for cosmiq-ref-1;
   cosmiq-ref-1-ideal's missing calibration is refused (`QEC_CALIBRATION`).
 - **Q6, reproducibility.** Below.
 - **Q7, the plug-ins.** The exhaustive reference, registered as a decoder, and a repetition code
   built by hand, registered as a code, give through `memory_experiment` exactly the shots and
-  predictions of calling them directly. So does Stim's `color_code:memory_xyz` at d = 3, whose
+  predictions of calling them directly. So does Stim's `color_code:memory_xyz` at $d = 3$, whose
   error model isn't graphlike, with a trivial registered decoder that reads the problem's
   undecomposed model and erasure map.
 

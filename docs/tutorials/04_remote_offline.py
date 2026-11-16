@@ -1,19 +1,20 @@
-"""Tutorial 4: remote jobs, offline, with `cq.remote.local()`.
+# %% [markdown]
+# # Tutorial 4: remote jobs, offline, with `cq.remote.local()`
+#
+# A remote session (`cq.remote.session("emu:gpu", max_minutes=30)`) runs your jobs on your own
+# box: a job is data (the schedule, the observables, the options), never your code. `local()`
+# has the same API and runs each job in this process, through the very function a box answers
+# with (`cq.remote.execute`). So this tutorial runs anywhere, without an account, and the same
+# code runs on a box by swapping `local()` for `session(...)`. We'll
+#
+# 1. train a sweep, the expectations coming back as remote results attached to our graph;
+# 2. estimate the same gradient with SPSA from shots, all evaluation points in one job;
+# 3. submit a job and collect it later.
+#
+# Run it with `python docs/tutorials/04_remote_offline.py`. `COSMIQ_TUTORIAL_QUICK=1` shrinks it
+# to a few seconds (CI runs it so: tests/test_tutorials.py). docs/remote.md has the details.
 
-A remote session (`cq.remote.session("emu:gpu", max_minutes=30)`) runs your jobs on your own
-box: a job is data (the schedule, the observables, the options), never your code. `local()`
-has the same API and runs each job in this process, through the very function a box answers
-with (`cq.remote.execute`). So this tutorial runs anywhere, without an account, and the same
-code runs on a box by swapping `local()` for `session(...)`. We'll
-
-1. train a sweep, the expectations coming back as remote results attached to our graph;
-2. estimate the same gradient with SPSA from shots, all evaluation points in one job;
-3. submit a job and collect it later.
-
-Run it with `python docs/tutorials/04_remote_offline.py`. COSMIQ_TUTORIAL_QUICK=1 shrinks it
-to a few seconds (CI runs it so: tests/test_tutorials.py). docs/remote.md has the details.
-"""
-
+# %%
 import os
 
 import torch
@@ -28,11 +29,15 @@ DURATION = 1.0 * us
 STEPS = 2 if QUICK else 25
 SAMPLES = 2 if QUICK else 10
 
-# The program: Ω ramps up, holds and ramps down, and the detuning sweeps between two
-# trainable values, through a tanh (any torch code works: the chain rule from θ to the
-# schedule's values stays here, on our graph).
+# %% [markdown]
+# ## The program
+#
+# $\Omega$ ramps up, holds and ramps down, and the detuning sweeps between two trainable values,
+# through a tanh (any torch code works: the chain rule from $\theta$ to the schedule's values stays
+# here, on our graph).
 
 
+# %%
 class Sweep(cq.AnalogProgram):
     def __init__(self) -> None:
         super().__init__(cq.Register.chain(ATOMS, spacing=6.1 * um))
@@ -53,6 +58,12 @@ class Sweep(cq.AnalogProgram):
 program = Sweep().to_target("cosmiq-ref-1")
 target = projector("rgr", name="rgr")
 
+# %% [markdown]
+# ## The session
+#
+# The three parts run in one session, so they share one cell; a comment opens each.
+
+# %%
 # 1. Train. `box.run` sends one job per step. The box returns P(rgr) and its Jacobian with
 # respect to the schedule's slots in the same answer, and `loss.backward()` carries it to θ.
 

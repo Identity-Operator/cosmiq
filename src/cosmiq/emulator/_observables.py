@@ -255,17 +255,19 @@ class _Diagonal(Observable):
 
 
 def density() -> Observable:
-    """⟨nᵢ⟩ per atom, [B, N], empty sites left out (E[nᵢ·preᵢ]/E[preᵢ])."""
+    r""":math:`\langle n_i \rangle` per atom, [B, N], empty sites left out
+    (:math:`E[n_i \cdot \mathrm{pre}_i]/E[\mathrm{pre}_i]`)."""
     return _Density("density")
 
 
 def correlation() -> Observable:
-    """⟨nᵢnⱼ⟩, [B, N, N], with ⟨nᵢ⟩ on the diagonal; empty sites left out pair by pair."""
+    r""":math:`\langle n_i n_j \rangle`, [B, N, N], with :math:`\langle n_i \rangle` on the
+    diagonal; empty sites left out pair by pair."""
     return _Correlation("correlation")
 
 
 def probabilities(*, allow_large: bool = False) -> Observable:
-    """The read bitstring distribution, [B, 2^N] float64 in `CONVENTIONS.state_order`
+    r"""The read bitstring distribution, :math:`[B, 2^N]` float64 in `CONVENTIONS.state_order`
     (atom 0 the most significant bit). Refused above 2 GiB unless `allow_large=True`."""
     return _Probabilities("probabilities", allow_large)
 
@@ -279,9 +281,10 @@ def projector(
 
 
 def diagonal(weights_or_fn: Any, *, name: str = "diagonal") -> Observable:
-    """Σ_b w_b·P(b), [B]: `weights_or_fn` is a [2^N] weight vector (array or tensor, which
-    may require grad), or a function of the bits, `fn(bits) -> [2^N]`, where `bits` is a
-    [2^N, N] int64 tensor (row b is basis state b, atom 0 first)."""
+    r""":math:`\sum_b w_b P(b)`, [B]: `weights_or_fn` is a :math:`[2^N]` weight vector (array or
+    tensor, which may require grad), or a function of the bits, `fn(bits) -> [2^N]`, where
+    `bits` is a :math:`[2^N, N]` int64 tensor (row :math:`b` is basis state :math:`b`, atom 0
+    first)."""
     return _Diagonal(name, weights_or_fn)
 
 

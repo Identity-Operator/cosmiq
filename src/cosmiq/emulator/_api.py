@@ -93,10 +93,11 @@ case). Only a call that bypassed ENG_CPU gets there."""
 
 
 class EmulationResult:
-    """What `Emulator.run` returns.
+    r"""What `Emulator.run` returns.
 
-    - `state`: ψ(T), [B, D] complex, when the run kept it (`keep_state=True`), else None;
-    - `probabilities()`: |ψ|², or the averaged read distribution, [B, D] float64;
+    - `state`: :math:`\psi(T)`, [B, D] complex, when the run kept it (`keep_state=True`), else
+      None;
+    - `probabilities()`: :math:`|\psi|^2`, or the averaged read distribution, [B, D] float64;
     - `expectations`: each observable's value by name, float64, differentiable;
     - `shots`: one `Shots` per batch row in shot mode, else None;
     - `report`: how the run was done (`EmulationReport`).
@@ -120,8 +121,8 @@ class EmulationResult:
         self._samples_only = samples_only
 
     def probabilities(self, *, allow_large: bool = False) -> torch.Tensor:
-        """[B, D] float64 in `CONVENTIONS.state_order`: the `probabilities()` observable when
-        the run asked for it (averaged, read through the noise), else |ψ|² of the kept
+        r"""[B, D] float64 in `CONVENTIONS.state_order`: the `probabilities()` observable when
+        the run asked for it (averaged, read through the noise), else :math:`|\psi|^2` of the kept
         state, computed now. Refused above 2 GiB unless `allow_large=True` (MemoryError)."""
         if self._samples_only:
             raise FormatError(
@@ -147,7 +148,7 @@ class EmulationResult:
 
 
 class Emulator(torch.nn.Module):
-    """A state-vector emulator of the device a schedule targets (Stage 2, docs/emulator.md).
+    r"""A state-vector emulator of the device a schedule targets (Stage 2, docs/emulator.md).
 
         emu = cq.Emulator()                      # CPU, complex128
         result = emu.run(program(), observables=[density()])
@@ -158,13 +159,13 @@ class Emulator(torch.nn.Module):
       (`EngineOptions`); "auto" picks, and the report says what;
     - `samples_only`: shots only, read as the analog hardware would (a lost atom reads 1);
     - `observable`: what `forward` returns, so `nn.Sequential(program, emulator)` works;
-    - `space`: "full" (the 2^N state space) or "blockade", the blockade fast mode: allowed
+    - `space`: "full" (the :math:`2^N` state space) or "blockade", the blockade fast mode: allowed
       only on the registers, programs and observables round 5 tested (docs/emulator.md),
       everything else refused; `blockade="kings"` blockades the diagonals of a square lattice;
       or "tensor" (Stage 8.2), an MPS run by two-site TDVP, allowed only on the chains,
       programs and sizes its exits tested (docs/emulator.md), everything else refused.
-    - `bond_dim`: space="tensor"'s bond dimension: None (the cell's tested χ), or that χ, 32 at
-      N <= 12 and 64 at N = 16 (the tested values).
+    - `bond_dim`: space="tensor"'s bond dimension: None (the cell's tested :math:`\chi`), or that
+      :math:`\chi`, 32 at :math:`N \le 12` and 64 at :math:`N = 16` (the tested values).
     - `unverified`: None, or the reason you run past refusals for lack of evidence (Stages 6c-1
       and 6c-2, docs/emulator.md "Unverified mode"): an untested or failed cell then warns
       (`cq.UnverifiedWarning`) and runs, and its report says `verified=False`. In
@@ -317,7 +318,7 @@ class Emulator(torch.nn.Module):
         keep_state: bool = False,
         initial: torch.Tensor | None = None,
     ) -> EmulationResult:
-        """Evolve every batch row of `schedule` and measure it.
+        r"""Evolve every batch row of `schedule` and measure it.
 
         - `schedule`: a targeted `Schedule` (a program's output), any schedule with `spec=`,
           or a loaded `ScheduleData` (no gradients: use `vjp`). The device's C6, clock and
@@ -334,10 +335,11 @@ class Emulator(torch.nn.Module):
           trajectory.
         - `seed`: the root of every draw; None draws one from torch's generator, and the
           report records it.
-        - `keep_state`: keep ψ(T) in the result (noiseless runs only; not under
+        - `keep_state`: keep :math:`\psi(T)` in the result (noiseless runs only; not under
           `method="density_matrix"`).
-        - `initial`: start from this state instead of |g…g⟩ (noiseless runs only): complex,
-          [2^N] for every row or [B, 2^N], in `CONVENTIONS.state_order`, each row of norm 1.
+        - `initial`: start from this state instead of :math:`|g\ldots g\rangle` (noiseless runs
+          only): complex, :math:`[2^N]` for every row or :math:`[B, 2^N]`, in
+          `CONVENTIONS.state_order`, each row of norm 1.
           Gradients flow back to it, so runs and gates chain into one torch graph.
 
         Through an `Emulator(..., unverified=...)`, a call that bypasses a refusal warns
@@ -511,9 +513,11 @@ class Emulator(torch.nn.Module):
         spec: DeviceSpec | None = None,
         dt: float | None = None,
     ) -> torch.Tensor:
-        """∂L/∂slots, [B, n_slots] float64 on the CPU, for L = Σ_name Σ cotangent·value over
+        r""":math:`\partial L/\partial\,\mathrm{slots}`, [B, n_slots] float64 on the CPU, for
+        :math:`L = \sum_\mathrm{name} \sum \mathrm{cotangent} \cdot \mathrm{value}` over
         `observables` (plan §4.9): the server side of a gradient. The client multiplies it by
-        its document's Jacobian (∂slots/∂parameters) to get its parameters' gradient.
+        its document's Jacobian (:math:`\partial\,\mathrm{slots}/\partial\,\mathrm{parameters}`)
+        to get its parameters' gradient.
 
         `data` is a loaded document's ScheduleData; its slots (the `free` values, in wire
         order) become leaf tensors. `cotangents` has one [B, ...] array per observable, by

@@ -9,7 +9,7 @@ pip install cosmiq
 ```
 
 Plain numbers mean µs, µm and rad/µs. The multipliers in `cosmiq.units` convert into them:
-`1.5 * MHz` is 2π·1.5 rad/µs. [Conventions](conventions.md) has the Hamiltonian, the signs and
+`1.5 * MHz` is $2\pi \cdot 1.5\,\mathrm{rad/\mu s}$. [Conventions](conventions.md) has the Hamiltonian, the signs and
 the units in full.
 
 ## A first program
@@ -171,8 +171,8 @@ print(safe.omega.high)  # 15.079: the largest 1e-3 step inside 2π·2.4 MHz
 
 Without `bounded`, a value very close to a limit can still cross it when it's rounded to the
 device's resolution. That's reported as a violation caused by rounding, never clamped. The limit
-itself can be such a value: `2.4 * MHz`, exactly cosmiq-ref-1's Ω maximum, rounds to 15.080 and
-fails R6, so the largest Ω to play there is 15.079.
+itself can be such a value: `2.4 * MHz`, exactly cosmiq-ref-1's $\Omega$ maximum, rounds to 15.080 and
+fails R6, so the largest $\Omega$ to play there is 15.079.
 
 ## Without a device
 

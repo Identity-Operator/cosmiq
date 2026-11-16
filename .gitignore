@@ -11,3 +11,7 @@ htmlcov/
 .ruff_cache/
 .pytest_cache/
 .DS_Store
+# The docs site (docs/conf.py): its build, and the API pages it generates from api/public_api.txt.
+docs/_build/
+docs/api/
+docs/jupyter_execute/

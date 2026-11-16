@@ -24,7 +24,7 @@ fixes:
     sending jobs that would all fail.
   - |
     ``cosmiq.formats.loads`` checks a job's or a result's size cap before parsing the JSON;
-    integers beyond float64 or non-finite values in cotangents, and integers beyond ±2^53 in
+    integers beyond float64 or non-finite values in cotangents, and integers beyond :math:`\pm 2^{53}` in
     ``metadata``, are refused as invalid rather than crashing the parser.
   - |
     The job process answers ``invalid_job`` to a line nested too deeply, exits 130 quietly on

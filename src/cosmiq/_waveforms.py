@@ -62,8 +62,8 @@ class Waveform:
     def tensor(
         self, *, dtype: torch.dtype = torch.float64, device: torch.device | None = None
     ) -> torch.Tensor:
-        """The values as one [B, K] tensor, B >= 1, differentiable. Floats broadcast; tensors
-        of different batch sizes raise FormatError."""
+        r"""The values as one [B, K] tensor, :math:`B \ge 1`, differentiable. Floats broadcast;
+        tensors of different batch sizes raise FormatError."""
         batch = _batch_size(self.values)
         if device is None:
             device = next(

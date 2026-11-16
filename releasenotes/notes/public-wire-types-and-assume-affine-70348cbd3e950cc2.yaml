@@ -11,9 +11,9 @@ features:
     ``TypeError``; a ``Schedule`` used to raise a raw ``AttributeError``.
   - |
     ``formats.dumps(schedule, jacobian_wrt=..., assume_affine=True)`` writes one shared
-    Jacobian with ``affine: true``, so a reader may evaluate s₀ + J·θ at other parameters.
+    Jacobian with ``affine: true``, so a reader may evaluate :math:`s_0 + J\theta` at other parameters.
     The flag is your promise that ``drive()`` has no value-dependent control flow; cosmiq
-    still requires an affine autograd graph, the same J and s₀ in every row and no free
+    still requires an affine autograd graph, the same :math:`J` and :math:`s_0` in every row and no free
     slot moved by rounding, and writes ``affine: false`` when any of them fails.
 upgrade:
   - |

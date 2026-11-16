@@ -2,6 +2,6 @@
 features:
   - |
     ``cosmiq.units.format_frequency`` shows an angular frequency in both units,
-    for example "15.708 rad/µs (2π·2.500 MHz)". Very small and very large
+    for example ``"15.708 rad/µs (2π·2.500 MHz)"``. Very small and very large
     magnitudes switch to scientific notation, so a resolution such as 1e-6 rad/µs
     doesn't print as zero.

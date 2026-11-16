@@ -13,11 +13,11 @@ fixes:
     grid, which the target couldn't play (15.079 on a 0.0025 rad/µs grid).
   - |
     When rounding caused an R3 (or R18 spacing), R13 or RT violation, its fix says to put the
-    values on the grid first, or to leave the margin rounding can't undo: √2 grid steps for a
+    values on the grid first, or to leave the margin rounding can't undo: :math:`\sqrt{2}` grid steps for a
     distance, one clock period for a segment. RT no longer claims that times one clock
     period apart can't meet (0.502 and 0.506 µs both round to 0.504).
   - |
-    R18's fix for a positive local detuning states the exact rewrite, Δ' = Δ + δ, weights
-    c' = 1 - c and δ' = -δ, which keeps every atom's detuning, and when it holds: Δ + δ within
-    Δ's limits (R9, R10, R13 on the union of breakpoints) and the new weights within the local
-    map's. "Shift every atom up with Δ" changed the detuning of atoms with c < 1.
+    R18's fix for a positive local detuning states the exact rewrite, :math:`\Delta' = \Delta + \delta`, weights
+    :math:`c' = 1 - c` and :math:`\delta' = -\delta`, which keeps every atom's detuning, and when it holds: :math:`\Delta + \delta` within
+    :math:`\Delta`'s limits (R9, R10, R13 on the union of breakpoints) and the new weights within the local
+    map's. "Shift every atom up with Δ" changed the detuning of atoms with :math:`c < 1`.

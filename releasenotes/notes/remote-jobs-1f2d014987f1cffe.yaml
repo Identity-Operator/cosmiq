@@ -14,7 +14,7 @@ features:
     caller's graph through the schedule's slots, so ``loss.backward()`` is local autograd's
     chain rule, ``drive()`` and the device's rounding included. ``gradient="auto"`` takes the
     Jacobian of the slots in the same job while a row has at most 64 scalar outputs and
-    B·O·S stays under 524,288; beyond that it warns once and takes the vjp path, a second job
+    :math:`B \cdot O \cdot S` stays under 524,288; beyond that it warns once and takes the vjp path, a second job
     in the backward pass.
   - |
     ``cq.remote.local(*, emulator=None)``: the same API in this process, each job checked and
