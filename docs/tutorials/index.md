@@ -17,6 +17,9 @@ COSMIQ_TUTORIAL_QUICK=1 python 01_detuning_sweep.py   # a few seconds: what CI r
 | [2. A variational circuit in PennyLane](02_pennylane_variational.py) | single-qubit gates around an analog block, trained with torch; the gradient from shots by SPSA | the `pennylane` extra |
 | [3. Maximum independent set in PennyLane](03_pennylane_mis.py) | an MIS cost from PennyLane observables, an adiabatic sweep trained to minimise it, read with shots | the `pennylane` extra |
 | [4. Remote jobs, offline](04_remote_offline.py) | `cq.remote.local()`: training through remote results, SPSA in one job, submit and collect | cosmiq |
+| [5. A digital circuit through Qiskit](05_qiskit_digital.py) | a GHZ circuit transpiled to cosmiq-ref-1's digital profile, checked against Qiskit's own simulator, run with the profile's noise; a CZ out of range refused | the `qiskit` extra |
+| [6. Error correction with atom loss](06_qec_atom_loss.py) | a repetition-code memory experiment with atom loss as heralded erasures, decoded loss-blind and loss-aware on the same shots, compared by McNemar's test | the `qec` extra |
+| [7. A practice run before the virtual QPU](07_practice_run.py) | a training loop as a runtime: checkpoints, a stop and a resume that ends where an uninterrupted run does, then a rehearsal of its virtual QPU jobs on this machine | cosmiq |
 
 ```{toctree}
 :hidden:
@@ -25,4 +28,7 @@ COSMIQ_TUTORIAL_QUICK=1 python 01_detuning_sweep.py   # a few seconds: what CI r
 02_pennylane_variational
 03_pennylane_mis
 04_remote_offline
+05_qiskit_digital
+06_qec_atom_loss
+07_practice_run
 ```
