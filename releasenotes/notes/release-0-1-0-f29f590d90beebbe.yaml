@@ -1,0 +1,6 @@
+---
+prelude: >
+  Version 0.1.0, the first release of cosmiq: everything in the development snapshots
+  0.1.0.dev0 to 0.1.0.dev5 and in the notes below, as README.md's "What's in v0.1" lists it.
+  It's alpha: the API may still change between minor releases, always with a deprecation
+  first (CONTRIBUTING.md). The device's capabilities stay at 2.0.0.
