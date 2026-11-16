@@ -53,9 +53,17 @@ def read_tutorial(text: str, **_: Any) -> nbformat.NotebookNode:
     return notebook
 
 
-def uses_pennylane(text: str) -> bool:
-    """As tests/test_tutorials.py decides it."""
-    return re.search(r"^\s*(import|from) pennylane\b", text, re.M) is not None
+EXTRAS = {
+    "pennylane": r"^\s*(import|from) pennylane\b",
+    "qiskit": r"^\s*(import|from) qiskit\b",
+    "qec": r"^\s*(from cosmiq import qec|(import|from) (stim|cosmiq\.qec))\b",
+}
+"""Each extra a tutorial may need, and the import that says so."""
+
+
+def extra(text: str) -> str | None:
+    """The extra a tutorial needs, or None: as tests/test_tutorials.py decides it."""
+    return next((name for name, pattern in EXTRAS.items() if re.search(pattern, text, re.M)), None)
 
 
 def tutorial_links(config: Any, docname: str, title: str) -> dict[str, str]:
@@ -119,7 +127,8 @@ def write_notebooks(app: Sphinx, exception: Exception | None) -> None:
         source = Path(app.env.doc2path(docname))
         text = source.read_text(encoding="utf-8")
         notebook = read_tutorial(text)
-        package = '"cosmiq[pennylane]"' if uses_pennylane(text) else "cosmiq"
+        name = extra(text)
+        package = "cosmiq" if name is None else f'"cosmiq[{name}]"'
         notebook.cells[:0] = [
             nbformat.v4.new_markdown_cell(
                 f"Generated from cosmiq's `docs/tutorials/{source.name}` for Colab: the first "

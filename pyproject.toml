@@ -157,8 +157,9 @@ extend-exclude = ["review", "audits"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "PT", "S", "N"]
-# S101: asserts are how pytest tests work. S603/S607: the repository checks call git.
-per-file-ignores = { "tests/**" = ["S101"], "tests_upstream/**" = ["S101"], "tools/**" = ["S603", "S607"] }
+# S101: asserts are how pytest tests work, and how a tutorial checks what it prints.
+# S603/S607: the repository checks call git.
+per-file-ignores = { "tests/**" = ["S101"], "tests_upstream/**" = ["S101"], "docs/tutorials/**" = ["S101"], "tools/**" = ["S603", "S607"] }
 
 [tool.mypy]
 strict = true
