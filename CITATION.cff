@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+message: "If cosmiq helps your work, please cite the software and the version you used."
+title: "cosmiq: hybrid quantum-classical algorithms on neutral atoms"
+type: software
+authors:
+  - name: "Identity Quantum Computing"
+version: 0.1.0
+license: Apache-2.0
+repository-code: "https://github.com/Identity-Operator/cosmiq"
+url: "https://docs.identityoperator.com/cosmiq/"
+abstract: >-
+  cosmiq is an open-source Python SDK for hybrid quantum-classical algorithms on neutral
+  atoms, built on PyTorch. An analog Rydberg program is a torch.nn.Module whose pulse
+  parameters train like any network's, checked against a device's limits, on a state-vector
+  emulator for CPUs and CUDA GPUs.
+keywords:
+  - quantum computing
+  - neutral atoms
+  - Rydberg atoms
+  - quantum machine learning
+  - PyTorch

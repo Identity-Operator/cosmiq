@@ -1,0 +1,8 @@
+# Keeps the workflows' actions current. Python dependencies are pinned by uv.lock and
+# updated by hand, after the checks.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

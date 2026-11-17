@@ -1,5 +1,10 @@
 # Contributing to cosmiq
 
+Thanks for helping. Bugs, ideas and documentation fixes start as an
+[issue](https://github.com/Identity-Operator/cosmiq/issues/new/choose); code comes as a pull
+request, which the template walks you through. Everyone taking part follows the
+[Code of Conduct](https://github.com/Identity-Operator/cosmiq/blob/main/CODE_OF_CONDUCT.md).
+
 ## Set up
 
 cosmiq uses [uv](https://docs.astral.sh/uv/). From a clone:

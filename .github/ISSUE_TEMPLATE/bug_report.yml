@@ -1,0 +1,37 @@
+name: Bug report
+description: Something in cosmiq doesn't work as documented.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. Please check the [open issues](https://github.com/Identity-Operator/cosmiq/issues) first. For a security issue, use [a private report](https://github.com/Identity-Operator/cosmiq/security/advisories/new) instead.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: A minimal example
+      description: The shortest code that shows the bug.
+      render: python
+    validations:
+      required: true
+  - type: textarea
+    id: traceback
+    attributes:
+      label: Error message or traceback
+      description: The full output, if there is one.
+      render: shell
+  - type: textarea
+    id: versions
+    attributes:
+      label: Versions
+      description: "The output of: `python -c \"import cosmiq, torch, platform; print(cosmiq.__version__, torch.__version__, platform.platform(), platform.python_version())\"`, plus PennyLane's or Qiskit's version if you use them."
+      render: shell
+    validations:
+      required: true

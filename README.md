@@ -1,19 +1,43 @@
-# cosmiq
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://identityoperator.com/logo-dark.png">
+    <img src="https://identityoperator.com/logo.png" alt="Identity Quantum Computing" width="360">
+  </picture>
+</p>
 
-```bash
-pip install cosmiq   # cosmiq, with a q
-```
+<h3 align="center">cosmiq: train neutral-atom quantum programs like neural networks</h3>
+
+<p align="center">
+  <a href="https://pypi.org/project/cosmiq/"><img src="https://img.shields.io/pypi/v/cosmiq?style=flat-square" alt="PyPI"></a>
+  <a href="https://pypi.org/project/cosmiq/"><img src="https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue?style=flat-square" alt="Python 3.11 to 3.13"></a>
+  <a href="https://github.com/Identity-Operator/cosmiq/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Identity-Operator/cosmiq/ci.yml?branch=main&style=flat-square&label=CI" alt="CI"></a>
+  <a href="https://docs.identityoperator.com/cosmiq/"><img src="https://img.shields.io/badge/docs-docs.identityoperator.com-red?style=flat-square" alt="Documentation"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-Apache%202.0-green?style=flat-square" alt="Apache-2.0"></a>
+</p>
 
 **cosmiq** is an open-source Python SDK for hybrid quantum-classical algorithms on neutral
 atoms, built on PyTorch. An analog Rydberg program is a `torch.nn.Module`: its pulse
 parameters train like any network's, checked against a device's limits, on a state-vector
 emulator that runs on a laptop CPU or a CUDA GPU.
 
+> [!IMPORTANT]
 > **Status: alpha (v0.1).** The API may still change between minor releases, always with a
 > deprecation first ([CONTRIBUTING.md](CONTRIBUTING.md)). `cosmic` (with a c) on PyPI is a
 > different, unrelated package.
 
-## What's in v0.1
+## Installation
+
+```bash
+pip install cosmiq                 # cosmiq, with a q
+pip install "cosmiq[pennylane]"    # with the PennyLane devices (PennyLane 0.45 or 0.46)
+```
+
+cosmiq needs Python 3.11 or later and PyTorch. The PennyLane extra needs NumPy 2, so it
+isn't available on Intel macOS, where PyTorch stops at 2.2. See
+[Install](https://docs.identityoperator.com/cosmiq/get-started/install.html) for the other
+extras and for checking an install.
+
+## Key features
 
 - **Programs:** registers, waveforms and global or local drives, as PyTorch modules, checked
   and rounded onto a device's grid, with errors that name the parameter behind each bad value.
@@ -25,7 +49,7 @@ emulator that runs on a laptop CPU or a CUDA GPU.
   sits on a device limit, where a sigmoid would only approach it.
 - **Exports** to Pulser and Amazon Braket, and a versioned JSON format.
 - **PennyLane devices,** `cosmiq.emulator`, and `cosmiq.remote` on your own box, with the
-  extra below.
+  extra above.
 
 ## A first program
 
@@ -68,16 +92,8 @@ for name, value in g.value.items():
     print(name, float(value), "±", float(g.stderr[name]))
 ```
 
-## PennyLane
-
-```bash
-pip install "cosmiq[pennylane]"   # PennyLane 0.45 or 0.46
-```
-
-The extra adds the PennyLane device `cosmiq.emulator`, which runs cosmiq's analog blocks
-(`cosmiq.pennylane.RydbergEvolution`) between single-qubit gates, with device-side
-gradients. It needs NumPy 2, so it isn't available on Intel macOS, where PyTorch stops at
-2.2.
+With the PennyLane extra, cosmiq's analog blocks (`cosmiq.pennylane.RydbergEvolution`) run
+between single-qubit gates on the device `cosmiq.emulator`, with device-side gradients:
 
 ```python
 import pennylane as qml
@@ -85,22 +101,44 @@ import pennylane as qml
 device = qml.device("cosmiq.emulator", wires=2)
 ```
 
-## Learn more
+## Documentation
 
-- [Quickstart](docs/quickstart.md): programs, devices, rounding and the checks.
-- [The emulator](docs/emulator.md): observables, shots, noise, gradients and memory.
-- [Conventions](docs/conventions.md): the Hamiltonian, the signs, the units and the state
-  order.
-- [PennyLane](docs/pennylane.md): the devices and `RydbergEvolution`.
-- [Remote jobs](docs/remote.md): sessions on your own box, `local()`, and gradients through
-  them.
-- [Tutorials](docs/tutorials/): plain scripts, from a detuning sweep onwards.
+The full documentation is at **[docs.identityoperator.com/cosmiq](https://docs.identityoperator.com/cosmiq/)**:
+
+- [Quickstart](https://docs.identityoperator.com/cosmiq/quickstart.html): programs, devices,
+  rounding and the checks.
+- [The emulator](https://docs.identityoperator.com/cosmiq/emulator.html): observables, shots,
+  noise, gradients and memory.
+- [Conventions](https://docs.identityoperator.com/cosmiq/conventions.html): the Hamiltonian,
+  the signs, the units and the state order.
+- [PennyLane](https://docs.identityoperator.com/cosmiq/pennylane.html) and
+  [Qiskit](https://docs.identityoperator.com/cosmiq/qiskit.html): the plugins.
+- [Remote jobs](https://docs.identityoperator.com/cosmiq/remote.html): sessions on your own
+  box, `local()`, and gradients through them.
+- [Tutorials](https://docs.identityoperator.com/cosmiq/tutorials/index.html): seven executed
+  tutorials, each with "Open in Code Studio" and "Open in Colab".
+- [API reference](https://docs.identityoperator.com/cosmiq/api/index.html), generated from the
+  code.
+
+## Citing cosmiq
+
+If cosmiq helps your work, please cite the software and the version you used
+(`cosmiq.__version__`). GitHub's **Cite this repository** button gives the entry from
+[CITATION.cff](CITATION.cff); BibTeX is on
+[How to cite cosmiq](https://docs.identityoperator.com/cosmiq/project/cite.html).
 
 ## Contributing
 
 Contributions are welcome. Every commit needs a DCO sign-off (`git commit -s`); see
 [CONTRIBUTING.md](CONTRIBUTING.md) for that, the release-note and deprecation rules, and how
-to run the checks. Report security issues privately: [SECURITY.md](SECURITY.md).
+to run the checks. Everyone taking part follows our [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## Support
+
+- **Questions and bugs:** [open an issue](https://github.com/Identity-Operator/cosmiq/issues/new/choose).
+- **Security issues:** report them privately, as [SECURITY.md](SECURITY.md) explains. Please
+  don't open a public issue.
+- **Anything else:** contact@identityoperator.com.
 
 ## Licence
 
