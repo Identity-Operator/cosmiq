@@ -1,6 +1,6 @@
 # A Linux environment for what an Intel Mac can't run: the pennylane extra needs numpy >= 2,
 # and the Intel Mac's torch 2.2 needs numpy < 2. tools/linux.sh builds and runs it, with the
-# checkout mounted at /work and the environment in a docker volume (docs/dev/stage-3.md).
+# checkout mounted at /work and the environment in a docker volume.
 FROM python:3.12-slim-bookworm
 COPY --from=ghcr.io/astral-sh/uv:0.9.27 /uv /uvx /usr/local/bin/
 RUN apt-get update \

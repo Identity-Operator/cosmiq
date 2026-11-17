@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The built wheel and sdist, installed from PyPI into clean virtual environments, without and
 # with the pennylane extra. CI's `wheel` job runs it, and release.yml runs it on the very files
-# it publishes. It needs the network, so it's a script, not a unit test (docs/dev/stage-3.md).
+# it publishes. It needs the network, so it's a script, not a unit test.
 #
 #   bash tools/check_wheel.sh                 # builds both here, then tests them
 #   bash tools/check_wheel.sh dist            # tests the wheel and the sdist in dist/

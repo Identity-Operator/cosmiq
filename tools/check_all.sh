@@ -12,7 +12,7 @@ uv run mypy
 # PennyLane can't be installed on the Intel Mac (numpy >= 2 against torch 2.2): its plugin's
 # tests skip there, so its files leave coverage too; CI's jobs with the extra cover them.
 if ! uv run python -c "import pennylane" >/dev/null 2>&1; then
-  echo "no PennyLane here: cosmiq/pennylane/ is left out of coverage (docs/dev/stage-3.md)"
+  echo "no PennyLane here: cosmiq/pennylane/ is left out of coverage (docs/pennylane.md)"
   export COSMIQ_COVERAGE_OMIT="*/cosmiq/pennylane/*"
 fi
 # Qiskit can't be installed there either (numpy >= 2): cosmiq/qiskit/ leaves coverage the same way.

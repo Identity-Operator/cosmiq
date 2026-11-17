@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # PennyLane's own device suite against cosmiq.emulator, analytically and at 10,000 shots
-# (docs/dev/stage-3.md, plan M6). CI's `pennylane` job runs it after
+# (docs/pennylane.md). CI's `pennylane` job runs it after
 # `ci/setup.sh 3.12 --extra pennylane --group plugin-test`; locally, `tools/linux.sh bash
 # ci/pl-device-test.sh`.
 #

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs a command in Linux with the pennylane extra installed, for what an Intel Mac can't run
-# (docs/dev/stage-3.md). Needs a docker daemon: on the Mac, `colima start`.
+# (docs/pennylane.md). Needs a docker daemon: on the Mac, `colima start`.
 #
 #   tools/linux.sh                                       # a shell
 #   tools/linux.sh uv run pytest tests/plugin            # one command

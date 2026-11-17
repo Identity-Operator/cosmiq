@@ -7,7 +7,7 @@ Build it (the docs group, every extra, warnings as errors; the tutorials run at 
     uv run python docs/_ext/check_links.py docs/_build/html
 
 The site's sources are docs/*.md (used as they are), the pages written for the site, and the
-tutorial scripts in docs/tutorials/. docs/dev/ is never part of it (exclude_patterns).
+tutorial scripts in docs/tutorials/.
 
 Environment: COSMIQ_DOCS_VERSION picks the version picker's entry ("current", the default, for
 /cosmiq/; "0.1" for the frozen /cosmiq/0.1/), COSMIQ_DOCS_BASEURL the site's address, and
@@ -42,7 +42,6 @@ extensions = [
 
 exclude_patterns = [
     "_build",
-    "dev",  # docs/dev/: internal stage notes, never on the site (D96)
     "_ext",
     "*.py",  # conf.py (the tutorials, tutorials/*.py, are sources)
     "jupyter_execute",
@@ -96,29 +95,32 @@ copybutton_prompt_is_regexp = True
 # -- The run buttons (D94) --------------------------------------------------------------------
 
 html_baseurl = os.environ.get("COSMIQ_DOCS_BASEURL", "https://docs.identityoperator.com/cosmiq/")
+html_baseurl = html_baseurl.rstrip("/") + "/"  # the notebooks' URLs below are relative to it
 cosmiq_notebooks_url = html_baseurl + "notebooks/"
 """Where each tutorial's script and Colab copy are served: <build>/notebooks/ (cosmiq_docs)."""
 
-# TODO(release): Code Studio has no route that opens a file from a URL yet. Its only link-in
-# route is /[locale]/studio/new?template=<blank|circuit|pytorch|qml>&title=... (the website's
-# src/lib/studio/routes.ts), which makes a project from a template. Until a route takes the
-# script (here as `source=`, the script's URL on this site), the button opens a new blank
-# project with the tutorial's title. Fields: {stem}, {title}, {source_url}, URL-quoted.
+# Code Studio's link-in route, /<locale>/studio/new: `source` is the tutorial's script on this
+# site (<build>/notebooks/<stem>.py, so /cosmiq/notebooks/ or /cosmiq/<version>/notebooks/),
+# which Code Studio fetches into a new project holding that one file, named after it; `title`
+# names the project. Code Studio accepts only https://docs.identityoperator.com/cosmiq/[<version>/]
+# notebooks/<stem>.py, exactly so: no query, no port, a numeric version, a stem of letters,
+# digits, "_" and "-". Any other `source` is refused with a message, and a blank project is
+# offered instead. Fields: {stem}, {title}, {source_url}, each URL-quoted.
 code_studio_url_template = (
     "https://identityoperator.com/en/studio/new?template=blank&title={title}&source={source_url}"
 )
-# TODO(release): Colab opens notebooks from GitHub only. The build writes each tutorial's Colab
-# copy to <build>/notebooks/<stem>.ipynb; the release publishes those files to the public
-# repo's `notebooks` branch, which this URL reads.
+# Colab opens notebooks from GitHub only. The build writes each tutorial's Colab copy to
+# <build>/notebooks/<stem>.ipynb; each release copies those files to the repository's
+# `notebooks` branch (CONTRIBUTING.md, "Releasing"), which this URL reads.
 colab_url_template = (
     "https://colab.research.google.com/github/Identity-Operator/cosmiq/blob/notebooks/{stem}.ipynb"
 )
 
 # -- HTML: the PyData theme (BSD-3-Clause), in identityoperator.com's design ------------------
-# The site copies the website's look (identity-sdk/notes/docs-ui-design.md): _static/cosmiq.css
-# restyles the theme with the website's tokens, Inter and its code blocks, and three templates in
-# _templates/ give the header the website's version button and red call to action
-# (cosmiq-version.html, cosmiq-cta.html) and the website's dark footer (cosmiq-footer.html).
+# The site copies identityoperator.com's look: _static/cosmiq.css restyles the theme with the
+# website's tokens, Inter and its code blocks, and three templates in _templates/ give the header
+# the website's version button and red call to action (cosmiq-version.html, cosmiq-cta.html) and
+# the website's dark footer (cosmiq-footer.html).
 
 html_theme = "pydata_sphinx_theme"
 html_title = "cosmiq"

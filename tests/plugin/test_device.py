@@ -95,7 +95,7 @@ def test_shots_on_the_constructor_are_deprecated_but_set_the_default() -> None:
     assert circuit().shape == (50, 1)
 
 
-# --- the configuration table (docs/dev/stage-3.md, frozen) ---------------------------------------
+# --- the configuration table (setup_execution_config, frozen) ------------------------------------
 
 
 def configured(diff_method: Any, device_vjp: bool = False, shots: Any = None) -> Any:

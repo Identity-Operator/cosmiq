@@ -1,15 +1,21 @@
-# Publishes cosmiq to PyPI by trusted publishing: PyPI trusts this workflow's OIDC token, so no
-# API token is stored anywhere. It runs only by hand (Actions → Release → Run workflow), from
-# main or a v* tag, and only after the founders' go (docs/dev/release.md). The `pypi`
-# environment is the gate: give it required reviewers in the repository's settings, and
-# register this workflow and that environment as the project's trusted publisher on pypi.org.
+# Publishes a release to PyPI by trusted publishing: PyPI trusts this workflow's OIDC token, so
+# no API token is stored anywhere. It runs only by hand (Actions → Release → Run workflow, from
+# main), and it publishes the exact wheel that was tested, never a rebuild: the one attached to
+# the tag's GitHub Release, refused unless its sha256 is the one given here. The sdist is built
+# from the tag. The `pypi` environment is the gate: give it required reviewers in the
+# repository's settings, and register this workflow and that environment as the project's
+# trusted publisher on pypi.org. The steps around it are in CONTRIBUTING.md ("Releasing").
 name: Release
 
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: "The version to publish, exactly as in pyproject.toml (a check, not a bump)"
+      tag:
+        description: "The release's tag, e.g. v0.1.0; its GitHub Release holds the wheel"
+        required: true
+        type: string
+      wheel_sha256:
+        description: "The sha256 of the wheel to publish, as tested (64 hex digits)"
         required: true
         type: string
 
@@ -23,36 +29,106 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag }}
+      WHEEL_SHA256: ${{ inputs.wheel_sha256 }}
     steps:
-      - name: Only main or a v* tag is released
+      - name: Run from main, with a release tag and a sha256
         run: |
-          case "$GITHUB_REF" in
-            refs/heads/main | refs/tags/v*) ;;
-            *)
-              echo "release from main or a v* tag, not $GITHUB_REF" >&2
-              exit 1
-              ;;
-          esac
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-      - name: The version asked for is pyproject.toml's, and a release
-        env:
-          VERSION: ${{ inputs.version }}
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "run the release from main, not $GITHUB_REF" >&2
+            exit 1
+          fi
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?(\.post[0-9]+)?$ ]]; then
+            echo "$TAG isn't a release tag (vX.Y.Z)" >&2
+            exit 1
+          fi
+          if ! [[ "$WHEEL_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "the wheel's sha256 must be 64 lowercase hex digits" >&2
+            exit 1
+          fi
+      # v7.0.1, pinned by commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          fetch-depth: 0 # main too, to check that the tag is on it
+          persist-credentials: false
+      # v10.3.3, pinned by commit. No cache: a release reads nothing other runs wrote.
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2
+        with:
+          enable-cache: false
+      - name: The tag is on main, and its pyproject.toml is the tag's version, not a dev one
         run: |
+          git merge-base --is-ancestor "$(git rev-parse "refs/tags/$TAG^{commit}")" origin/main \
+            || { echo "$TAG isn't on main" >&2; exit 1; }
           actual=$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
-          if [ "$actual" != "$VERSION" ]; then
-            echo "pyproject.toml says $actual, not $VERSION" >&2
+          if [ "$actual" != "${TAG#v}" ]; then
+            echo "pyproject.toml at $TAG says $actual, not ${TAG#v}" >&2
             exit 1
           fi
           if [[ "$actual" == *dev* ]]; then
-            echo "$actual is a development version: bump it first" >&2
+            echo "$actual is a development version" >&2
             exit 1
           fi
-      - run: uv build --python 3.12 --out-dir dist
+      - name: The release's wheel, and only it, with the sha256 given
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/release" dist
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "*.whl" \
+            --dir "$RUNNER_TEMP/release"
+          wheel="cosmiq-${TAG#v}-py3-none-any.whl"
+          found=$(ls "$RUNNER_TEMP/release")
+          if [ "$found" != "$wheel" ]; then
+            echo "the release must hold exactly one wheel, $wheel; it holds: $found" >&2
+            exit 1
+          fi
+          echo "$WHEEL_SHA256  $RUNNER_TEMP/release/$wheel" | sha256sum --check --strict
+          cp "$RUNNER_TEMP/release/$wheel" dist/
+      - name: The wheel's files are the tag's src/, byte for byte, and its METADATA the tag's version
+        run: |
+          python3 -I - "dist/cosmiq-${TAG#v}-py3-none-any.whl" "${TAG#v}" <<'EOF'
+          import pathlib
+          import sys
+          import zipfile
+
+          wheel, version = zipfile.ZipFile(sys.argv[1]), sys.argv[2]
+          info = f"cosmiq-{version}.dist-info/"
+          files = sorted(n for n in wheel.namelist() if not n.endswith("/") and not n.startswith(info))
+          src = pathlib.Path("src")
+          tree = sorted(
+              p.relative_to(src).as_posix()
+              for p in (src / "cosmiq").rglob("*")
+              if p.is_file() and "__pycache__" not in p.parts
+          )
+          if files != tree:
+              sys.exit(f"not the tag's src/: wheel only {sorted(set(files) - set(tree))}, "
+                       f"src/ only {sorted(set(tree) - set(files))}")
+          for name in files:
+              if wheel.read(name) != (src / name).read_bytes():
+                  sys.exit(f"{name} differs from the tag's src/{name}")
+          head = wheel.read(info + "METADATA").decode().split("\n\n", 1)[0].splitlines()
+          if "Name: cosmiq" not in head or f"Version: {version}" not in head:
+              sys.exit(f"the wheel's METADATA isn't cosmiq {version}")
+          print(f"the wheel's {len(files)} files are the tag's src/; METADATA says cosmiq {version}")
+          EOF
+      - name: The sdist, built from the tag
+        run: |
+          uv build --sdist --python 3.12 --out-dir "$RUNNER_TEMP/sdist"
+          sdist="cosmiq-${TAG#v}.tar.gz"
+          found=$(ls "$RUNNER_TEMP/sdist")
+          if [ "$found" != "$sdist" ]; then
+            echo "expected $sdist, built: $found" >&2
+            exit 1
+          fi
+          cp "$RUNNER_TEMP/sdist/$sdist" dist/
       - run: uvx twine==7.0.0 check --strict dist/*
       - name: The wheel and sdist to publish install and run in clean venvs, with the extra too
         run: bash tools/check_wheel.sh dist
-      - uses: actions/upload-artifact@v4
+      - name: What will be published
+        run: (cd dist && sha256sum -- *) | tee -a "$GITHUB_STEP_SUMMARY"
+      # v7.0.2, pinned by commit.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: dist
           path: dist/
@@ -60,7 +136,6 @@ jobs:
 
   publish:
     needs: build
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -68,9 +143,22 @@ jobs:
     permissions:
       id-token: write # trusted publishing: the OIDC token PyPI checks
     steps:
-      - uses: actions/download-artifact@v4
+      # v8.0.2, pinned by commit.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: dist
           path: dist/
+      - name: Still the wheel with the sha256 given, and the sdist beside it, nothing else
+        env:
+          TAG: ${{ inputs.tag }}
+          WHEEL_SHA256: ${{ inputs.wheel_sha256 }}
+        run: |
+          expected=$(printf '%s\n' "cosmiq-${TAG#v}-py3-none-any.whl" "cosmiq-${TAG#v}.tar.gz" | sort)
+          found=$(find dist -mindepth 1 -maxdepth 1 -printf '%f\n' | sort)
+          if [ "$found" != "$expected" ]; then
+            echo "dist/ holds $found, not $expected" >&2
+            exit 1
+          fi
+          echo "$WHEEL_SHA256  dist/cosmiq-${TAG#v}-py3-none-any.whl" | sha256sum --check --strict
       # v1.14.3 (release/v1 on 27 Oct 2026), pinned by commit.
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086

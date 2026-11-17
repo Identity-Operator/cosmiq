@@ -250,7 +250,7 @@ device:
   segment, so it isn't targeted at the device and runs with `spec=cosmiq-ref-1` (its C6) and
   `dt=0.02`;
 - the same model over 4 µs (1,000 cells of the 4 ns clock): 19.31 s a step on a CPU box (EPYC 7402,
-  15 threads) and 10.05 s on an RTX 3090 (torch 2.8.0, cosmiq main 376ebce, 10 Nov 2026). At small
+  15 threads) and 10.05 s on an RTX 3090 (torch 2.8.0, cosmiq main acffc70, 10 Nov 2026). At small
   sizes the emulator's cost is per call and per cell, so long pulses train slowly.
 
 ## Inside a run
@@ -370,7 +370,7 @@ the function caught. The run ends `failed`, exit 2, code `REHEARSAL_UNVERIFIED`,
 
 **What is claimed.** Rehearsal's totals are the site's formula applied to the jobs this run sent
 (tested), and they equal the vQPU pool's stored totals for the same loop (exit E4, passed on 15
-Nov 2026, cosmiq a44cb62 with the site at cdfbfe1). E4 ran a fixed loop of
+Nov 2026, cosmiq 47f2ed4 with the site at cdfbfe1). E4 ran a fixed loop of
 `cq.remote.session("vqpu:cosmiq-ref-1")` jobs twice: once rehearsed (the snapshot fetched from
 the site, nothing sent), once on the site's local stack, where the real vQPU pool ran them. Both
 gave 18 jobs, 636 shots and $\sum$ `projected_seconds` 354.0: a relative difference of 0.0, against

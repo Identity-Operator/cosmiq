@@ -3,8 +3,7 @@
    Every colour is a token of the website's src/app/globals.css (read-only), named in the
    comment: light mode from :root, dark mode from .dark. Sizes and spacing are the website's
    Tailwind classes (the header in src/components/layout/Header.tsx, the footer in Footer.tsx,
-   the legal and lesson pages, the code block in src/components/ui/CodeBlock.tsx). The design
-   note is identity-sdk/notes/docs-ui-design.md. */
+   the legal and lesson pages, the code block in src/components/ui/CodeBlock.tsx). */
 
 /* -- Tokens ---------------------------------------------------------------------------------- */
 

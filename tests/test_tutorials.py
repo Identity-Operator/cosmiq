@@ -1,6 +1,6 @@
 """Every tutorial, docs/tutorials/*.py, and the README's examples run as written: each in a
 fresh interpreter, warnings as errors, the tutorials in their quick mode
-(COSMIQ_TUTORIAL_QUICK=1, docs/dev/stage-3.md). One that imports an extra's package (PennyLane,
+(COSMIQ_TUTORIAL_QUICK=1). One that imports an extra's package (PennyLane,
 Qiskit, or cosmiq.qec) is skipped where that extra isn't installed (the Intel Mac)."""
 
 import os

@@ -130,7 +130,7 @@ jobs:
         # its own check. One exception: main before Stage 3, whose tools predate format 2.
         env:
           BASE: origin/${{ github.base_ref }}
-          BOOTSTRAP: 8fadf005afec8feb410c92ce7a4f7754b7baaea5
+          BOOTSTRAP: 372227a3b3f78817b2d4629e1e09f97e10873145
         run: |
           if [ "$(git rev-parse "$BASE")" = "$BOOTSTRAP" ]; then
             echo "$BASE is main before Stage 3, whose API tools predate format 2: this branch's run, once"
