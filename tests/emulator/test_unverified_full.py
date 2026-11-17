@@ -1,8 +1,8 @@
 """`Emulator(..., unverified=...)` in the full space (Stage 6c-2,
 exits 2a-2f): DM_SIZE, DM_GRAD_SIZE, TRAJ_SIZE, TRAJ_C64 and ENG_CPU warn, run to a result and
 are reported (DM_GRAD_SIZE and TRAJ_SIZE since their memory estimates, which exit M found too
-low, were fixed); strictly each raises exactly as at 040762b (the type and text pinned below,
-which a strict-diff script checks against a 040762b checkout); two codes in one call give one
+low, were fixed); strictly each raises exactly as at a930bf6 (the type and text pinned below,
+which a strict-diff script checks against a a930bf6 checkout); two codes in one call give one
 warning; a front-end hit patched out at its `_api.py` call site still refuses in the engine;
 tested calls are bitwise the same through an unverified emulator; and a hard refusal
 after a bypass says what the call had bypassed.
@@ -72,7 +72,7 @@ STRICT_TEXT: dict[str, tuple[str, str]] = {
         "the CPU (device='cpu')",
     ),
 }
-"""040762b's strict error per cell, type and `str()` (exit 2b). strict_diff.py reads this dict
+"""a930bf6's strict error per cell, type and `str()` (exit 2b). strict_diff.py reads this dict
 from this file, so it stays a literal."""
 
 
@@ -144,7 +144,7 @@ def reported(emulator: Emulator, result: Any, *codes: str) -> None:
 
 
 def strict(call: Callable[[], Any], cell: str) -> Refused:
-    """Exit 2b: the call raises 040762b's error, its type and text, one code."""
+    """Exit 2b: the call raises a930bf6's error, its type and text, one code."""
     kind, text = STRICT_TEXT[cell]
     with pytest.raises(FormatRefusal) as info:
         call()
@@ -159,7 +159,7 @@ def finite(tensor: torch.Tensor | None) -> bool:
     return tensor is not None and bool(torch.isfinite(tensor).all())
 
 
-# --- exit 2a: each code bypassed, and strict as at 040762b ----------------------------------
+# --- exit 2a: each code bypassed, and strict as at a930bf6 ----------------------------------
 
 
 @EXIT_M_HEAVY
@@ -191,7 +191,7 @@ def test_dm_size_runs_every_observable_and_shots() -> None:
 def test_dm_grad_size_runs_and_differentiates_and_vjp_runs() -> None:
     """N = 11 with a gradient, on exit M's 2-cell program (`brief_with_grad`): a finite Ω
     gradient after backward; vjp too. Strictly, the contract's dt = 0.1 calls raise as at
-    040762b."""
+    a930bf6."""
     emulator = Emulator(method="density_matrix", unverified=REASON)
     schedule, omega = brief_with_grad(11)
     result, _ = bypassed(
@@ -382,7 +382,7 @@ def test_off_the_cpu_the_run_and_its_chunks_take_double(monkeypatch: pytest.Monk
     assert finite(omega.grad)
 
 
-# --- exit 2b: strict is 040762b's, with two codes or a later refusal in reach ----------------
+# --- exit 2b: strict is a930bf6's, with two codes or a later refusal in reach ----------------
 
 
 def test_strict_trajectory_keep_state_names_traj_size_alone() -> None:

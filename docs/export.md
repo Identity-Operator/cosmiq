@@ -85,11 +85,11 @@ $\Omega$ and $\Delta$ are in rad/µs. "Mode" is Braket's `local_detuning=`.
     per-ns midpoint samples, cosmiq's own cell midpoints, so each segment's area is exact.
   - Before this, the export wrote Pulser ramps, which reach their end value 1 ns early. That
     encoding took up to 87% of the budget: chain-6's TVD was 8.731691422742046e-4 at cosmiq
-    `0590298`. The results below are after the change.
+    `ff0c0c1`. The results below are after the change.
 
 ## Results (14 Nov 2026)
 
-These were measured on cosmiq `dc3463d`, whose code is this page's head; the commit after it
+These were measured on cosmiq `75b82c2`, whose code is this page's head; the commit after it
 changes this page only. The upstream versions were amazon-braket-default-simulator 1.41.1,
 amazon-braket-schemas 1.32.1.post0, pulser-core and pulser-simulation 1.9.1, and QuTiP 5.3.1,
 on Linux (CPU). The numbers are as the tests wrote them, unrounded.

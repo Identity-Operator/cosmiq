@@ -3,8 +3,9 @@
 # minimum supported versions; Code Studio's exact pins; our exports checked by the upstreams'
 # own schemas and simulators; PennyLane's device suite; the clean-wheel install. Pull requests
 # also run the DCO sign-off, API-removal and release-note checks (CONTRIBUTING.md).
-# Everything but minimum-versions installs the pennylane extra. macOS runs one Python only:
-# the repo is private, and macOS minutes count 10x.
+# Everything but minimum-versions installs the pennylane extra. macOS runs one Python only.
+# Exit M's two N = 13 cells (about 6.4 GB and up to 20 minutes each) run on the release gate's
+# box (tools/check_all.sh sets COSMIQ_EXIT_M=1), not on hosted runners: COSMIQ_EXIT_M=0 here.
 name: CI
 
 on:
@@ -21,6 +22,7 @@ concurrency:
 
 env:
   UV_NO_SYNC: "1"
+  COSMIQ_EXIT_M: "0"
 
 jobs:
   lint:
@@ -130,7 +132,7 @@ jobs:
         # its own check. One exception: main before Stage 3, whose tools predate format 2.
         env:
           BASE: origin/${{ github.base_ref }}
-          BOOTSTRAP: 372227a3b3f78817b2d4629e1e09f97e10873145
+          BOOTSTRAP: 0cb2740c88fcb3e7f1a6e31fdbc31acbda642a62
         run: |
           if [ "$(git rev-parse "$BASE")" = "$BOOTSTRAP" ]; then
             echo "$BASE is main before Stage 3, whose API tools predate format 2: this branch's run, once"

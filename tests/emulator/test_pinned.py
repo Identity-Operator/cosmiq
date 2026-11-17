@@ -1,6 +1,6 @@
 """`noise="device"` and noiseless runs are bitwise what they were before Stage 5a (D58, exit 2):
 the values of `_pinned.runs()` (densities, correlations, standard errors, shots, a gradient
-through the device noise) were computed on main at b7c580a, before any change, on each pinned
+through the device noise) were computed on main at cfea9ec, before any change, on each pinned
 environment. Elsewhere (another torch, another machine) the shots must still match exactly and
 the floats within 1e-12."""
 

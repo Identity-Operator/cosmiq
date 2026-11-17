@@ -1,5 +1,5 @@
 """Exit A12, cross-version (contracts 8.1a, M5): the digital path leaves cosmiq-ref-1 at
-capabilities 2.0.0. The device file and its schema are byte for byte 040762b's, and an analog job
+capabilities 2.0.0. The device file and its schema are byte for byte a930bf6's, and an analog job
 built by this branch passes the box's version check against a spec stamped 2.0.0."""
 
 import hashlib
@@ -17,7 +17,7 @@ GOLDEN = {
     ),
     "schemas/device-1.json": "2a95b79b6e58ba0252834769ba6723614bb44a303733e6c1e758978e1ecd8f2e",
 }
-"""sha256 at 040762b (`git show 040762b:<path> | shasum -a 256`)."""
+"""sha256 at a930bf6 (`git show a930bf6:<path> | shasum -a 256`)."""
 
 
 def test_a12_the_device_file_and_schema_are_99acc36s() -> None:

@@ -1,6 +1,6 @@
 """The runs `test_pinned.py` pins (Stage 5a, D58): `noise="device"` and noiseless runs must
 stay bitwise what they were before `noise="hardware"` existed. Their values were computed on
-main at b7c580a (cosmiq 0.1.0.dev4), before any 5a change, with `python -m
+main at cfea9ec (cosmiq 0.1.0.dev4), before any 5a change, with `python -m
 tests.emulator._pinned` on each pinned environment."""
 
 import hashlib
