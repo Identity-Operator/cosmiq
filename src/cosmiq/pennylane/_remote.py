@@ -165,7 +165,7 @@ class RemoteDevice(EmulatorDevice):
     def setup_execution_config(
         self, config: ExecutionConfig | None = None, circuit: Any = None
     ) -> ExecutionConfig:
-        """The local device's configuration (docs/dev/stage-3.md), without gradient_kwargs:
+        """The local device's configuration, without gradient_kwargs:
         they set shot mode's SPSA, which this device doesn't have yet."""
         config = config or ExecutionConfig()
         if config.gradient_method in ("device", "best") and config.gradient_keyword_arguments:

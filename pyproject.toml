@@ -67,7 +67,7 @@ qec = [
 
 [project.urls]
 Homepage = "https://identityoperator.com"
-Documentation = "https://github.com/Identity-Operator/cosmiq/tree/main/docs"
+Documentation = "https://docs.identityoperator.com/cosmiq/"
 Source = "https://github.com/Identity-Operator/cosmiq"
 Issues = "https://github.com/Identity-Operator/cosmiq/issues"
 Changelog = "https://github.com/Identity-Operator/cosmiq/tree/main/releasenotes/notes"
@@ -144,8 +144,7 @@ constraint-dependencies = ["stevedore<5.10"]
 [tool.hatch.build.targets.wheel]
 packages = ["src/cosmiq"]
 
-# review/ is the Stages 0-2 audit kit and audits/ its results (review/README.md): internal, not
-# part of the package, and kept as run, so they're out of the sdist and of lint.
+# review/ and audits/ are local, internal folders: never part of the package, the sdist or lint.
 [tool.hatch.build.targets.sdist]
 exclude = ["review", "audits"]
 
@@ -195,8 +194,8 @@ pythonpath = ["."]
 addopts = "--disable-socket --allow-unix-socket -ra"
 filterwarnings = ["error"]
 markers = [
-  "gpu: needs CUDA; skipped without it, run on the GPU box (docs/dev/stage-2.md)",
-  "pennylane: needs the pennylane extra; skipped without it (docs/dev/stage-3.md)",
+  "gpu: needs CUDA; skipped without it, run on a GPU box",
+  "pennylane: needs the pennylane extra; skipped without it (docs/pennylane.md)",
   "qiskit: needs the qiskit extra; skipped without it (docs/qiskit.md)",
   "qec: needs the qec extra; skipped without it (docs/qec.md)",
 ]

@@ -1,6 +1,6 @@
-# The versions Code Studio's run image pins (identity-website python-service/requirements.txt,
-# read 25 Oct 2026; notes: code-studio.md §3). cosmiq must install and pass its tests with
-# these. Update this file when Code Studio upgrades (website docs/todo-long.md §8).
+# The versions Code Studio's run image pins (identityoperator.com's Code Studio, read 25 Oct
+# 2026). cosmiq must install and pass its tests with these. Update this file when Code Studio
+# upgrades.
 torch==2.8.0
 pydantic==2.11.4
 pennylane==0.45.1

@@ -6,7 +6,7 @@ through an `Emulator(..., unverified=...)` (Stage 6c-1); `UnverifiedWarning` is 
 call warns.
 
 The front end (`Emulator`, `NoiseModel`, the observables) and the engine (`_engine.evolve`)
-meet at `_contracts.Problem`; docs/dev/stage-2.md has the split.
+meet at `_contracts.Problem`.
 """
 
 from cosmiq._errors import UnverifiedWarning

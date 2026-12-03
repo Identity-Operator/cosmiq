@@ -15,12 +15,12 @@ A tape runs on one state vector from |g…g⟩ (`_executor`). Gradients are the 
 - **shot mode:** SPSA (`cosmiq.gradients.spsa`), with `samples` and `step` from the QNode's
   `gradient_kwargs`, its directions and shots drawn from the device's `seed`.
 
-`setup_execution_config` sets the configuration table of docs/dev/stage-3.md (plan M1), with
-one change: with shots too, `use_device_jacobian_product` is what the QNode asks. A block's
-parameter is a vector, and PennyLane can only contract a Jacobian of scalar parameters, so a
-trainable block always needs the device's VJP (`device_vjp=True`); the compile pipeline
-refuses the paths that would fail or give a wrong gradient. Everything the device can't do is
-refused with a DeviceError that says "not supported".
+`setup_execution_config` sets the device's gradient configuration. With shots too,
+`use_device_jacobian_product` is what the QNode asks: a block's parameter is a vector, and
+PennyLane can only contract a Jacobian of scalar parameters, so a trainable block always
+needs the device's VJP (`device_vjp=True`); the compile pipeline refuses the paths that
+would fail or give a wrong gradient. Everything the device can't do is refused with a
+DeviceError that says "not supported".
 """
 
 import collections
@@ -161,7 +161,7 @@ class EmulatorDevice(Device):
     def setup_execution_config(
         self, config: ExecutionConfig | None = None, circuit: Any = None
     ) -> ExecutionConfig:
-        """The configuration table (docs/dev/stage-3.md): "device" and "best" become the
+        """The gradient configuration: "device" and "best" become the
         device's own gradient, its VJP as the QNode asks, analytic or with shots; PennyLane's
         gradient transforms run on executions."""
         config = config or ExecutionConfig()

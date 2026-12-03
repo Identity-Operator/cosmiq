@@ -38,7 +38,7 @@ from cosmiq.runtime._local import Runtime
 from cosmiq.runtime._remote import RemoteRun
 
 TARGET = "emu:gpu"
-"""The target a sweep runs on: vast.ai GPU boxes (CPU boxes are deferred, D84)."""
+"""The target a sweep runs on: remote GPU boxes (remote CPU boxes aren't offered yet)."""
 MAX_POINTS = 16
 MAX_BOXES = 3
 RATE_WAIT = _http.RETRY_AFTER_MAX
