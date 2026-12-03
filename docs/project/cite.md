@@ -20,5 +20,5 @@ the device and precision it ran on, and whether the call was verified
 ([Claims and limits](../claims/index.md)).
 
 Methods cosmiq implements from the literature cite their sources in their guides, for example
-[the algorithm library](../library.md#where-the-methods-come-from-d5) and
-[QEC](../qec.md).
+[the algorithm library](../library.md#where-the-methods-come-from) and
+[QEC](../qec.md#decoders).

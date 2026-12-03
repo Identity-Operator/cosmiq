@@ -1,7 +1,6 @@
 # Named limits
 
-What cosmiq doesn't do, doesn't claim, or hasn't measured, collected from the guides. Each guide
-has the full list for its part.
+What cosmiq doesn't do, doesn't claim, or hasn't measured, collected from the guides.
 
 ## Everywhere
 
@@ -11,26 +10,26 @@ has the full list for its part.
 - **Only the tested cells run.** Sizes, programs, precisions and devices outside them are
   refused by name ([Refusal codes](refusals.md)). A result that bypassed a refusal
   (`unverified=`) carries no accuracy claim of any kind.
-- **Operating systems.** CI runs on Linux and macOS: Windows has never been tested. The macOS CI
-  job hasn't run since 26 Oct 2026; every merge gate since runs on Linux.
+- **Operating systems.** Tested on Linux at every release; macOS less often; Windows never.
 - **Intel Macs** take PyTorch 2.2 and NumPy 1, on Python 3.11 or 3.12, so the `pennylane`,
   `qiskit` and `qec` extras aren't available there ([Installation](../get-started/install.md)).
 
 ## The emulator
 
 - **CUDA:** no claim that a run on CUDA continues bitwise after a resume
-  ([the runtime](../runtime.md#what-is-claimed-and-what-was-measured)). CUDA execution under
-  `unverified=` was not run, in either space.
+  ([the runtime](runtime-evidence.md#resuming-on-the-cpu)). CUDA execution under `unverified=`
+  was not run, in either space.
 - **The density matrix:** up to 12 atoms forward, 10 with a gradient; complex128, on the CPU.
   **The trajectory gradient:** up to 6 atoms, experimental, its variance not reported.
-- **Memory estimates above the tested sizes** are checked at the measured cells only (exit M);
-  they aren't claimed as bounds for other sizes, batches or cell counts.
+- **Memory estimates above the tested sizes** are checked at the measured cells only; they
+  aren't claimed as bounds for other sizes, batches or cell counts.
 - **`space="blockade"`** shows no error estimate (its self-check failed as a bound). Its 20 ns
-  step error is measured at $N \le 12$, at 18 programs at $N = 16$ and one at $N = 20$, and nowhere else.
-  Time and memory were measured at one cap only (the chain 28 sweep on CUDA).
-- **`space="tensor"`:** 4.8 µm chains at $N = 8$ and 12 ($\chi = 32$) and $N = 16$ ($\chi = 64$), on the CPU,
-  in complex128. $N = 20$, 28 and 32 tripped the truncation guard and are refused; nothing beyond
-  $N = 16$ is claimed. Its codes can't be bypassed in v0.1. No error estimate is shown.
+  step error is measured at $N \le 12$, at 18 programs at $N = 16$ and one at $N = 20$, and
+  nowhere else. Time and memory were measured at one size only (one large chain on a GPU).
+- **`space="tensor"`:** 4.8 µm chains at $N = 8$ and 12 ($\chi = 32$) and $N = 16$
+  ($\chi = 64$), on the CPU, in complex128. $N = 20$, 28 and 32 tripped the truncation guard and
+  are refused; nothing beyond $N = 16$ is claimed. Its codes can't be bypassed in v0.1. No error
+  estimate is shown.
 - **Not built yet:** Krylov gradients, non-diagonal observables, trainable positions, several
   GPUs ([What it doesn't do yet](../emulator.md#what-it-doesnt-do-yet)).
 
@@ -40,22 +39,23 @@ has the full list for its part.
   through the primitives; no error mitigation; no shot noise in the estimator; no CUDA claim.
 - `max_memory=` there is a planning budget, not a bound: the process's peak memory wasn't
   measured ([Sizes, memory and the simulator](../digital.md#sizes-memory-and-the-simulator)).
-- The remote estimator's statistics aren't compared with a reference by any exit
+- The remote estimator's statistics aren't compared with a reference by any test
   ([Remote](../qiskit.md#remote)).
 
 ## The library and QEC
 
 - **No quantum benefit is claimed**, for any method. On NARMA2 the reservoir beats ridge on the
   raw window but loses to simple polynomial baselines, by about a factor of 4. MIS quality is
-  graded only on the dense, full-space emulator ([Not claimed](../library.md#not-claimed)).
+  graded only on the dense, full-space emulator ([the evidence](library-evidence.md)).
 - **QEC:** no persistent loss, no leakage, no qLDPC codes, no BP or OSD decoders; a pure-Python
   decoder; not on the virtual QPU; no novelty claim. Reproducibility only on the same Stim
-  version, machine architecture and SIMD width ([Named limits](../qec.md#named-limits-not-built-not-claimed)).
+  version, machine architecture and SIMD width ([the evidence](qec-evidence.md)).
 
 ## Exports
 
-- Noise off only, $N \le 6$, and the corpus of 12 programs only. On Braket's local simulator a step
-  edge can take effect one step late ([Limits](../export.md#limits)).
+- No noise, $N \le 6$, and the set of 12 tested programs only. On Braket's local simulator a
+  sudden change can take effect one step late
+  ([the evidence](export-evidence.md#brakets-late-step)).
 
 ## PennyLane
 
@@ -65,9 +65,33 @@ has the full list for its part.
 
 ## Runs and remote jobs
 
-- **Rehearsals** model only some of the site's submit rules, and none of its queue waits,
+- **Remote jobs and remote runs aren't open to the public yet.** `cq.remote.local()` and
+  `train.local` run the same code on your machine.
+- **Practice runs** model only some of the site's submit rules, and none of its queue waits,
   maintenance windows or target status. CUDA is untested there.
-- **Sweeps** were tested against in-process fake sites only, not on real boxes.
+- **Sweeps** were tested against simulated sites only, not on real boxes.
 - **A remote run** whose box dies is declared lost within about 160 s; a site outage longer than
   the run's last 30 s at its end leaves it `failed` with `RESULT_MISSING`
-  ([Limits, named](../runtime.md#limits-named)).
+  ([the runtime reference](../reference/runtime.md#named-limits)).
+
+The size limits of a remote job:
+
+| Limit | Value |
+| --- | --- |
+| A job | 1 MiB of canonical JSON |
+| Rows per job | 4,096 |
+| A result | 8 MiB inline (`too_large` above) |
+| Shots | $10^6$ per row, $10^7$ per job |
+| A job's run time | the session's `max_minutes`, at most 24 hours |
+| A virtual QPU job | at most 256 rows, 1 to 1,000 shots a row, and 100,000 shots in all (shots $\times$ rows) |
+| Results | kept 24 hours after they are first fetched |
+
+And of a run's package and state:
+
+| Limit | Value |
+| --- | --- |
+| `cfg` | JSON, at most 64 KiB |
+| The package | at most 2,000 files, 64 MiB unpacked and 16 MiB compressed |
+| A checkpoint | at most 32 MiB |
+| An event | at most 4 KiB; after 20,000 events the rest are dropped |
+| A sweep | 1 to 16 points, on 1 to 3 boxes at once |
