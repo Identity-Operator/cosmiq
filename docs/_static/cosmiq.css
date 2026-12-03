@@ -2438,6 +2438,13 @@ html body button.btn.version-switcher__button::after {
   vertical-align: middle;
   width: 0.875rem;
 }
+/* The version button lines its chevron up as "More" does (a flex row, centred, the same gap):
+   inline, `vertical-align: middle` sat it 1.25px below "v0.1", whose digits are cap height. */
+html body button.btn.version-switcher__button {
+  align-items: center;
+  display: inline-flex;
+  gap: 0.25rem;
+}
 .bd-header ul.navbar-nav > li.nav-item.dropdown > .dropdown-toggle[aria-expanded="true"]::after,
 html body button.btn.version-switcher__button[aria-expanded="true"]::after { transform: rotate(180deg); }
 .version-switcher__button .caret { display: none !important; }
