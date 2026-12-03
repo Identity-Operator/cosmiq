@@ -1,21 +1,21 @@
 # Using cosmiq
 
-One guide per topic: what each part does, how to use it, what it refuses, and what was tested.
-Each links into the [API reference](api/index.md).
+What each part of cosmiq does and how to use it, one guide per topic. Each guide links into the
+[API reference](api/index.md); tested limits are on [Claims and limits](claims/index.md).
 
 | Guide | What it covers |
 | --- | --- |
-| [Quickstart](quickstart.md) | programs, devices, rounding onto the device's grid, and the checks |
+| [Quickstart](quickstart.md) | building a program, checking it against a device, saving and exporting it |
 | [Conventions](conventions.md) | the Hamiltonian, the signs, the units, positions and the bit order |
-| [The emulator](emulator.md) | observables, shots, noise, gradients, the blockade and tensor spaces, unverified mode, memory |
-| [The digital path](digital.md) | the digital profile, gates and timing, noise, sizes and refusals |
-| [Qiskit on cosmiq](qiskit.md) | `target`, `SamplerV2` and `EstimatorV2`, locally and remotely |
-| [PennyLane](pennylane.md) | the devices and `RydbergEvolution`, gradients, what the device refuses |
+| [The emulator](emulator.md) | simulating programs: measurements, shots, noise, gradients, and faster methods for larger systems |
+| [The digital path](digital.md) | gate-based circuits on a device's atoms: the gates, how long they take and the noise they add |
+| [Qiskit on cosmiq](qiskit.md) | Qiskit circuits on a cosmiq device, with `SamplerV2` and `EstimatorV2` |
+| [PennyLane](pennylane.md) | laser pulses inside PennyLane circuits, trained with PyTorch |
 | [The algorithm library](library.md) | graphs, maximum independent sets, the reservoir, IQP circuits and kernels |
-| [QEC with atom loss](qec.md) | codes, noise, the decoders, plug-ins, and what was tested |
-| [Export conformance](export.md) | the Braket and Pulser exports, checked on their own simulators |
-| [Remote jobs](remote.md) | sessions, `local()`, the virtual QPU, receipts, limits and formats |
-| [The runtime](runtime.md) | runs, checkpoints and resume, rehearsals, remote runs and sweeps |
+| [QEC with atom loss](qec.md) | error-correcting codes, their noise, and decoders that use atom loss |
+| [Export conformance](export.md) | exporting programs to Amazon Braket and Pulser, and how the exports are checked |
+| [Remote jobs](remote.md) | running jobs remotely, `cq.remote.local()`, the virtual QPU and receipts |
+| [The runtime](runtime.md) | long training runs: checkpoints and resume, rehearsals and parameter sweeps |
 
 ```{toctree}
 :hidden:

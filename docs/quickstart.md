@@ -1,16 +1,16 @@
 # Quickstart
 
-cosmiq describes analog programs for neutral atoms: where the atoms are, what the lasers do
-over time, and which numbers are trainable. It checks a program against a device, and saves
-or exports it. A program is a PyTorch module, so its parameters train like any other.
+A cosmiq program describes what happens on a neutral-atom device: where the atoms sit, what
+the lasers do over time, and which settings are learned. cosmiq checks the program against a
+device, and saves or exports it. A program is a PyTorch module, so its settings train like any
+other model's.
 
 ```bash
 pip install cosmiq
 ```
 
-Plain numbers mean µs, µm and rad/µs. The multipliers in `cosmiq.units` convert into them:
-`1.5 * MHz` is $2\pi \cdot 1.5\,\mathrm{rad/\mu s}$. [Conventions](conventions.md) has the Hamiltonian, the signs and
-the units in full.
+Times are in µs and distances in µm. Write frequencies with `MHz` from `cosmiq.units`, as in
+`1.5 * MHz`. [Conventions](conventions.md) has the Hamiltonian, the signs and the units in full.
 
 ## A first program
 
@@ -44,18 +44,24 @@ cq.export.to_braket_ahs(schedule)  # Braket AHS program (dict, SI units)
 
 What each step does:
 
-- **`cq.Register.chain(6, spacing=6.1 * um)`**: six atoms in a line, centred on the beam axis.
-- **`drive()`** builds the laser drive from the parameters. It's plain Python and runs on every
-  call, so a debugger can stop inside it.
-- **`cq.pwl(times, values)`** is piecewise-linear through its breakpoints. Times are fixed
-  numbers starting at 0; values may be numbers or tensors.
-- **`to_target("cosmiq-ref-1")`** binds the device; `program.target` is its spec. It rounds the
-  register onto the device's 0.05 µm position grid and checks it at once (atom count, field of
-  view, spacing). Because `drive()` takes no inputs, it also runs one trial evaluation and
-  checks the drive.
-- **`program()`** evaluates the drive into a `Schedule`. A targeted program also rounds it onto
-  the device's grid (4 ns clock, value resolutions) and checks every rule. Rounding keeps
-  gradients: it's straight-through.
+- **`cq.Register.chain(6, spacing=6.1 * um)`**: six atoms in a line, centred on the beam.
+- **`drive()`** builds the laser pulse from the parameters. It's plain Python and runs on every
+  call, so you can step through it in a debugger.
+- **`cq.pwl(times, values)`** is a piecewise-linear shape through its breakpoints. Times are
+  fixed numbers starting at 0; values may be numbers or tensors.
+- **`to_target("cosmiq-ref-1")`** picks the device and checks the atom positions now: how many
+  atoms there are, whether they fit in the device's window, and how far apart they are. This
+  `drive()` takes no inputs, so the pulse is checked now too.
+- **`program()`** builds the schedule: the pulse, as concrete values. It rounds the pulse to
+  what the device can play and checks it. Gradients flow through the rounding, and the values
+  are PyTorch tensors.
+- **`cq.formats.dumps(schedule)`** saves the schedule as JSON, and `cq.export.to_pulser` and
+  `cq.export.to_braket_ahs` export it for Pulser and Amazon Braket.
+
+For small programs, `cq.program(register, drive_fn, params)` is the short form: give it the
+register, a function from a dict of parameters to the drive, and the starting values, and it
+makes the same kind of module, with no class to write. [Emulating a program](#emulating-a-program)
+below uses it.
 
 `print(schedule)` shows the register and each channel's breakpoints. A `*` marks values that
 depend on parameters or inputs:
@@ -86,10 +92,9 @@ phase (pwc, rad):
 
 ## When a program breaks a rule
 
-Nothing is clipped or fixed silently. A program that breaks a device rule raises
-`cq.ConstraintError`, which lists every violation: the rule, the device field that sets the
-limit, where it happened, the value and the limit (in rad/µs and MHz), and a fix. It also names
-the parameters behind the bad value:
+Nothing is clipped or fixed silently. A program that breaks one of the device's limits raises
+`cq.ConstraintError`, which lists every problem: which limit, where in the program, the value
+and the limit, and how to fix it. It also names the parameters behind the bad value:
 
 ```python
 too_strong = Sweep()
@@ -102,13 +107,13 @@ except cq.ConstraintError as error:
     print(error.violations[0].parameters)  # ('omega',)
 ```
 
-The names come from autograd. Under `torch.no_grad()`, or with frozen parameters, they read
+The names come from autograd, so under `torch.no_grad()`, or with frozen parameters, they read
 "unknown (evaluated without autograd)".
 
 ## Gradients
 
-Schedule values are float64 tensors, shaped [B, K] per channel. Gradients flow from them back
-to the parameters, so any differentiable function of the schedule trains the program:
+Schedule values are PyTorch tensors, and gradients flow from them back to the parameters, so
+any differentiable function of the schedule trains the program:
 
 ```python
 samples = schedule.sample()  # the midpoint of every 4 ns cell of the device's clock
@@ -119,8 +124,8 @@ print(program.omega.grad)
 
 ## Data inputs and batches
 
-`drive()` may take inputs. The batch axis then comes from the data, and `program(x)` works in
-`nn.Sequential` and with `torch.func.functional_call`:
+`drive()` may take inputs, such as a batch of features. The batch then comes from the data,
+and `program(x)` works inside `nn.Sequential` and with `torch.func.functional_call`:
 
 ```python
 class Encode(cq.AnalogProgram):
@@ -144,9 +149,9 @@ print(batch.batch_size)  # 3
 
 ## Keeping a parameter inside the device's limits
 
-`cq.bounded` keeps a value inside its limits with a sigmoid. A `"device"` limit is read from the
-target when the program is targeted, and moved onto the device's grid, so rounding the value can
-never push it over the limit:
+`cq.bounded` keeps a parameter inside a range, so no training step can push it out. With
+`high="device"`, the limit is read from the device when the program is targeted, and set to the
+largest value the device can play under it:
 
 ```python
 class Safe(cq.AnalogProgram):
@@ -169,16 +174,15 @@ safe = Safe().to_target("cosmiq-ref-1")
 print(safe.omega.high)  # 15.079: the largest 1e-3 step inside 2π·2.4 MHz
 ```
 
-Without `bounded`, a value very close to a limit can still cross it when it's rounded to the
-device's resolution. That's reported as a violation caused by rounding, never clamped. The limit
-itself can be such a value: `2.4 * MHz`, exactly cosmiq-ref-1's $\Omega$ maximum, rounds to 15.080 and
-fails R6, so the largest $\Omega$ to play there is 15.079.
+Without `bounded`, a value right at a limit can cross it once rounded to what the device can
+play. That's reported, never clamped, and the error names the largest value that fits. On
+`cosmiq-ref-1`, `2.4 * MHz` is exactly the amplitude limit, yet it fails once rounded; 15.079
+rad/µs is the largest amplitude that fits.
 
 ## Without a device
 
-An untargeted program runs the structural checks only: shapes, finite values, times that start
-at 0 and increase, waveform classes, and channels that end together. Use `cq.pad_to` to extend
-a shorter channel:
+A program with no device gets only the basic checks: shapes, finite values, times that start
+at 0 and increase, and channels that end together. `cq.pad_to` extends a shorter channel:
 
 ```python
 short = cq.constant(2.0 * us, 0.0)
@@ -187,8 +191,8 @@ padded = cq.pad_to(short, 3.0 * us)  # holds the last value until 3 µs
 
 ## Emulating a program
 
-`cosmiq.emulator` runs a targeted program on a simulated device and measures it. Expectation
-values are float64 tensors, differentiable back to the program's parameters:
+`cq.Emulator` simulates a targeted program and measures it. Its results are tensors you can
+differentiate back to the program's parameters:
 
 ```python
 from cosmiq.emulator import correlation, density
@@ -214,9 +218,11 @@ shots = emulator.run(triple(), shots=100, seed=7).shots  # one cq.results.Shots 
 print(shots[0].labels.shape)  # (100, 3)
 ```
 
-- **`noise="device"`** draws the target's calibrated noise: empty sites, preparation and readout
-  errors, laser and thermal fluctuations. `noise=None`, the default, is ideal.
-- **`result.report`** says how the run was done: the method, the error estimate, the noise used
-  and left out, the seed, and after `backward()` the adjoint's certificate.
-- [The emulator](emulator.md) has the rest: shots and samples-only mode, `nn.Sequential`,
-  server-side gradients (`vjp`), the noise model, devices and memory.
+- **`noise="device"`** adds the device's own noise: empty sites, preparation and readout errors,
+  and laser and thermal fluctuations. The default, `noise=None`, is noise-free.
+- **`result.report`** says how the run was done: the method, its error estimate, the noise used
+  and the seed.
+- [The emulator](emulator.md) has the rest: shots, noise, gradients, larger systems and memory.
+
+What was tested, and the sizes each part is claimed for, are on
+[Claims and limits](claims/index.md).
