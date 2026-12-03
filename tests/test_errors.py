@@ -7,6 +7,8 @@ import re
 from pathlib import Path
 
 import pytest
+from tools.refusal_table import END, REFUSES, START, missing, render
+from tools.refusal_table import main as refusal_table_main
 
 import cosmiq as cq
 from cosmiq import CapabilityError, FormatError
@@ -182,7 +184,8 @@ ALTERNATIVES = {
     "TN_PATH": "Emulator(space='tensor') here",
 }
 """contracts C3's alternative per hard code, as the fix names it."""
-DOCS = Path(__file__).resolve().parent.parent / "docs" / "emulator.md"
+DOCS = Path(__file__).resolve().parent.parent / "docs"
+"""The docs site's sources: docs/claims/refusals.md renders the refusal table at each build."""
 
 
 # --- the registry (contracts C4's registry tests) --------------------------------------------
@@ -245,8 +248,9 @@ def test_the_raised_types_are_the_sites_old_ones() -> None:
 
 
 def docs_table() -> dict[str, tuple[str, str]]:
-    """The "Unverified mode" table in docs/emulator.md: code -> (kind, bypassable)."""
-    text = DOCS.read_text(encoding="utf-8")
+    """The table docs/claims/refusals.md renders (tools/refusal_table.py's, from the registry):
+    code -> (kind, bypassable)."""
+    text = render()
     start = text.index("<!-- refusal table")
     end = text.index("<!-- end refusal table -->")
     rows = {}
@@ -260,6 +264,7 @@ def docs_table() -> dict[str, tuple[str, str]]:
 def test_the_docs_table_is_the_registry() -> None:
     rows = docs_table()
     assert set(rows) == set(REFUSALS)
+    assert list(rows) == list(REFUSALS)  # one row per code, in the registry's order
     for code, (kind, bypassable) in rows.items():
         refusal = REFUSALS[code]
         assert kind == refusal.kind, code
@@ -267,6 +272,36 @@ def test_the_docs_table_is_the_registry() -> None:
             assert bypassable == HELD_TEXT[refusal.held], code
         else:
             assert bypassable == ("yes" if refusal.bypassable else "no"), code
+
+
+def test_every_code_has_its_words_and_the_tool_prints_the_table(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert set(REFUSES) == set(REFUSALS)
+    assert missing() == []
+    assert refusal_table_main([]) == 0
+    assert capsys.readouterr().out == render() + "\n"
+
+
+def test_the_refusals_page_renders_the_table_and_no_page_copies_it() -> None:
+    """The table lives in one place: refusals.md renders it from the registry at each build, and
+    no page carries a hand-kept copy that could go stale."""
+    page = (DOCS / "claims" / "refusals.md").read_text(encoding="utf-8")
+    assert "```{cosmiq-refusal-table}" in page
+    for path in sorted(DOCS.rglob("*.md")):
+        assert START not in path.read_text(encoding="utf-8"), path
+
+
+def test_the_table_reads_in_plain_words() -> None:
+    """No project-internal reference (plan stages, decision or rule numbers, test-round names,
+    private files) reaches the rendered table."""
+    internal = re.compile(
+        r"\bround \d|\bcontracts\b|\bStage\b|\b[Dd]\d{2,3}\b|\bexits?\b|\.py\b|lead's|"
+        r"\bP\d\b|\bQ\d\b|\b[56]c\b"
+    )
+    for row in render().splitlines():
+        if row not in (START, END):  # the markers name the tool that renders the table
+            assert not internal.search(row), row
 
 
 # --- the lines and the errors (contracts C1) -------------------------------------------------
