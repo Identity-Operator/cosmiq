@@ -2516,3 +2516,61 @@ html body .io-page-bar button.secondary-toggle { margin-left: auto; }
 @media (min-width: 1200px) {
   html body .io-page-bar { display: none; }
 }
+
+/* The "On this page" drawer (below 1200px) matches the "Contents" drawer (the founder's review,
+   3 Dec): the same canvas and padding, its links at the left nav's size, colour, padding and
+   hover, no rail and no indent, and its title as the nav's small caption. The desktop column,
+   from 1200px, keeps its own style. */
+@media (max-width: 1199.98px) {
+  html body #pst-secondary-sidebar-modal {
+    background: var(--io-canvas);
+    padding: 1.25rem;
+  }
+  html body #pst-secondary-sidebar-modal .bd-sidebar-secondary {
+    background: transparent;
+    border: 0 !important;
+    min-width: 0 !important;
+    padding: 0 !important;
+    width: auto !important;
+  }
+  html body #pst-secondary-sidebar-modal .tocsection.onthispage {
+    border: 0;
+    color: var(--io-fg-muted);
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0.025em;
+    margin: 0 0 0.375rem;
+    padding: 0 0.5rem;
+    text-transform: uppercase;
+  }
+  html body #pst-secondary-sidebar-modal .section-nav,
+  html body #pst-secondary-sidebar-modal .section-nav ul,
+  html body #pst-secondary-sidebar-modal .toc-entry {
+    border: 0 !important;
+    list-style: none;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+  html body #pst-secondary-sidebar-modal .toc-entry > .nav-link {
+    border: 0 !important;
+    border-radius: 0.375rem;
+    box-shadow: none !important;
+    color: var(--io-fg-secondary);
+    display: block;
+    font-size: 0.875rem;
+    font-weight: 400;
+    line-height: 1.25rem;
+    margin: 0 !important;
+    padding: 0.375rem 0.5rem !important;
+    text-decoration: none;
+  }
+  html body #pst-secondary-sidebar-modal .toc-entry > .nav-link:hover {
+    background: var(--io-raised);
+    color: var(--io-fg);
+  }
+  html body #pst-secondary-sidebar-modal .toc-entry > .nav-link.active {
+    background: transparent;
+    color: var(--io-primary);
+    font-weight: 500;
+  }
+}
