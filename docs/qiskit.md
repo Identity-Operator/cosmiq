@@ -31,7 +31,7 @@ An expectation value of the same circuit, with the estimator:
 from qiskit.quantum_info import SparsePauliOp
 
 qc_e = transpile(qc.remove_final_measurements(inplace=False), target=tgt)
-zz = SparsePauliOp("ZZII").apply_layout(qc_e.layout)  # Z on qubits 2 and 3, mapped through the layout
+zz = SparsePauliOp("ZZII").apply_layout(qc_e.layout)  # Z on qubits 2 and 3, through the layout
 evs = EstimatorV2(device="cosmiq-ref-1", register=reg).run([(qc_e, zz)]).result()[0].data.evs
 ```
 
