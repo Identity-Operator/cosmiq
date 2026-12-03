@@ -121,9 +121,9 @@ HARD_KINDS: frozenset[str] = frozenset({"NOT_IMPLEMENTED", "INVALID", "LIMIT", "
 CODE_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]{2,40}$")
 NOT_BYPASSABLE = "not bypassable by unverified="
 """The last line of an error raised through an unverified emulator: the codes it can't open."""
-TENSOR_HELD = "no escape hatch for space='tensor' in v0.1"
+TENSOR_HELD = "space='tensor' has no unverified= bypass in v0.1"
 """Why space="tensor"'s untested codes (TN_SIZE, TN_GRAD, TN_BOND, TN_DT) are held hard
-(Stage 8.2, contracts B2; the lead's ruling, 14 Nov)."""
+(Stage 8.2, contracts B2)."""
 
 
 @dataclass(frozen=True)
@@ -177,23 +177,27 @@ _TABLE: tuple[Refusal, ...] = (
         "BLK_BAND",
         "NOT_IMPLEMENTED",
         "this register of {n} atoms (nearest neighbours {nearest:.3f} µm; the {low}-{high} µm "
-        "band is refused (round 5's P4)) isn't a tested shape: {tested}, every atom within "
-        "{tolerance} µm, row by row; rotated or reflected registers don't match",
+        "band is refused, as testing found its largest errors there) isn't a tested shape: "
+        "{tested}, every atom within {tolerance} µm, row by row; rotated or reflected registers "
+        "don't match",
         CapabilityError,
-        record=(
-            "round 5's feasibility test P4: the largest feature errors anywhere (6.9e-5, 3.2e-4, "
-            "0.0096 in its records), cause unknown"
-        ),
+        record="testing found its largest errors in this band, cause unknown",
     ),
     Refusal(
         "BLK_SIZE",
         "UNTESTED",
         "{subject}: {why}",
         CapabilityError,
-        record="the envelope's CELLS (_blockade_envelope.py)",
+        record="the tested sizes are listed in Claims and limits",
     ),
     Refusal("BLK_CELL", "UNTESTED", "{label}: {why}", CapabilityError),
-    Refusal("BLK_UNRUN", "UNTESTED", "{label} is refused: {reason}", CapabilityError, record="D66"),
+    Refusal(
+        "BLK_UNRUN",
+        "UNTESTED",
+        "{label} is refused: {reason}",
+        CapabilityError,
+        record="not run, so no evidence either way",
+    ),
     Refusal(
         "BLK_FAILED",
         "FAILED",
@@ -201,7 +205,7 @@ _TABLE: tuple[Refusal, ...] = (
         CapabilityError,
         measured=1.0022708198137997e-3,
         rule=1e-3,
-        record="D66 (exit B3.3)",
+        record="compared with the full space on the device's 4 ns clock",
     ),
     Refusal(
         "BLK_C64",
@@ -227,7 +231,7 @@ _TABLE: tuple[Refusal, ...] = (
     Refusal(
         "BLK_GRAD_CLASS",
         "UNTESTED",
-        "gradients in space='blockade' are tested only on round 4's gradient layout (class f), "
+        "gradients in space='blockade' are tested only on one gradient layout (class f), "
         "not on {cls}; fix: detach the program's parameters, or use the class f layout",
         CapabilityError,
     ),
@@ -256,7 +260,7 @@ _TABLE: tuple[Refusal, ...] = (
         "NOT_IMPLEMENTED",
         "{where}{why}",
         CapabilityError,
-        alternative="space='full' (other programs are beyond 6c's scope)",
+        alternative="space='full' (other programs would need rules nobody has designed or tested)",
     ),
     Refusal("BLK_STEP", "NOT_IMPLEMENTED", "{where}{why}", CapabilityError, alternative=_ELSEWHERE),
     Refusal(
@@ -264,7 +268,7 @@ _TABLE: tuple[Refusal, ...] = (
         "NOT_IMPLEMENTED",
         "{where}a local detuning makes a feature program: {why}",
         CapabilityError,
-        alternative="space='full' (D66)",
+        alternative="space='full' (no cosmiq program matches a tested feature program)",
     ),
     Refusal(
         "BLK_GRAD_PHASE",
@@ -281,7 +285,7 @@ _TABLE: tuple[Refusal, ...] = (
         "readout errors",
         CapabilityError,
         alternative="detach the readout errors",
-        record="kept hard conservatively (contracts C3, m3): reclassifying needs a test",
+        record="kept refused until a test covers it",
     ),
     Refusal(
         "BLK_C64_OMEGA_GRAD",
@@ -297,7 +301,7 @@ _TABLE: tuple[Refusal, ...] = (
         "projector(...) only (diagonal() weights weren't tested)",
         CapabilityError,
         alternative="weight probabilities() yourself",
-        record="kept hard conservatively (contracts C3, m3): reclassifying needs a test",
+        record="kept refused until a test covers it",
     ),
     Refusal(
         "BLK_SAMPLES_ONLY",
@@ -333,7 +337,7 @@ _TABLE: tuple[Refusal, ...] = (
     Refusal(
         "BLK_MPS",
         "NOT_IMPLEMENTED",
-        "the emulator doesn't run on 'mps': it has no complex128 (plan §4.7)",
+        "the emulator doesn't run on 'mps': it has no complex128",
         FormatError,
         alternative="device='cpu' or 'cuda'",
     ),
@@ -348,18 +352,18 @@ _TABLE: tuple[Refusal, ...] = (
         "BLK_REGIME",
         "INVALID",
         "{where}the regime check fails: min G/(Ω·w) = {gap:.4g} < κ = {kappa:g} (G = V - "
-        "max(Δ + local detuning) on a blockade edge); below κ, measured errors reached 0.44 "
-        "(round 4 Q2); the check is necessary, not sufficient (ud9)",
+        "max(Δ + local detuning) on a blockade edge); below κ, measured errors reached 0.44; "
+        "passing the check is necessary, not sufficient",
         CapabilityError,
         alternative="a lower Ω or Δ, or space='full'",
-        record="round 4's feasibility test Q2",
+        record="below κ, testing measured errors up to 0.44",
     ),
     Refusal(
         "BLK_JUMP",
         "INVALID",
         "{where}the phase step of {step:+.4g} rad fails the jump rule: leakage {leak:.3g} > "
         "{limit:g} on a blockade edge (the subspace drops the leaked norm, 2.5e-3 to 7.3e-3 in "
-        "round 3; the rule caps its estimate: a design rule, not a measured break)",
+        "testing; the rule caps its estimate: a design rule, not a measured break)",
         CapabilityError,
         alternative="a smaller step, or space='full'",
     ),
@@ -448,8 +452,9 @@ _TABLE: tuple[Refusal, ...] = (
         "TRAJ_DEFERRAL",
         "NOT_IMPLEMENTED",
         "gradient='trajectory': a trajectory was due a jump with nothing in r (it keeps its "
-        "clock, 5a's deferral rule), whose probability the replay doesn't model; this run is "
-        "refused (a measure-zero event for a state that depends on the parameters)",
+        "clock for a later cell: the deferral rule), whose probability the replay doesn't "
+        "model; this run is refused (a measure-zero event for a state that depends on the "
+        "parameters)",
         FormatError,
     ),
     Refusal(
@@ -478,7 +483,7 @@ _TABLE: tuple[Refusal, ...] = (
     Refusal(
         "API_MPS",
         "NOT_IMPLEMENTED",
-        "the emulator doesn't run on 'mps': it has no complex128 (plan §4.7)",
+        "the emulator doesn't run on 'mps': it has no complex128",
         FormatError,
         alternative="device='cpu' or 'cuda'",
     ),
@@ -547,11 +552,11 @@ _TABLE: tuple[Refusal, ...] = (
     Refusal(
         "TN_SIZE",
         "UNTESTED",
-        "space='tensor' runs only the chain lengths its exits tested ({tested}); this chain has "
+        "space='tensor' runs only the chain lengths that were tested ({tested}); this chain has "
         "{n} atoms",
         CapabilityError,
         held=TENSOR_HELD,
-        record="the cells table (_tensor_cells.py)",
+        record="the tested lengths are listed in Claims and limits",
     ),
     Refusal("TN_PROGRAM", "NOT_IMPLEMENTED", "{where}{why}", CapabilityError),
     Refusal(
@@ -649,7 +654,7 @@ _TABLE: tuple[Refusal, ...] = (
         "DIGITAL_SIZE",
         "LIMIT",
         "{n} qubits: the digital path runs at most {limit} (every size from 1 to {limit} is "
-        "tested, exit A1)",
+        "tested)",
         CapabilityError,
         alternative="a register of at most 16 atoms",
     ),
@@ -711,7 +716,7 @@ _TABLE: tuple[Refusal, ...] = (
     Refusal(
         "LIB_SIZE",
         "LIMIT",
-        "{what} on {n} vertices: the exact enumeration runs at most {limit} (exit L4)",
+        "{what} on {n} vertices: the exact enumeration runs at most {limit}",
         CapabilityError,
         alternative="a graph of at most 24 vertices",
     ),
@@ -735,7 +740,7 @@ _TABLE: tuple[Refusal, ...] = (
         "QEC_DISTANCE",
         "LIMIT",
         "{name} at d={d}, rounds={rounds}: the built-in codes are tested at d = 3 and 5 with "
-        "rounds = d only (exits Q1-Q4)",
+        "rounds = d only",
         CapabilityError,
         alternative="d=3 or d=5, with rounds = d",
     ),
