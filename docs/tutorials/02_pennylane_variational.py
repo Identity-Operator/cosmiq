@@ -14,8 +14,8 @@
 # 3. estimate the same gradient the way hardware would have to, from shots (SPSA).
 #
 # It needs the extra: `pip install "cosmiq[pennylane]"`. Run it with
-# `python docs/tutorials/02_pennylane_variational.py`; `COSMIQ_TUTORIAL_QUICK=1` shrinks it to a
-# few seconds (CI runs it so: tests/test_tutorials.py).
+# `python docs/tutorials/02_pennylane_variational.py`; `COSMIQ_TUTORIAL_QUICK=1` gives a quick
+# version, which runs in a few seconds.
 
 # %%
 import os
@@ -36,9 +36,10 @@ OMEGA_MAX = 15.0  # rad/µs: inside cosmiq-ref-1's 15.079, on its 0.001 rad/µs 
 # %% [markdown]
 # ## 1. The block
 #
-# Its drive_fn takes cosmiq's named parameters, as a cq.program's function does. PennyLane owns
-# the values: one tensor, in `names` order. $\Omega$ goes through a sigmoid, so no training step can
-# take it past the device's maximum; the detuning sweeps between two values.
+# Its drive_fn, the function that builds the laser drive from the block's parameters, takes
+# cosmiq's named parameters, as a cq.program's function does. PennyLane owns the values: one
+# tensor, in `names` order. $\Omega$ goes through a sigmoid, so no training step can take it past
+# the device's maximum; the detuning sweeps between two values.
 
 # %%
 register = cq.Register.chain(ATOMS, spacing=6.1 * um)

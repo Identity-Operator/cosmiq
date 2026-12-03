@@ -13,9 +13,8 @@
 # 5. see a circuit the device can't run refused, then transpiled so it can.
 #
 # It needs the extra: `pip install "cosmiq[qiskit]"`. Run it with
-# `python docs/tutorials/05_qiskit_digital.py`; `COSMIQ_TUTORIAL_QUICK=1` shrinks it to a few
-# seconds (CI runs it so: tests/test_tutorials.py). docs/qiskit.md and docs/digital.md have the
-# details.
+# `python docs/tutorials/05_qiskit_digital.py`; `COSMIQ_TUTORIAL_QUICK=1` gives a quick version,
+# which runs in a few seconds. docs/qiskit.md and docs/digital.md have the details.
 
 # %%
 import os

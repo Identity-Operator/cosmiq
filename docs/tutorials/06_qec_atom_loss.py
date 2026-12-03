@@ -9,12 +9,12 @@
 # 1. build a repetition-code memory experiment, with loss on every qubit in every round;
 # 2. sample it, and check the heralds against the loss rate;
 # 3. decode the same shots twice, blind to the heralds and using them, and compare the two
-#    decoders with McNemar's test;
+#    decoders;
 # 4. map a device's rates onto the noise: a modelling choice.
 #
 # It needs the extra: `pip install "cosmiq[qec]"` (Stim and networkx). Run it with
-# `python docs/tutorials/06_qec_atom_loss.py`; `COSMIQ_TUTORIAL_QUICK=1` shrinks it to a few
-# seconds (CI runs it so: tests/test_tutorials.py). docs/qec.md has the details.
+# `python docs/tutorials/06_qec_atom_loss.py`; `COSMIQ_TUTORIAL_QUICK=1` gives a quick version,
+# which runs in a few seconds. docs/qec.md has the details.
 
 # %%
 import math
@@ -35,7 +35,7 @@ SEED = 1
 # ## 1. The code, and where atoms can be lost
 #
 # Stim's repetition-code memory circuit at distance $d = 3$, with $d$ rounds of stabiliser
-# measurements (the tested sizes are $d = 3$ and $5$, with $d$ rounds). `qec.Noise` sets
+# measurements (the tested sizes are on the Claims and limits page). `qec.Noise` sets
 # depolarising noise $p$ after every Clifford gate (and, by default, the same $p$ for readout,
 # reset and idle errors), and a heralded erasure with probability $p_\mathrm{loss}$ on every qubit
 # in every round: on the data qubits as the round starts, on the ancillas just before they are
@@ -67,7 +67,7 @@ assert NOISE.p_measure == NOISE.p_reset == NOISE.p_idle == NOISE.p
 # \sigma = \sqrt{L\,p_\mathrm{loss}\,(1 - p_\mathrm{loss}) / S}.
 # $$
 #
-# We check the count within $4\sigma$ of $L\,p_\mathrm{loss}$, as exit Q4 does.
+# We check the count within $4\sigma$ of $L\,p_\mathrm{loss}$.
 
 # %%
 blind = qec.memory_experiment(
@@ -97,15 +97,10 @@ assert abs(heralds - expected) <= 4 * sigma
 # A shot fails when the decoder's predicted logical flip is wrong. On the same shots, only the
 # shots where exactly one decoder fails tell the two apart: $b$ where only the loss-blind one
 # fails, $c$ where only the loss-aware one does. McNemar's exact one-sided test asks how likely $b$
-# or more of those $n = b + c$ shots would be if the decoders were equally good:
+# or more of those $n = b + c$ shots would be if the decoders were equally good.
 #
-# $$
-# p = \frac{1}{2^{n}} \sum_{k=b}^{n} \binom{n}{k}.
-# $$
-#
-# Exit Q2 graded eight cells at $p = 10^{-3}$ with this test at 99%, and the loss-aware decoder
-# won all eight; this code, distance and loss rate is one of them (docs/qec.md, and the Claims
-# and limits page). Here we apply the same test to our own shots.
+# cosmiq's own tests found the loss-aware decoder better in every case they graded, including
+# this one (the Claims and limits page). Here we apply the same test to our own shots.
 
 # %%
 for result in (blind, aware):
