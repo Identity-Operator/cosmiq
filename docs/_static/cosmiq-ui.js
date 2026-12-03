@@ -115,7 +115,30 @@
     });
   }
 
+  // The two sidebar buttons (site navigation, "On this page") leave the header for a slim bar
+  // at the top of the page (the founder's review, 3 Dec): in the header they sat beside the
+  // wordmark. They are moved, not copied, so the theme's own click handlers still open them.
+  function pageBar() {
+    var container = document.querySelector(".bd-article-container");
+    var buttons = [
+      [document.querySelector(".bd-header button.primary-toggle"), "Contents"],
+      [document.querySelector(".bd-header button.secondary-toggle"), "On this page"],
+    ].filter(function (b) { return b[0]; });
+    if (!container || !buttons.length) return;
+    var bar = document.createElement("div");
+    bar.className = "io-page-bar d-print-none";
+    buttons.forEach(function (b) {
+      var label = document.createElement("span");
+      label.className = "io-label";
+      label.textContent = b[1];
+      b[0].appendChild(label);
+      bar.appendChild(b[0]);
+    });
+    container.insertBefore(bar, container.firstChild);
+  }
+
   function run() {
+    pageBar();
     placeholders();
     searchPage();
     versionMenu();
