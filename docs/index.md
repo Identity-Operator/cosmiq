@@ -22,26 +22,18 @@ Pulser and Amazon Braket.
 
 ## Key features
 
-- **One place to write neutral-atom QML.** Registers, waveforms and drives as PyTorch modules,
-  in one unit system, checked and rounded onto a device's grid, with errors that name the
-  parameter behind each bad value.
-- **Exact gradients that don't run out of memory.** A reversible adjoint whose memory doesn't
-  grow with the pulse length, or sampled gradients the way hardware would have to estimate them
-  (SPSA, central finite differences), with standard errors.
-- **Emulators for each job.** The full state vector; the blockade subspace on its tested cells
-  (chains up to 28 atoms, triangular patches up to 35); exact noise by the density matrix up to
-  12 atoms (10 with gradients); and a tensor-network emulator for 4.8 µm chains at $N = 8$ and 12
-  ($\chi = 32$) and $N = 16$ ($\chi = 64$).
-- **Devices with calibrated noise.** Atom loss is a real outcome of a shot, next to ground and
-  Rydberg. `cosmiq-ref-1` is a bundled reference device: no claim is made about any real QPU.
-- **Bridges.** PennyLane devices; Qiskit's `SamplerV2` and `EstimatorV2` on the digital path (up
-  to 16 qubits); and exports to Braket and Pulser, checked on their own simulators over a corpus
-  of 12 programs.
-- **Runs that survive.** Checkpoints, stop and resume, and remote runs on GPU boxes. A resumed
-  CPU run continues bit for bit, on the same machine, thread count and versions, with the seeds
-  set.
-- **Honest by design.** Every claim names the test behind it, and what isn't tested is refused
-  by name. See [Claims and limits](claims/index.md).
+- **Neutral-atom programs in PyTorch.** Programs are ordinary PyTorch modules, checked against
+  the device as you build them, with clear errors when something is out of range.
+- **Gradients for training.** Exact gradients in simulation, and the sampled estimates that real
+  hardware would need.
+- **Simulators from laptop to GPU.** From a few atoms on a laptop to larger systems on a GPU,
+  with or without noise.
+- **Realistic devices.** A bundled reference device with calibrated noise and atom loss.
+- **Works with the tools you use.** PennyLane and Qiskit, and exports to Pulser and Amazon
+  Braket.
+- **Long runs, safely.** Checkpoints, stop and resume, and runs on remote GPU boxes.
+- **Honest about its limits.** Every claim is backed by a test, and anything untested is refused
+  rather than guessed. See [Claims and limits](claims/index.md).
 
 ## A first program
 

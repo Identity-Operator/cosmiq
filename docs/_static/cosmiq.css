@@ -2583,3 +2583,10 @@ html body .io-page-bar button.secondary-toggle { margin-left: auto; }
     font-weight: 500;
   }
 }
+
+/* Inline maths never scrolls (the founder's review, 3 Dec): the theme gives every span.math
+   `overflow-x: auto`, and a formula 1px wider than its box ($\chi = 32$ in "Key features") showed
+   a scrollbar in the middle of a sentence. Display equations (div.math) keep their scrolling. */
+.bd-article span.math {
+  overflow: visible !important;
+}

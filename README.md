@@ -47,17 +47,18 @@ extras and for checking an install.
 
 ## Key features
 
-- **Programs:** registers, waveforms and global or local drives, as PyTorch modules, checked
-  and rounded onto a device's grid, with errors that name the parameter behind each bad value.
-- **The emulator:** exact expectation values, shots and calibrated noise, with gradients by a
-  reversible adjoint whose memory doesn't grow with the pulse.
-- **One gradient selector,** `cq.gradients.estimate`: exact (adjoint, checkpointing), or
-  sampled as hardware would need (SPSA, central finite differences), with standard errors.
-- **Limits you can train against:** `cq.bounded(..., mode="clamp")` reaches an optimum that
-  sits on a device limit, where a sigmoid would only approach it.
-- **Exports** to Pulser and Amazon Braket, and a versioned JSON format.
-- **PennyLane devices,** `cosmiq.emulator`, and `cosmiq.remote` on your own box, with the
-  extra above.
+- **Neutral-atom programs in PyTorch.** Programs are ordinary PyTorch modules, checked against
+  the device as you build them, with clear errors when something is out of range.
+- **Gradients for training.** Exact gradients in simulation, and the sampled estimates that real
+  hardware would need.
+- **Simulators from laptop to GPU.** From a few atoms on a laptop to larger systems on a GPU,
+  with or without noise.
+- **Realistic devices.** A bundled reference device with calibrated noise and atom loss.
+- **Works with the tools you use.** PennyLane and Qiskit, and exports to Pulser and Amazon
+  Braket.
+- **Long runs, safely.** Checkpoints, stop and resume, and runs on remote GPU boxes.
+- **Honest about its limits.** Every claim is backed by a test, and anything untested is refused
+  rather than guessed. See [Claims and limits](https://docs.identityoperator.com/cosmiq/claims/index.html).
 
 ## A first program
 
