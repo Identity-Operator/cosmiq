@@ -13,8 +13,10 @@
 # 5. rehearse the loop against the virtual QPU: its jobs, its shots and the seconds the site
 #    would book, with no job sent and nothing priced.
 #
-# Run it with `python docs/tutorials/07_practice_run.py`. `COSMIQ_TUTORIAL_QUICK=1` shrinks it
-# to a few seconds (CI runs it so: tests/test_tutorials.py). docs/runtime.md has the details.
+# The virtual QPU isn't open yet; a practice run sends nothing, so it runs now, on this machine.
+#
+# Run it with `python docs/tutorials/07_practice_run.py`. `COSMIQ_TUTORIAL_QUICK=1` gives a
+# quick version, which runs in a few seconds. docs/runtime.md has the details.
 
 # %%
 import contextlib
@@ -226,8 +228,8 @@ assert (start["resume_step"], first["fields"]["step"]) == (STOP_AT, STOP_AT + 1)
 # ## 4. As if it had never stopped
 #
 # On the CPU, a resumed run continues bitwise identical to an uninterrupted run started with the
-# same seeds, on the same machine, thread count and versions: a tested claim (the runtime's
-# exits, on the Claims and limits page). Each `checkpoint_saved` event carries the sha256 of the
+# same seeds, on the same machine, thread count and versions: a tested claim (on the Claims and
+# limits page). Each `checkpoint_saved` event carries the sha256 of the
 # state and of the generators it saved, so we compare the last save of each run, and their
 # results.
 

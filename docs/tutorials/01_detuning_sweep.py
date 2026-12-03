@@ -12,8 +12,8 @@
 # 4. estimate the same gradient the way hardware would have to, from shots;
 # 5. sample the trained program, as the device would be read.
 #
-# Run it with `python docs/tutorials/01_detuning_sweep.py`. `COSMIQ_TUTORIAL_QUICK=1` shrinks it
-# to a few seconds (CI runs it so: tests/test_tutorials.py).
+# Run it with `python docs/tutorials/01_detuning_sweep.py`. `COSMIQ_TUTORIAL_QUICK=1` gives a
+# quick version, which runs in a few seconds.
 
 # %%
 import os
@@ -36,8 +36,7 @@ TARGET = "rg" * (ATOMS // 2) + "r"  # "rgr", or "rgrgr"
 #
 # $\Omega$ ramps up, holds and ramps down; the detuning sweeps linearly between two trainable
 # values. We start from a sweep that's too shallow to reach the ordered state reliably. $\Omega$
-# is a clamp-mode bounded value: an optimiser may push it right up to the device's maximum, which
-# a sigmoid would only approach.
+# is kept within the device's limit, and training may push it right up to that limit.
 
 
 # %%
@@ -101,9 +100,10 @@ print(f"Ω = {omega:.3f} rad/µs, sweep {start:.2f} → {stop:.2f} rad/µs")
 # %% [markdown]
 # ## 4. One gradient, three ways
 #
-# The adjoint is exact. Hardware gives only shots, so there the gradient must be estimated: SPSA
-# perturbs every parameter at once, two runs per direction, and reports its standard error. Its
-# seed fixes every direction and every shot.
+# The adjoint is exact. Hardware gives only shots, so there the gradient must be estimated. SPSA
+# nudges every parameter at once in a random direction, runs the program on both sides, and turns
+# the difference into an estimate of the gradient, with its standard error. Its seed fixes every
+# direction and every shot.
 
 
 # %%

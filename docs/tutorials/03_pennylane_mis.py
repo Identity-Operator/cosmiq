@@ -18,8 +18,8 @@
 # 3. read the trained state as hardware would, with shots, and check what it found.
 #
 # It needs the extra: `pip install "cosmiq[pennylane]"`. Run it with
-# `python docs/tutorials/03_pennylane_mis.py`; `COSMIQ_TUTORIAL_QUICK=1` shrinks it to a few
-# seconds (CI runs it so: tests/test_tutorials.py).
+# `python docs/tutorials/03_pennylane_mis.py`; `COSMIQ_TUTORIAL_QUICK=1` gives a quick version,
+# which runs in a few seconds.
 
 # %%
 import itertools

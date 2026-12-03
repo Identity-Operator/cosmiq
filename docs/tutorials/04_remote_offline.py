@@ -11,8 +11,10 @@
 # 2. estimate the same gradient with SPSA from shots, all evaluation points in one job;
 # 3. submit a job and collect it later.
 #
-# Run it with `python docs/tutorials/04_remote_offline.py`. `COSMIQ_TUTORIAL_QUICK=1` shrinks it
-# to a few seconds (CI runs it so: tests/test_tutorials.py). docs/remote.md has the details.
+# Remote jobs aren't open yet, and `local()` lets you write and test this code now.
+#
+# Run it with `python docs/tutorials/04_remote_offline.py`. `COSMIQ_TUTORIAL_QUICK=1` gives a
+# quick version, which runs in a few seconds. docs/remote.md has the details.
 
 # %%
 import os
@@ -33,8 +35,7 @@ SAMPLES = 2 if QUICK else 10
 # ## The program
 #
 # $\Omega$ ramps up, holds and ramps down, and the detuning sweeps between two trainable values,
-# through a tanh (any torch code works: the chain rule from $\theta$ to the schedule's values stays
-# here, on our graph).
+# through a tanh (any torch code works; gradients flow back through it on your machine).
 
 
 # %%
