@@ -12,7 +12,7 @@
   <a href="https://pypi.org/project/cosmiq/"><img src="https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue?style=flat-square" alt="Python 3.11 to 3.13"></a>
   <a href="https://github.com/Identity-Operator/cosmiq/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Identity-Operator/cosmiq/ci.yml?branch=main&style=flat-square&label=CI" alt="CI"></a>
   <a href="https://docs.identityoperator.com/cosmiq/"><img src="https://img.shields.io/badge/docs-docs.identityoperator.com-red?style=flat-square" alt="Documentation"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-Apache%202.0-green?style=flat-square" alt="Apache-2.0"></a>
+  <a href="https://github.com/Identity-Operator/cosmiq/blob/main/LICENSE"><img src="https://img.shields.io/badge/licence-Apache%202.0-green?style=flat-square" alt="Apache-2.0"></a>
 </p>
 
 **cosmiq** is an open-source Python library for building and training programs for
@@ -30,7 +30,7 @@ Pulser and Amazon Braket.
 
 > [!IMPORTANT]
 > **Status: alpha (v0.1).** The API may still change between minor releases, always with a
-> deprecation first ([CONTRIBUTING.md](CONTRIBUTING.md)). `cosmic` (with a c) on PyPI is a
+> deprecation first ([CONTRIBUTING.md](https://github.com/Identity-Operator/cosmiq/blob/main/CONTRIBUTING.md)). `cosmic` (with a c) on PyPI is a
 > different, unrelated package.
 
 ## Installation
@@ -133,24 +133,24 @@ The full documentation is at **[docs.identityoperator.com/cosmiq](https://docs.i
 
 If cosmiq helps your work, please cite the software and the version you used
 (`cosmiq.__version__`). GitHub's **Cite this repository** button gives the entry from
-[CITATION.cff](CITATION.cff); BibTeX is on
+[CITATION.cff](https://github.com/Identity-Operator/cosmiq/blob/main/CITATION.cff); BibTeX is on
 [How to cite cosmiq](https://docs.identityoperator.com/cosmiq/project/cite.html).
 
 ## Contributing
 
 Contributions are welcome. Every commit needs a DCO sign-off (`git commit -s`); see
-[CONTRIBUTING.md](CONTRIBUTING.md) for that, the release-note and deprecation rules, and how
-to run the checks. Everyone taking part follows our [Code of Conduct](CODE_OF_CONDUCT.md).
+[CONTRIBUTING.md](https://github.com/Identity-Operator/cosmiq/blob/main/CONTRIBUTING.md) for that, the release-note and deprecation rules, and how
+to run the checks. Everyone taking part follows our [Code of Conduct](https://github.com/Identity-Operator/cosmiq/blob/main/CODE_OF_CONDUCT.md).
 
 ## Support
 
 - **Questions and bugs:** [open an issue](https://github.com/Identity-Operator/cosmiq/issues/new/choose).
-- **Security issues:** report them privately, as [SECURITY.md](SECURITY.md) explains. Please
+- **Security issues:** report them privately, as [SECURITY.md](https://github.com/Identity-Operator/cosmiq/blob/main/SECURITY.md) explains. Please
   don't open a public issue.
 - **Anything else:** contact@identityoperator.com.
 
 ## Licence
 
-Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Apache-2.0. See [LICENSE](https://github.com/Identity-Operator/cosmiq/blob/main/LICENSE) and [NOTICE](https://github.com/Identity-Operator/cosmiq/blob/main/NOTICE).
 
 Made by [Identity Quantum Computing](https://identityoperator.com).
