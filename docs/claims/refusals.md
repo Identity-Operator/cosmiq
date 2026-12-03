@@ -16,7 +16,7 @@ cosmiq's own list of refusals each time this site is built, so it can't drift fr
 
 UNTESTED and FAILED codes marked "yes" can be bypassed with
 `cq.Emulator(..., unverified="your reason")`: the result then reports `verified=False`, and no
-accuracy claim applies to it ([Unverified mode](../emulator.md#unverified-mode-stages-6c-1-and-6c-2)).
+accuracy claim applies to it ([Unverified mode](../emulator.md#running-outside-the-tested-range)).
 "no (v0.1)" marks the tensor space's untested codes, which can't be bypassed in v0.1. The other
 kinds are never bypassed; their line names the fix.
 

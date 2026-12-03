@@ -127,13 +127,13 @@ observable or the shots.
 
 `qml.device("cosmiq.remote", wires=4, session=box)` runs `cosmiq.emulator`'s circuits on the
 session's box, with one request per training step:
-[PennyLane](pennylane.md#on-your-own-box-cosmiqremote).
+[PennyLane](pennylane.md#remote-cosmiqremote).
 
 ## The virtual QPU
 
 `vqpu:cosmiq-ref-1` is the virtual QPU: a shared queue that behaves like the hardware would. It
 returns shots only, runs the device's full calibrated noise
-([`noise="hardware"`](emulator.md#noisehardware-t2-the-ramp-filter-and-loss-during-the-sequence)),
+([`noise="hardware"`](emulator.md#noise)),
 rounds your waveform onto the device's grid, and draws a seed you never see.
 `vqpu:cosmiq-ref-1-ideal` runs the same device without noise, and `vqpu:cosmiq-ref-1-future`
 one whose errors are all twice as small. Like remote jobs, the virtual QPU isn't open yet, and

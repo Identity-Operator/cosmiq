@@ -13,7 +13,7 @@ What each part of cosmiq does and how to use it, one guide per topic. Each guide
 | [PennyLane](pennylane.md) | laser pulses inside PennyLane circuits, trained with PyTorch |
 | [The algorithm library](library.md) | graphs, maximum independent sets, the reservoir, IQP circuits and kernels |
 | [QEC with atom loss](qec.md) | error-correcting codes, their noise, and decoders that use atom loss |
-| [Export conformance](export.md) | exporting programs to Amazon Braket and Pulser, and how the exports are checked |
+| [Exporting to Braket and Pulser](export.md) | exporting programs to Amazon Braket and Pulser, and how the exports are checked |
 | [Remote jobs](remote.md) | running jobs remotely, `cq.remote.local()`, the virtual QPU and receipts |
 | [The runtime](runtime.md) | long training runs: checkpoints and resume, rehearsals and parameter sweeps |
 
@@ -31,4 +31,14 @@ qec
 export
 remote
 runtime
+```
+
+For people building a box, a site or another client: [the remote protocol](reference/remote-protocol.md)
+and [the runtime in detail](reference/runtime.md).
+
+```{toctree}
+:hidden:
+
+reference/remote-protocol
+reference/runtime
 ```

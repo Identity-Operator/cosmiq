@@ -7,7 +7,7 @@ not "wrong". The message names the limit and, for the other kinds, the fix; ever
 [Refusal codes](../claims/refusals.md). To run an UNTESTED or FAILED case anyway, for a study of
 your own, say so on the emulator: `cq.Emulator(..., unverified="your reason")`. The result then
 reports `verified=False`, and no accuracy claim applies to it
-([Unverified mode](../emulator.md#unverified-mode-stages-6c-1-and-6c-2)).
+([Unverified mode](../emulator.md#running-outside-the-tested-range)).
 
 ## `ConstraintError` when I target a device
 
