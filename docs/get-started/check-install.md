@@ -7,8 +7,8 @@ kernelspec:
 
 # Check your install
 
-Run these in the environment you installed cosmiq into. The outputs shown are this site's build
-environment's: Linux, CPU, with every extra.
+Run these in the environment you installed cosmiq into. The outputs shown come from this site's
+build, on Linux with every extra installed.
 
 ## The versions
 
@@ -24,8 +24,8 @@ print("torch", torch.__version__, "numpy", numpy.__version__)
 
 ## A small run
 
-A program checked against `cosmiq-ref-1`, emulated once. If this prints three densities, the core
-works.
+A program checked against the reference device and simulated once. If this prints how excited
+each of the three atoms ends up, the core works.
 
 ```{code-cell} python
 from cosmiq.emulator import density
@@ -71,11 +71,9 @@ device = qml.device("cosmiq.emulator", wires=2)
 print(type(device).__name__)
 ```
 
-On an Intel Mac the `pennylane`, `qiskit` and `qec` extras install nothing
-([Installation](install.md)), so the last cell fails there with `ModuleNotFoundError`.
+The `pennylane`, `qiskit` and `qec` extras aren't available on Intel Macs
+([Installation](install.md)), so there the last cell fails with `ModuleNotFoundError`.
 
 ## The tests
 
-From a clone of the repository, the full suite is what CI runs: `tools/check_all.sh` (format,
-lint, types, tests with 100% coverage, the API snapshot, the release notes and the package
-build). See [Contributing](../project/contributing.md).
+Contributors: see [Contributing](../project/contributing.md) for how to run the test suite.

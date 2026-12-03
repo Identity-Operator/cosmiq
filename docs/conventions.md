@@ -1,10 +1,9 @@
 # Conventions
 
-Every cosmiq object means the same physics, written once on this page. The machine-readable
-form is `cosmiq.conventions.CONVENTIONS`, and documents and results record its `version`, so a
-reader always knows what the signs and bits mean. Changing any meaning below bumps that
-version, and is a breaking change. A new field that adds a meaning and changes none, such as
-the state order, keeps it.
+Every cosmiq object means the same physics, written once on this page: the Hamiltonian, its
+signs, the units, positions, the bit order and time. The same conventions are in code as
+`cosmiq.conventions.CONVENTIONS`. Results record which version of these conventions they use,
+and changing any meaning below is a breaking change that bumps the version.
 
 This is conventions version **1**.
 
@@ -22,7 +21,7 @@ $$
 
 Here $n_i = |r_i\rangle\langle r_i|$ counts a Rydberg excitation on atom $i$.
 
-| Symbol     | Meaning                              | cosmiq channel            | Waveform class (R16) | Sign               |
+| Symbol     | Meaning                              | cosmiq channel            | Waveform shape       | Sign               |
 | ---------- | ------------------------------------ | ------------------------- | -------------------- | ------------------ |
 | $\Omega$   | Rabi frequency                       | `amplitude`               | piecewise-linear     | $\Omega \ge 0$     |
 | $\Delta$   | global detuning                      | `detuning`                | piecewise-linear     | either             |
@@ -34,17 +33,13 @@ Here $n_i = |r_i\rangle\langle r_i|$ counts a Rydberg excitation on atom $i$.
 - `cq.constant` and `cq.sampled` are piecewise-linear, so they count as PWL for $\Omega$, $\Delta$ and $\delta$. A
   phase may be one value (`phase=0.5`), a `cq.pwc`, or a `cq.constant`, which is constant
   and so is stored as one PWC segment.
-- **$C_6$ lives in the device spec,** never in a global constant. `cosmiq-ref-1` uses $^{87}\mathrm{Rb}$ in
-  70S, with $C_6 = 5420158.53\,\mathrm{rad \cdot \mu m^6/\mu s}$. Its recorded source is "Pulser's table, n = 70,
-  computed with ARC"; Pulser's Rydberg level 70 has exactly this value, so `to_pulser` gives
-  Pulser a device at that level, and refuses a device with any other $C_6$ (Pulser takes $C_6$ only
-  from its level).
-- The signs ($\Omega \ge 0$, $\delta \le 0$) and the range of $c_i$ are device rules (R7, R18). They're checked
+- **$C_6$ comes from the device,** never from a global constant: each device sets its own.
+- The signs ($\Omega \ge 0$, $\delta \le 0$) and the range of $c_i$ are device limits. They're checked
   when a program is targeted at a device, not when it's built.
 
 ## The phase sign
 
-**$+\varphi$ sits on $|r\rangle\langle g|$** (decision D9): the drive term is $(\Omega/2)\left(e^{i\varphi}|r\rangle\langle g| + \mathrm{h.c.}\right)$.
+**$+\varphi$ sits on $|r\rangle\langle g|$**: the drive term is $(\Omega/2)\left(e^{i\varphi}|r\rangle\langle g| + \mathrm{h.c.}\right)$.
 
 ## The local-detuning sign
 
@@ -69,23 +64,9 @@ full $\delta$; a site with $c_i = 0$ isn't shifted.
   global range and slew rate. `local_detuning="direct"` keeps the sign as is, for simulators
   that accept either.
 
-**How the signs are tested.** Two tests, since neither is enough alone:
-
-- **The pair resonance** pins the signs of $\Delta$ and $\delta$. Two atoms 8 µm apart interact with
-  $V = C_6/r^6 \approx 20.7\,\mathrm{rad/\mu s}$. Under $-(\Delta + c_i \delta)\, n_i$, with $c = 1$ on both, $|rr\rangle$ has the energy
-  $V - 2(\Delta + \delta)$, so it's resonant with $|gg\rangle$ at $\Delta + \delta = +V/2$. A weak drive ($\Omega = 4\,\mathrm{rad/\mu s}$) takes
-  the pair to $|rr\rangle$ there ($P_{rr} \approx 0.995$), and not at $-V/2$ ($P_{rr} < 0.001$). $C_6 > 0$ is physics,
-  not a convention, so a flipped $\Delta$ or $\delta$ shows up.
-- **A Ramsey sequence** checks $\varphi$'s sign against $\delta$'s: one atom with $c = 1$ and one with $c = 0$,
-  far apart; a global $\pi/2$ pulse at $\varphi = 0$, free evolution under $\delta$ for a time $T$, then a $\pi/2$
-  pulse at phase $\varphi$. The Rydberg probability depends on $\cos(c\,\delta T - \varphi)$. A flipped $\varphi$ or a
-  flipped $\delta$ shows up, but $\cos$ is even, so the test can't tell which one it was. Flipping $\varphi$, $\Delta$
-  and $\delta$ together changes no population when $V \approx 0$, so on its own this test can't catch that.
-  With $\delta$'s sign fixed by the pair resonance, it fixes $\varphi$'s.
-
-Both run through a numpy reference and through the Braket export, evaluated under Braket's
-convention, in both local-detuning modes. CI's upstream job also runs them on Braket's local
-simulator. The Pulser export is checked against Pulser's definition of the local term.
+**How the signs are tested.** A resonance between two atoms fixes the signs of $\Delta$ and $\delta$,
+and a Ramsey sequence then fixes $\varphi$'s
+([how the signs are tested](claims/digital-evidence.md#how-the-signs-are-tested)).
 
 ## Units
 
@@ -100,19 +81,14 @@ cosmiq computes in one system. Plain numbers always mean these units:
 | slew rate         | $\mathrm{rad/\mu s^2}$ |                               |
 | $C_6$             | $\mathrm{rad \cdot \mu m^6/\mu s}$ |                               |
 
-**MHz is an input and display unit only.** `1 * MHz` is $2\pi\,\mathrm{rad/\mu s}$, so `2.4 * MHz` is
-$15.079644\ldots\,\mathrm{rad/\mu s}$. Nothing is stored in MHz. Messages show both, with
-`cosmiq.units.format_frequency`: `"15.080 rad/µs (2π·2.400 MHz)"`.
+**MHz is for input and display only.** `1 * MHz` is $2\pi\,\mathrm{rad/\mu s}$; nothing is stored in MHz.
+Messages show both, with `cosmiq.units.format_frequency`: `"9.425 rad/µs (2π·1.500 MHz)"`.
 
-**A limit isn't always a playable value.** On `cosmiq-ref-1` the $\Omega$ maximum is exactly
-$2\pi \cdot 2.4\,\mathrm{MHz} = 15.079644\ldots\,\mathrm{rad/\mu s}$, which isn't on the device's 0.001 rad/µs grid. So `2.4 * MHz`
-rounds up to 15.080, above the limit, and always fails R6, marked "caused by discretisation".
-The largest $\Omega$ you can play there is 15.079, which R6's fix names exactly. `cq.bounded(...,
-high="device")` moves the limit onto the grid for you (its `high` becomes 15.079), so a
-bounded value never rounds past it.
+A device limit isn't always a value the device can play: see
+[Keeping a parameter inside the device's limits](quickstart.md#keeping-a-parameter-inside-the-devices-limits).
 
-Schedule values are float64 tensors, shaped [B, K] per channel, with a batch axis $B \ge 1$
-always present.
+Schedule values are float64 tensors with a batch axis first: shape [B, K] per channel, with
+$B \ge 1$ always present.
 
 ## Positions
 
@@ -122,14 +98,14 @@ always present.
   on the origin by default: the middle of its bounding box sits on the beam axis, exactly.
   Pass `center=False` to put atom 0 at the origin instead. `Register(...)` and
   `Register.from_coordinates(...)` keep the positions you give.
-- Positions are 2D (rule RD). Exporters translate positions when an upstream format needs it.
+- Positions are 2D. Exporters translate positions when an upstream format needs it.
 - Targeting rounds the positions onto the device's position grid, and the register rules
   (atom count, field of view, spacing) are checked on the rounded positions.
 
 ## Atom order and bits
 
 - **Atom order** is the register's order, atom 0 first, in every array and result.
-- **Measured labels** are uint8 (decisions D10, D11):
+- **Measured labels** are uint8:
 
   | Label | Meaning                     |
   | ----- | --------------------------- |
@@ -137,7 +113,7 @@ always present.
   | 1     | Rydberg                     |
   | 2     | lost (the atom wasn't seen) |
 
-- **State order** (`CONVENTIONS.state_order`, decision D32): a state vector or a probability
+- **State order** (`CONVENTIONS.state_order`): a state vector or a probability
   vector over $N$ atoms has $2^N$ entries, and entry $b$ is the basis state with
   $b = \sum_i s_i \cdot 2^{N-1-i}$, where $s_i = 0$ for $g$ and $1$ for $r$. Atom 0 is the most significant bit,
   so the entries read like their bitstrings, atom 0 first: for two atoms the order is gg,
@@ -149,21 +125,17 @@ always present.
 
 ## Time
 
-- Breakpoint times are fixed Python floats, in µs. They start at 0 and increase strictly
-  (rule RT). PWL waveforms have a value at each breakpoint and are linear in between; PWC
-  waveforms have $K + 1$ segment edges and a value on each $[t_k, t_{k+1})$.
-- **All channels end together** (R15). `cq.pad_to(waveform, t)` is the explicit way to make a
-  shorter channel reach $t$. Ends that differ only by float noise (at most 1e-9 µs, as in
-  $39 \times 0.1 = 3.9000000000000004$) are treated as equal and stored as one value.
+- Breakpoint times are fixed Python floats, in µs. They start at 0 and increase strictly.
+  PWL waveforms have a value at each breakpoint and are linear in between; PWC waveforms have
+  $K + 1$ segment edges and a value on each $[t_k, t_{k+1})$.
+- **All channels end together.** `cq.pad_to(waveform, t)` is the explicit way to make a
+  shorter channel reach $t$. Ends that differ only by floating-point rounding count as equal.
 - **Sampling** (`Schedule.sample(dt)`) uses the midpoint rule: cell $j$ covers $[j \cdot dt, (j+1) \cdot dt)$
   and is represented by its midpoint. PWL channels are interpolated there, which is their
   exact average over the cell, since every breakpoint lies on the grid: the duration and
   every breakpoint must be whole numbers of dt, and `sample` names a breakpoint that isn't.
   PWC channels take the value of the segment that holds the midpoint. Without a dt, a
   targeted schedule is sampled on its device's clock period (4 ns on `cosmiq-ref-1`).
-- **The cell staircase is part of the model.** The emulator holds every channel at its cell's
-  midpoint value for the whole cell, as the device plays it in our model: on `cosmiq-ref-1`, a
-  4 ns staircase. Its substeps control only the integration error inside a cell, so they don't
-  make a ramp continuous again. Against a continuous ramp the staircase is a second-order
-  difference, about 1e-5 in densities on a typical 4 ns sweep. An untargeted schedule can use
-  finer cells (`dt=`), down to whatever divides its breakpoints.
+- **The emulator holds each value for one clock tick, as the device plays it:** every channel
+  stays at its cell's midpoint value for the whole cell, a 4 ns staircase on `cosmiq-ref-1`.
+  An untargeted schedule can use finer cells (`dt=`), down to whatever divides its breakpoints.

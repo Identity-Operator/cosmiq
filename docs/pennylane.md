@@ -1,10 +1,11 @@
 # PennyLane
 
-cosmiq's PennyLane plugin puts a neutral-atom drive inside a QNode, between single-qubit
-gates, and trains it: exact gradients from cosmiq's adjoint in analytic mode, SPSA from shots.
-It's the device `cosmiq.emulator` and the operation `cosmiq.pennylane.RydbergEvolution`, and
-the device `cosmiq.remote`, which runs the same circuits on your own box
-([below](#on-your-own-box-cosmiqremote)).
+cosmiq's PennyLane plugin lets you put a cosmiq laser pulse inside a PennyLane circuit, next to
+ordinary single-qubit gates, and train it with PyTorch. The pulse is the operation
+`cosmiq.pennylane.RydbergEvolution`, and it runs on the device `cosmiq.emulator`. Gradients are
+exact when there are no shots, and estimated from the shots, as hardware would need, when there
+are. A second device, `cosmiq.remote`, runs the same circuits remotely
+([below](#remote-cosmiqremote)).
 
 ## Install
 
@@ -12,9 +13,8 @@ the device `cosmiq.remote`, which runs the same circuits on your own box
 pip install "cosmiq[pennylane]"   # PennyLane 0.45 or 0.46
 ```
 
-The extra needs NumPy 2, so it isn't available on Intel macOS, where PyTorch stops at 2.2.
-PennyLane finds the device through its plugin entry point; `import cosmiq` never imports
-PennyLane.
+The extra isn't available on Intel Macs (see [Installation](get-started/install.md)). PennyLane
+finds the devices by name once it's installed; `import cosmiq` never imports PennyLane.
 
 ## A first circuit
 
@@ -54,6 +54,12 @@ sum(circuit(theta)).backward()  # exact: cosmiq's adjoint, through the gate and 
 print(theta.grad)
 ```
 
+- `qml.device("cosmiq.emulator", wires=4)` simulates the four atoms.
+- `RydbergEvolution(theta, ...)` plays the pulse that `drive` builds from `theta`'s values,
+  named in order by `names`. PennyLane owns `theta`, so it trains like any gate angle.
+- `diff_method="device", device_vjp=True` lets the device compute the gradient itself, exactly,
+  through the gates and the pulse alike.
+
 ## The device
 
 ```python
@@ -62,30 +68,26 @@ qml.device("cosmiq.emulator", wires=4, target="cosmiq-ref-1", seed=None, emulato
 
 - `wires`: the atoms, in register order. A block's wires must be these, in this order (wire i
   is atom i). Without `wires`, the first block's wires set the order.
-- `target`: a bundled device's id or a `DeviceSpec`. Every block is targeted at it, as
-  `program.to_target` would: its register is checked, its values are rounded onto the
-  device's grids, and its limits are checked, with a `ConstraintError` that names the
-  parameter behind a broken rule. The device's C6 and clock come from it too.
-- `seed`: the root of every shot and every SPSA direction, so a seeded device repeats its
-  results; `None` draws one.
-- `emulator`: a `cq.Emulator`, for the torch device and precision, e.g.
-  `cq.Emulator(device="cuda")`. The default, `Emulator()`, runs on the CPU in complex128.
-- `shots` is accepted but deprecated, as on every PennyLane device: give the QNode its shots
-  (`qml.set_shots`). The tape's shots are what count.
+- `target`: a bundled device's id or a `DeviceSpec`. Every block is checked against it, as
+  `program.to_target` would: its atom positions, and its pulse once rounded to what the device
+  can play. A broken limit raises a `ConstraintError` that names the parameter behind it.
+- `seed`: makes shots and gradient estimates repeatable; `None` draws a fresh one.
+- `emulator`: a `cq.Emulator`, to choose the torch device and precision, e.g.
+  `cq.Emulator(device="cuda")`. The default runs on the CPU in complex128.
+- Give the QNode its shots with `qml.set_shots`, as on every PennyLane device.
 
-**How a tape runs:** on one state vector, from every atom in g. The gates RX, RY, RZ,
-Hadamard, PhaseShift, Rot, Identity and GlobalPhase are ideal 2x2 matrices (or a phase),
-applied in torch; other single-qubit gates (PauliX, S, T, SX, a one-qubit `QubitUnitary`, a
-`BasisState`, ...) are decomposed into them. A block runs on the current state, through
-`Emulator.run(schedule, initial=state, keep_state=True)`. The whole tape is one torch graph.
+**How a circuit runs:** on one state vector, with every atom starting in g. The gates RX, RY,
+RZ, Hadamard, PhaseShift, Rot, Identity and GlobalPhase are applied exactly; other single-qubit
+gates (PauliX, S, T, SX, a one-qubit `QubitUnitary`, a `BasisState`, ...) are decomposed into
+them. A block evolves the current state under its pulse. The whole circuit is one torch graph.
 
-The gates are emulator-only: cosmiq-ref-1 has no local Rabi drive, so hardware couldn't play
-them between blocks. The basis is cosmiq's state order, atom 0 first, which is PennyLane's
-wire order, and 1 is the Rydberg state, so `qml.Projector([1], wires=i)` is $n_i$.
+The gates are emulator-only: cosmiq-ref-1 can't drive single atoms, so hardware couldn't play
+them between blocks. Wire order is cosmiq's atom order, atom 0 first, and 1 is the Rydberg
+state, so `qml.Projector([1], wires=i)` is $n_i$.
 
-The analog drive in PennyLane's terms (cosmiq's convention D9, docs/conventions.md): with no
-detuning and atoms far apart, a resonant pulse of area $\theta = \int \Omega\, dt$ at phase $\varphi = 0$ is $\mathrm{RX}(\theta)$ on
-every atom, and at $\varphi = \pi/2$ it's $\mathrm{RY}(\theta)$. The device's tests pin this.
+In PennyLane's terms, with cosmiq's [phase convention](conventions.md#the-phase-sign): with no
+detuning and atoms far apart, a resonant pulse of area $\theta = \int \Omega\, dt$ at phase $\varphi = 0$ is
+$\mathrm{RX}(\theta)$ on every atom, and at $\varphi = \pi/2$ it's $\mathrm{RY}(\theta)$.
 
 ## RydbergEvolution
 
@@ -93,135 +95,153 @@ every atom, and at $\varphi = \pi/2$ it's $\mathrm{RY}(\theta)$. The device's te
 RydbergEvolution(params, *, register, drive_fn, names, wires, dt=None)
 ```
 
-- `params`: one 1-D tensor of values, in `names` order. PennyLane owns them: they're the
-  trainable parameters. A `[B, P]` tensor broadcasts over B rows.
-- `drive_fn(params)`: the drive, from a mapping of name to value (0-d float64 tensors). Any
-  torch arithmetic works inside, e.g. a sigmoid that keeps $\Omega$ below the device's maximum.
+- `params`: one 1-D tensor of values, in `names` order. These are the trainable parameters. A
+  `[B, P]` tensor runs B rows at once.
+- `drive_fn(params)`: builds the drive from a mapping of name to value. Any torch arithmetic
+  works inside, e.g. a sigmoid that keeps $\Omega$ below the device's maximum.
 - `register`, `wires`: one wire per atom.
-- `dt`: the cell length in µs; the target's clock by default.
+- `dt`: the length of one time step, in µs; the device's clock by default.
 
-Its hyperparameters' keys are the constructor's keyword arguments, so
-`RydbergEvolution(theta, wires=op.wires, **op.hyperparameters)` makes a copy with new values.
-It passes `qml.ops.functions.assert_valid` (differentiation skipped: see below).
+`RydbergEvolution(theta, wires=op.wires, **op.hyperparameters)` makes a copy of `op` with new
+values.
 
-**From a program:** `RydbergEvolution.from_program(program, wires)` takes a `cq.program` or any
-`AnalogProgram`: its register, its parameters' current values as data, and a drive_fn that
-evaluates `program.drive()` with given values in their place. Names are the parameters'
-`named_parameters()` names (`"params.omega"`, `"omega.raw"` for a `bounded` value); a
-parameter of several values gets one name each (`"w[0]"`, `"w[1]"`, ...).
-
-**Limits:** `op.limits()` gives each value's closed limits, `(low, high)`, [P] float64 each
-($\pm\infty$ for none). A `from_program` block keeps its clamp-mode `bounded` values' limits, and the
-device refuses a value outside them. `cq.project_` can't help there, since PennyLane trains its
-own tensor, so clamp that after each optimiser step:
+**From a program:** `RydbergEvolution.from_program(program, wires)` turns a `cq.program` or any
+`AnalogProgram` into a block, with the program's register, its parameters' current values and
+its drive. Continuing the first example:
 
 ```python
+program = cq.program(register, drive, {"omega": 1.5 * MHz, "d0": -3 * MHz, "d1": 3 * MHz})
 op = RydbergEvolution.from_program(program, wires=range(4))  # outside the QNode: a template
-theta = op.data[0].clone().requires_grad_(True)
-...
+theta = op.data[0].clone().requires_grad_(True)  # the program's values, in op's order
+
+
+@qml.qnode(dev, interface="torch", diff_method="device", device_vjp=True)
+def from_program(theta):
+    RydbergEvolution(theta, wires=op.wires, **op.hyperparameters)
+    return qml.expval(qml.Projector([1], wires=0))
+
+
+from_program(theta).backward()
+```
+
+The names are the program's parameter names (`op.hyperparameters["names"]`, here
+`"params.omega"`, ...); a parameter with several values gets one name each (`"w[0]"`,
+`"w[1]"`, ...).
+
+**Limits:** `op.limits()` gives each value's `(low, high)` limits ($\pm\infty$ for none). A
+`from_program` block keeps the limits of its program's clamp-mode `bounded` values, and the
+device refuses a value outside them. PennyLane trains its own tensor, so clamp it after each
+optimiser step:
+
+```python
 optimizer.step()
 with torch.no_grad():
     theta.clamp_(*op.limits())
 ```
 
-A block has no matrix, decomposition, generator or shift rule (decision D5): only
-`cosmiq.emulator` runs it, and every other device refuses it ("not supported ... and does not
-provide a decomposition").
+A block has no matrix and no decomposition: only cosmiq's devices run it, and every other
+device refuses it.
 
 ## Measurements
 
-| Measurement | Analytic | With shots |
+| Measurement | Without shots | With shots |
 | --- | --- | --- |
 | `qml.expval`, `qml.var` | exact, from the state | from samples |
 | `qml.probs` | exact | from samples |
 | `qml.sample`, `qml.counts` | not supported | yes |
 
 - **Observables:** PauliX, PauliY, PauliZ, Identity and `Projector`, and products, sums and
-  scalar multiples of those. $n_i$ = `qml.Projector([1], wires=i)`, and $n_i n_j$ is the product
+  scalar multiples of those. $n_i$ is `qml.Projector([1], wires=i)`, and $n_i n_j$ is the product
   `qml.Projector([1], wires=i) @ qml.Projector([1], wires=j)`.
-- **Sums:** an `expval` of a sum is measured whole, in float64. With shots it's split into its
-  terms (`split_to_single_terms`), each sampled in its own basis. A `var`, `probs`, `sample` or
-  `counts` of a sum is refused: measure its terms.
-- **Shots:** measurements that read every wire they share in the same basis share their
-  shots, as one execution would; each other group gets shots of its own. Shot vectors work.
+- **Sums:** an `expval` of a sum is measured whole. With shots, each term is sampled in its own
+  basis. A `var`, `probs`, `sample` or `counts` of a sum is refused: measure its terms.
+- **Shots:** measurements that read their shared wires in the same basis share their shots, as
+  one run would; the others get shots of their own. Shot vectors work.
 
 ## Gradients
 
 Use `diff_method="device", device_vjp=True` (or `"best"`): the device then computes the
-vector-Jacobian product itself.
+gradient itself.
 
-- **Analytic mode:** exact, from cosmiq's adjoint: one more run of the tape, then a reverse
-  pass through the gates and every block. `compute_derivatives` gives the full Jacobian from
-  one run of the tape, then a reverse pass per output.
-- **With shots:** SPSA (`cosmiq.gradients.spsa`), as hardware would need: each direction
-  perturbs every trainable parameter at once, two runs per direction. Set it with the
-  QNode's `gradient_kwargs={"samples": 30, "step": 0.1}`; the device's `seed` draws the
-  directions and the shots. A clamp-mode value's steps stay inside its limits (one-sided at
-  a limit).
-  - **The step and the device's grid:** each difference divides by the step asked for, but
-    the device plays the values rounded onto its grids ($\Omega$ to 0.001 rad/µs on cosmiq-ref-1). A
-    step that isn't a multiple of the grid so adds a random error of up to about half a grid
-    step over the step: about 0.5% per difference at `step=0.1`. Keep the step a multiple of
-    every grid the block's values are on (0.1 is, on cosmiq-ref-1; the values themselves
-    should then sit on the grid too), or accept that error.
+- **Without shots:** exact, from cosmiq's adjoint method: one more run of the circuit, then one
+  pass backwards through the gates and every block.
+- **With shots:** estimated by SPSA, as hardware would need: each direction nudges every
+  trainable value at once, and two runs compare the results. `gradient_kwargs` sets how many
+  directions (`samples`) and how big a nudge (`step`), and the device's `seed` makes the
+  estimate repeatable. Continuing the first example:
 
-The configuration the device sets:
+```python
+seeded = qml.device("cosmiq.emulator", wires=4, seed=1)
 
-| diff_method | Shots | gradient_method | use_device_gradient | use_device_jacobian_product | grad_on_execution |
-| --- | --- | --- | --- | --- | --- |
-| `"device"` / `"best"` | none | `"device"` (adjoint) | True | as the QNode asks | False |
-| `"device"` / `"best"` | yes | `"device"` (SPSA) | True | as the QNode asks | False |
-| `"finite-diff"`, `"spsa"`, ... | any | PennyLane's | False | False | – |
-| `"parameter-shift"` | any | PennyLane's for gates; refused for a trainable block | False | False | – |
 
-**Why `device_vjp=True`:** a block's parameter is a vector, and PennyLane's own Jacobian
-contraction handles scalar parameters only. So when a block's values are being
-differentiated, the device refuses the paths that would give a wrong gradient or fail, with a
-`DeviceError` ("... not supported ...") that says how to fix it:
+@qml.qnode(
+    seeded,
+    interface="torch",
+    diff_method="device",
+    device_vjp=True,
+    gradient_kwargs={"samples": 30, "step": 0.1},  # 30 SPSA directions, two runs each
+)
+def sampled(theta):
+    qml.Hadamard(wires=0)
+    RydbergEvolution(
+        theta, register=register, drive_fn=drive, names=("omega", "d0", "d1"), wires=range(4)
+    )
+    return qml.expval(qml.Projector([1], wires=0))
 
-- `diff_method="device"` (or `"best"`) without `device_vjp=True`;
-- PennyLane's gradient transforms: `"parameter-shift"` (a block has no shift rule, and
-  PennyLane would fall back to its finite differences), `"finite-diff"`, `"spsa"`,
-  `"hadamard"`. They shift a parameter as one number, which for a vector gives a directional
-  derivative.
 
-Gate angles alone can still use any of them, with constant blocks. A forward pass that takes
-no gradient (under `torch.no_grad()`, or a plain call outside `qml.grad`) is never refused.
-While `qml.grad` traces any argument, PennyLane differentiates every PennyLane numpy array
-that requires grad (their default), so give a fixed block `requires_grad=False`.
+theta = torch.tensor([1.5 * MHz, -3 * MHz, 3 * MHz], dtype=torch.float64, requires_grad=True)
+qml.set_shots(sampled, shots=2000)(theta).backward()  # 2,000 shots per run
+print(theta.grad)
+```
 
-**Interfaces:** torch and autograd (PennyLane's numpy). JAX and TensorFlow are refused.
+**Choosing the step:** the device rounds values to what it can play, so keep `step` a whole
+multiple of that rounding (0.1 is, on cosmiq-ref-1), with the values themselves on it too.
+Otherwise the rounding adds a small error to each estimate. A clamp-mode value's nudges stay
+inside its limits.
 
-**The emulator's own gradient:** exact gradients through a block need the emulator to keep
-them, so `Emulator(gradient="none")` is refused for them (they would all be 0). It's fine
-for forward passes, and with shots, where SPSA needs no gradient from the emulator.
+**Why `device_vjp=True`:** a block's parameters form one vector, and PennyLane's own gradient
+methods treat each parameter as a single number. So while a block is being trained, the device
+refuses `diff_method="device"` without `device_vjp=True`, and PennyLane's own gradient
+transforms (`"parameter-shift"`, `"finite-diff"`, `"spsa"`, `"hadamard"`), with a message
+saying how to fix it. Gate angles alone, with fixed blocks, can use any of them, and a forward
+pass that takes no gradient is never refused.
+
+**Interfaces:** torch, and autograd (PennyLane's numpy). JAX and TensorFlow are refused. With
+PennyLane's numpy, give a fixed block `requires_grad=False`, since PennyLane differentiates
+every array that allows it.
+
+**The emulator's own gradient:** exact gradients need an emulator that keeps them, so
+`Emulator(gradient="none")` is refused when a block is being differentiated. It's fine for
+forward passes, and with shots.
 
 ## What it doesn't do
 
 Each of these raises `DeviceError` with "not supported":
 
-- multi-qubit gates (CNOT, CZ, IsingZZ, ...): atoms interact only through a block's drive;
-- noise channels: the v0.1 device is noise-free (`Emulator.run`'s noise models don't start
-  from a given state);
+- multi-qubit gates (CNOT, CZ, IsingZZ, ...): atoms interact only through a block's pulse;
+- noise: the v0.1 device is noise-free;
 - mid-circuit measurements: an analog device reads every atom once, at the end;
 - other measurements (`qml.state()`, `qml.density_matrix`, entropies, ...) and other
   observables (`Hermitian`, `Hadamard`, `SparseHamiltonian`, ...);
 - higher-order derivatives, and gradients of `sample` or `counts`.
 
-PennyLane's own device suite runs against the device in CI, analytically and at 10,000 shots
-(`ci/pl-device-test.sh`); the few tests it deselects are listed, each with its reason, in
-`ci/pl-device-test-deselect.txt`.
+PennyLane's own device test suite runs against the device, with and without shots
+([the details](claims/digital-evidence.md#pennylane)).
 
-## On your own box: cosmiq.remote
+## Remote: cosmiq.remote
 
-`cosmiq.remote` runs the same circuits on your own rented box, through a `cq.remote` session
-([remote jobs](remote.md)), with the same numbers as `cosmiq.emulator` on this machine:
+Remote jobs aren't open yet; `cq.remote.local()` runs the same code on your machine. The device
+`cosmiq.remote` runs the same circuits through a `cq.remote` session ([Remote jobs](remote.md)),
+with the same values and gradients as running locally:
 
 ```python
 import cosmiq as cq
 
-with cq.remote.session("emu:gpu", max_minutes=30) as box:
-    dev = qml.device("cosmiq.remote", wires=4, session=box)
+names = ("omega", "d0", "d1")
+optimizer = torch.optim.Adam([theta], lr=0.1)
+
+with cq.remote.session("emu:gpu", max_minutes=30) as session:  # once remote jobs open
+    dev = qml.device("cosmiq.remote", wires=4, session=session)
 
     @qml.qnode(dev, interface="torch", diff_method="device", device_vjp=True)
     def circuit(theta):  # as for cosmiq.emulator
@@ -231,61 +251,34 @@ with cq.remote.session("emu:gpu", max_minutes=30) as box:
 
     for step in range(100):
         optimizer.zero_grad()
-        circuit(theta).backward()  # one request to the site per step
+        circuit(theta).backward()  # one request per step
         optimizer.step()
 ```
 
 ```python
-qml.device("cosmiq.remote", wires=4, session=box, target="cosmiq-ref-1", emulator=None)
+qml.device("cosmiq.remote", wires=4, session=session, target="cosmiq-ref-1", emulator=None)
 ```
 
-- `session`: a `cq.remote.session(...)` (your box), or `cq.remote.local()` (this process, for
-  tests and offline work, with no account).
-- `target`, `wires`: as on `cosmiq.emulator`. A `DeviceSpec` target travels with each job.
-- `emulator`: the options the box runs blocks with (precision, method, tolerance, ...); by
-  default the session's `emulator`. Its torch device means nothing remotely: the session's
-  target decides (`emu:gpu` runs on the box's GPU).
-- **Analytic mode only.** Shots are refused (`DeviceError`): the device's shot mode is a
-  planned follow-up, since sampling remotely needs a seed protocol of its own. For shots, use
-  `cosmiq.emulator` on this machine. `gradient_kwargs` (shot mode's SPSA) are refused too.
+- `session`: a `cq.remote.session(...)`, or `cq.remote.local()` (this machine, for tests and
+  offline work, with no account).
+- `target`, `wires`: as on `cosmiq.emulator`.
+- `emulator`: the emulator options remote runs use (precision, method, tolerance, ...); by
+  default the session's. Where it runs is decided by the session (`emu:gpu` runs on a GPU).
+- **No shots yet.** Shots and `gradient_kwargs` are refused; for shots, use `cosmiq.emulator`.
 
-**What travels.** Each tape goes as data, never as code: its gates with their angles; each
-block as a one-row `cosmiq.schedule/1` that your laptop builds from its `drive_fn` at the
-tape's values, targeted and checked here as `cosmiq.emulator` does (so a `ConstraintError`
-names the parameter behind a broken rule before anything is sent); and its measurements and
-observables. The box checks each block against its device again, rounding nothing, rebuilds
-the circuit and runs it with `cosmiq.emulator`'s own executor. In the same image, the values
-are the local device's bit for bit, and the gradients agree to about 1e-15.
+**What is sent.** Each circuit goes as data, never as code: its gates with their angles, each
+block's pulse as your machine builds it from `drive_fn`, and the measurements. Each block is
+checked on your machine before anything is sent, so a `ConstraintError` names the parameter
+behind a broken limit as it does locally.
 
-**One request per training step.** PennyLane calls the device twice per step, for the forward
-pass and for the backward pass. So the forward job asks the box for the Jacobian too, whenever
-a tape has trainable parameters: every measurement with respect to every trainable gate angle
-and every slot of every trainable block. The device keeps it, and the backward pass contracts
-it on your laptop: a gate angle's column directly, a block's slots through its `drive_fn` by
-autograd, so any torch code in `drive_fn` (and the device's rounding) is differentiated exactly
-as locally. Every tape of one call (a broadcast, several QNodes in one `qml.execute`) goes in
-one job; past a job's 64 circuits or 1 MiB, in as few jobs as hold them, all sent before any
-is waited for (each more job is one more round trip, logged at INFO on `cosmiq.remote`).
+**One request per training step.** A forward pass with gradients on also brings back what the
+backward pass needs, so a training step is one request. That costs extra when no backward pass
+follows: evaluate under `torch.no_grad()` when you don't need gradients (validation, logging,
+plotting). Measuring one `expval` of a sum is cheaper than measuring each term.
 
-- A forward pass that takes no gradient (under `torch.no_grad()`, a plain autograd call, the
-  numpy interface) asks for none. **A forward pass with gradients on asks for the Jacobian
-  even when no backward pass follows**, which costs the box a second, gradient run and a
-  reverse pass per output: evaluate under `torch.no_grad()` when you don't need gradients
-  (validation, logging, plotting).
-- The box takes one reverse pass per scalar output, so measure an `expval` of a sum rather than
-  each term: a sum is measured whole (one output).
-- A Jacobian stays until the device's next forward pass after it was used (autograd's
-  `qml.jacobian` asks for one product per output of the same tapes); at most 64 unused ones
-  are kept. A backward pass whose Jacobian isn't held (it was dropped, the forward pass wasn't
-  this device's, or the device's emulator options changed since) costs one more job, logged at
-  INFO on `cosmiq.remote`; its Jacobian is kept for the next product.
-
-**Limits** (each is refused before anything is sent, saying what to cut): 10,000 operations and
-64 measurements per tape, 30 wires, an observable of at most 1,024 terms and factors and 16
-levels deep, a circuit that fits a 1 MiB job, and a result of 8 MiB per job (the Jacobian's
-size grows with outputs $\times$ trainable values). A `Projector` onto a state vector
-isn't carried (basis states are), nor are complex scalar factors. Everything `cosmiq.emulator`
-refuses, `cosmiq.remote` refuses alike.
+**Limits:** very large circuits are refused before anything is sent, with a message saying what
+to cut ([the details](claims/digital-evidence.md#pennylane)). Everything `cosmiq.emulator`
+refuses, `cosmiq.remote` refuses too.
 
 ## Tutorials
 
@@ -293,3 +286,5 @@ refuses, `cosmiq.remote` refuses alike.
   torch, and the same gradient by SPSA from shots.
 - [Tutorial 3](tutorials/03_pennylane_mis.py): a maximum independent set on a unit-disk
   graph, with $n_i$ and $n_i n_j$.
+
+Tested limits are on [Claims and limits](claims/index.md).

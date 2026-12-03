@@ -1,0 +1,25 @@
+# Anchors removed or renamed in docs-b (page.md#old -> page.md#new). Paths are relative to docs/.
+# Inbound links found by grep at the start (all outside docs-b's files unless noted):
+#   claims/tested.md (8 links)  digital.md#what-was-tested-exits-a1-a12-stage-81a
+#   remote.md                   pennylane.md#on-your-own-box-cosmiqremote
+# Every other inbound anchor into these pages is unchanged:
+#   digital.md#sizes-memory-and-the-simulator, digital.md#what-is-refused-and-why, qiskit.md#remote,
+#   pennylane.md#what-it-doesnt-do, quickstart.md#when-a-program-breaks-a-rule,
+#   quickstart.md#keeping-a-parameter-inside-the-devices-limits, conventions.md#time
+
+digital.md#what-was-tested-exits-a1-a12-stage-81a -> claims/digital-evidence.md#the-digital-path
+digital.md#noise-pauli-trajectories -> digital.md#noise
+digital.md#named-limits-not-built-not-claimed -> digital.md#what-it-doesnt-do
+pennylane.md#on-your-own-box-cosmiqremote -> pennylane.md#remote-cosmiqremote
+
+# Moved content without its own old anchor (for links you may want to point at the details):
+#   digital.md "Noise" channel definitions      -> claims/digital-evidence.md#the-noise-model-in-full
+#   digital.md max_memory planning model        -> claims/digital-evidence.md#the-simulators-memory-plan
+#   qiskit.md "Remote" caps, seeds, estimator   -> claims/digital-evidence.md#remote-jobs (exits B1, B2)
+#   pennylane.md config table, suite, caps      -> claims/digital-evidence.md#pennylane
+#   conventions.md "How the signs are tested"   -> claims/digital-evidence.md#how-the-signs-are-tested
+#   conventions.md float-noise ends, staircase  -> claims/digital-evidence.md#conventions-two-more-details
+# claims/tested.md's row for exit B2 links qiskit.md#remote (still valid); its details now live at
+#   claims/digital-evidence.md#remote-jobs.
+
+new page: claims/digital-evidence.md (not in any toctree yet: add it to claims/index.md's toctree)
