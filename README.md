@@ -15,10 +15,18 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-Apache%202.0-green?style=flat-square" alt="Apache-2.0"></a>
 </p>
 
-**cosmiq** is an open-source Python SDK for hybrid quantum-classical algorithms on neutral
-atoms, built on PyTorch. An analog Rydberg program is a `torch.nn.Module`: its pulse
-parameters train like any network's, checked against a device's limits, on a state-vector
-emulator that runs on a laptop CPU or a CUDA GPU.
+**cosmiq** is an open-source Python library for building and training programs for
+neutral-atom quantum computers.
+
+It is for researchers and engineers working on quantum machine learning and hybrid
+quantum-classical algorithms. You describe how lasers drive a group of atoms, choose which
+settings should be learned, and train them with PyTorch, the same way you would train a neural
+network.
+
+cosmiq simulates the atoms on a laptop or a GPU, computes the gradients that training needs,
+and checks every program against what the device can actually do, so what you train stays
+within the hardware's limits. It works inside PennyLane and Qiskit, and exports programs to
+Pulser and Amazon Braket.
 
 > [!IMPORTANT]
 > **Status: alpha (v0.1).** The API may still change between minor releases, always with a

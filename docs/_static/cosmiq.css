@@ -1930,10 +1930,19 @@ html[data-theme="dark"] .bd-article .cosmiq-home-buttons a.cosmiq-run-studio {
   line-height: 1.75rem;
 }
 
-/* The facts line: text-sm text-fg-muted */
-.bd-article section#cosmiq > p:nth-of-type(3) {
+/* The rest of the introduction (what it's for, what it does): text-lg text-fg-secondary. */
+.bd-article section#cosmiq > p:nth-of-type(n + 3) {
+  color: var(--io-fg-secondary);
+  font-size: 1.0625rem;
+  line-height: 1.75rem;
+}
+
+/* The facts line, the paragraph just above the buttons: text-sm text-fg-muted. */
+.bd-article section#cosmiq > p:has(+ .cosmiq-home-buttons) {
   color: var(--io-fg-muted);
   font-size: 0.875rem;
+  line-height: 1.25rem;
+  margin-top: 1.25rem;
 }
 
 .bd-article section#cosmiq > .cosmiq-home-buttons {
