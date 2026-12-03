@@ -7,12 +7,12 @@ kernelspec:
 
 # Your first program
 
-A chain of three atoms, a global drive whose amplitude and detuning sweep are trainable, checked
-against the reference device `cosmiq-ref-1`, and trained to raise the Rydberg population. This is
-the README's example: the site runs it at every build, so the output below is the code's own.
+This page builds a small program — three atoms and a laser pulse with three settings to learn —
+checks it against the bundled reference device, and trains it for five steps with PyTorch. The
+site runs this page at every build, so the output shown is the code's own.
 
-Plain numbers mean µs, µm and rad/µs; the multipliers in `cosmiq.units` convert into them, so
-`1.5 * MHz` is $2\pi \cdot 1.5\,\mathrm{rad/\mu s}$ ([Conventions](../conventions.md)).
+Times are in µs and distances in µm. Frequencies are written with `MHz` from `cosmiq.units`, as
+in `1.5 * MHz` ([Conventions](../conventions.md) has the details).
 
 ```{code-cell} python
 import torch
@@ -39,18 +39,21 @@ for _ in range(5):
     optimizer.step()
 ```
 
-- `cq.program(register, drive_fn, parameters)` makes a `torch.nn.Module`: its parameters are the
-  dict's values, and `program()` returns the schedule.
-- `.to_target("cosmiq-ref-1")` checks the program against the device now, and rounds it onto
-  the device's grid when it runs. A value outside a limit raises `ConstraintError`, naming the
-  parameter ([Quickstart](../quickstart.md)).
-- `cq.Emulator(observable=density())` returns $\langle n_i \rangle$ for each atom, differentiable: the gradient
-  comes from the emulator's reversible adjoint ([The emulator](../emulator.md)).
+- `cq.program(register, drive_fn, params)` makes the program: a PyTorch module whose trainable
+  parameters are the dict's values. `drive_fn` turns them into the laser pulse, and
+  `program()` returns the resulting schedule.
+- `.to_target("cosmiq-ref-1")` checks the program against the reference device straight away.
+  A value the device can't play raises `ConstraintError`, naming the parameter behind it
+  ([Quickstart](../quickstart.md)).
+- `cq.Emulator(observable=density())` simulates the atoms and returns how excited each atom
+  ends up; you can call `.backward()` on the result to get exact gradients for training
+  ([The emulator](../emulator.md)).
 
 ## The same gradient from shots
 
-Hardware gives only shots, so there the gradient has to be estimated. SPSA perturbs every
-parameter at once, two runs per direction, and reports a standard error:
+Real hardware returns only measurement counts, so there a gradient has to be estimated from
+them. `cq.gradients.estimate` does this with SPSA: it nudges every setting at once in a random
+direction, runs the program on both sides, and compares the counts:
 
 ```{code-cell} python
 # The same gradient from shots, as the hardware would have to estimate it:
@@ -68,6 +71,8 @@ for name, value in g.value.items():
     print(name, float(value), "±", float(g.stderr[name]))
 ```
 
-`seed=1` fixes every direction and every shot, so the numbers above are the same at each build
-on the same versions. Next: [check your install](check-install.md), or the
-[tutorials](../tutorials/index.md).
+`shots=500` is the number of measurements in each run. `samples=10` is the number of random
+directions, each run twice, so 10,000 shots in all. `seed=1` makes the result repeatable. Each
+estimate comes with its standard error, after the ±.
+
+Next: [check your install](check-install.md), or the [tutorials](../tutorials/index.md).
