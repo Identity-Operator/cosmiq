@@ -8,12 +8,14 @@ a sweep over several settings, or as a practice run of a virtual QPU loop that s
 ```python
 import torch
 import cosmiq as cq
+from cosmiq.emulator import density
 from cosmiq.runtime import log, runtime, steps
+from mymodels import build, loss_fn, x  # your code, shipped with the run by include=
 
 
 @runtime(target="emu:gpu", max_minutes=60, include=["mymodels"])
 def train(cfg):
-    program, head = build(cfg)  # your code: ordinary torch modules
+    program, head = build(cfg)  # ordinary torch modules
     opt = torch.optim.Adam([*program.parameters(), *head.parameters()], lr=cfg["lr"])
     emulator = cq.Emulator(precision="double", gradient="adjoint")
     for step in steps(
@@ -179,10 +181,10 @@ priced.** It tells you, before you queue a loop on the virtual QPU, how many job
 sends and how long the site would project them to take.
 
 ```python
-run = train.local({"steps": 20}, rehearse="vqpu:cosmiq-ref-1")
+run = train.local({"lr": 0.02, "steps": 20}, rehearse="vqpu:cosmiq-ref-1")
 print(run.rehearsal.jobs, run.rehearsal.shots, run.rehearsal.projected_seconds)
 again = train.local(  # the same practice run, repeated offline
-    {"steps": 20},
+    {"lr": 0.02, "steps": 20},
     rehearse="vqpu:cosmiq-ref-1",
     rehearse_seed=int(run.rehearsal.seed),
     rehearse_snapshot=run.run_dir / "rehearsal-snapshot.json",
