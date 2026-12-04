@@ -636,27 +636,34 @@ def test_a_gradient_run_on_hard_problems_keeps_an_honest_estimate(name: str) -> 
 def test_a_gradient_run_imports_neither_dynamo_nor_sympy() -> None:
     # torch.utils.checkpoint imports torch._dynamo on its first call (about 1 s with torch 2.2
     # here), and autograd.grad's grad_outputs torch.fx's symbolic shapes with sympy (0.6 s):
-    # uᵢ's pieces rebuild their graphs without either. What `import torch` itself loads isn't
-    # the run's (torch 2.5's import loads sympy): the run and cosmiq's imports add neither.
+    # uᵢ's pieces rebuild their graphs without either. Printed at each stage: after `import
+    # torch`, after a plain autograd.grad (what any torch user's backward loads), after
+    # cosmiq's imports and after the run; cosmiq's imports and its run add neither.
     code = (
         "import sys, torch\n"
         "names = ('torch._dynamo', 'sympy')\n"
-        "print(*(name in sys.modules for name in names))\n"
+        "def show(): print(*(name in sys.modules for name in names))\n"
+        "show()\n"
+        "x = torch.ones(2, dtype=torch.float64, requires_grad=True)\n"
+        "torch.autograd.grad((x * x).sum(), [x])\n"
+        "show()\n"
         "from cosmiq.emulator._contracts import EngineOptions, Problem\n"
         "from cosmiq.emulator._engine import evolve\n"
+        "show()\n"
         "omega = torch.full((1, 3, 2), 5.0, dtype=torch.float64, requires_grad=True)\n"
         "zero = torch.zeros(1, 3, 2, dtype=torch.float64)\n"
         "p = Problem(0.004, omega, torch.zeros(1, 3, dtype=torch.float64), zero,"
         " torch.tensor([[[0.0, 0.0], [6.0, 0.0]]], dtype=torch.float64), 5420158.53)\n"
         "torch.autograd.grad(evolve(p, EngineOptions()).state.abs().sum(), [omega])\n"
-        "print(*(name in sys.modules for name in names))\n"
+        "show()\n"
     )
     out = subprocess.run(  # noqa: S603 (our own interpreter and code)
         [sys.executable, "-c", code], capture_output=True, text=True, check=True, timeout=120
     )
-    with_torch, after_the_run = out.stdout.strip().splitlines()
-    assert after_the_run == with_torch, (with_torch, after_the_run)
-    assert after_the_run.split()[0] == "False"  # no torch imports dynamo by itself
+    stages = out.stdout.strip().splitlines()
+    assert len(stages) == 4, stages
+    assert stages[1:] == [stages[1]] * 3, stages  # cosmiq's imports and run: nothing more
+    assert stages[1].split()[0] == "False", stages  # and torch itself no dynamo
 
 
 def sweep_problem(seed: int, k: int) -> Problem:

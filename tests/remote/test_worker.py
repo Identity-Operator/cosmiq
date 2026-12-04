@@ -211,8 +211,16 @@ def test_the_process_end_to_end() -> None:
         _stderr_until(process, "job b: running")  # it's in execute now: no timing guess
         process.send_signal(signal.SIGINT)
         answer = json.loads(process.stdout.readline())
-        assert (answer["type"], answer["job_id"], answer["code"]) == ("error", "b", "interrupted")
-        assert process.wait(timeout=60) == 130
+        rest = ""
+        try:
+            code: int | None = process.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            code = None
+        else:
+            rest = process.stderr.read() if process.stderr is not None else ""
+        found = (answer["type"], answer["job_id"], answer.get("code"), code)
+        shown = {k: v for k, v in answer.items() if k != "result"}
+        assert found == ("error", "b", "interrupted", 130), (shown, rest)
     finally:
         if process.poll() is None:
             process.kill()

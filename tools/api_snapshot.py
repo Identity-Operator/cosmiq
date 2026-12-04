@@ -51,10 +51,18 @@ from typing import Any
 import pydantic
 
 SNAPSHOT = Path(__file__).resolve().parent.parent / "api" / "public_api.txt"
-OPTIONAL = {"cosmiq.pennylane": "pennylane", "cosmiq.qiskit": "qiskit", "cosmiq.qec": "stim"}
-"""Subpackages that need an extra, and the distribution each one needs. Asked of the installed
-metadata, not the import system, which a directory named like it (tests/pennylane/, with
-tests/ on sys.path under pytest) would fool."""
+OPTIONAL = {
+    "cosmiq.pennylane": "pennylane",
+    "cosmiq.qiskit": "qiskit",
+    "cosmiq.qec": "stim",
+    "cosmiq.library.iqp": "qiskit",
+}
+"""Subpackages (and names) that need an extra, and the distribution each one needs. Asked of
+the installed metadata, not the import system, which a directory named like it
+(tests/pennylane/, with tests/ on sys.path under pytest) would fool."""
+LAZY = {"cosmiq.library.iqp": "cosmiq.library._iqp"}
+"""Public names loaded on first use (a module's `__getattr__`), and the module behind each:
+the one whose presence says the name exists here."""
 ALWAYS = ("__init__", "__call__", "forward")
 """Members recorded even when a base outside cosmiq defines them too."""
 HOOKS = (
@@ -75,7 +83,7 @@ def skipped() -> list[str]:
     return sorted(
         package
         for package, needs in OPTIONAL.items()
-        if not installed(needs) and importlib.util.find_spec(package)
+        if not installed(needs) and importlib.util.find_spec(LAZY.get(package, package))
     )
 
 
@@ -104,12 +112,15 @@ def collect() -> list[str]:
     """Every line of the snapshot, sorted by name (a class before its members), from what can
     be imported here."""
     lines: set[str] = set()
+    left_out = skipped()
     for module_name in public_modules():
         module = importlib.import_module(module_name)
         call = vars(type(module)).get("__call__")  # a cosmiq module class's own, if any
         if call is not None:
             lines.add(f"{module_name}: callable{_parameters(call, 1)}")
         for name in getattr(module, "__all__", ()):
+            if any(_under(f"{module_name}.{name}", package) for package in left_out):
+                continue  # a lazily loaded name whose extra is missing: getattr would import it
             value = getattr(module, name)
             lines.update(_describe(f"{module_name}.{name}", value, frozenset({module_name})))
     return sorted(lines, key=lambda line: line.partition(": ")[0])
