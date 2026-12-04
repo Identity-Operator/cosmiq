@@ -12,148 +12,36 @@ env:
   UV_NO_SYNC: "1"
 
 jobs:
-  pypi-smoke:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: astral-sh/setup-uv@v5
-      - name: install cosmiq[pennylane]==0.1.0 from PyPI into a fresh venv
-        run: |
-          cd "$RUNNER_TEMP"
-          uv venv --python 3.12 smoke
-          uv pip install --python smoke/bin/python --no-cache "cosmiq[pennylane]==0.1.0"
-          uv pip list --python smoke/bin/python | grep -iE "^(cosmiq|torch|pennylane|numpy|pydantic) "
-      - name: smoke check
-        run: |
-          cd "$RUNNER_TEMP"
-          cat > smoke.py <<'PY'
-          import cosmiq
-          print("cosmiq", cosmiq.__version__, cosmiq.__file__)
-          assert cosmiq.__version__ == "0.1.0"
-          import pennylane as qml
-          device = qml.device("cosmiq.emulator", wires=2)
-          print("device", device)
-
-          # The README's first example, verbatim.
-          import torch
-          import cosmiq as cq
-          from cosmiq.emulator import density
-          from cosmiq.units import MHz, us
-
-          t = [0.0, 0.2 * us, 0.8 * us, 1.0 * us]  # on the device's 4 ns clock
-          program = cq.program(
-              cq.Register.chain(3, spacing=6.1),  # µm
-              lambda p: cq.GlobalDrive(
-                  amplitude=cq.pwl(t, [0.0, p["omega"], p["omega"], 0.0]),
-                  detuning=cq.pwl(t, [p["start"], p["start"], p["stop"], p["stop"]]),
-              ),
-              {"omega": 1.5 * MHz, "start": -2.0 * MHz, "stop": 2.0 * MHz},
-          ).to_target("cosmiq-ref-1")  # checked against the device; ConstraintError if not
-
-          emulator = cq.Emulator(observable=density())  # the CPU, complex128
-          optimizer = torch.optim.Adam(program.parameters(), lr=0.1)
-          for _ in range(5):
-              optimizer.zero_grad()
-              loss = -emulator(program())[0].sum()  # maximise the Rydberg population
-              loss.backward()  # exact gradients, through the device's rounding
-              optimizer.step()
-          print("loss", float(loss))
-
-          # The same gradient from shots, as the hardware would have to estimate it:
-          shots_only = cq.Emulator(samples_only=True)
-          g = cq.gradients.estimate(
-              program,
-              lambda result: float(result.shots[0].rydberg_density.sum()),
-              emulator=shots_only,
-              shots=500,
-              samples=10,  # SPSA directions, two runs each
-              seed=1,
-          )
-          print(g.method, g.shots)  # spsa 10000
-          for name, value in g.value.items():
-              print(name, float(value), "±", float(g.stderr[name]))
-          print("SMOKE OK")
-          PY
-          smoke/bin/python -I smoke.py
-
   pinned-diag:
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.11", "3.12", "3.13"]
-        numpy: [""]
-        rep: [1, 2]
-        include:
-          - python: "3.12"
-            numpy: "2.4.6"
-            rep: 1
-          - python: "3.12"
-            numpy: "2.4.6"
-            rep: 2
+        rep: [1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: ci/setup.sh ${{ matrix.python }}
-      - if: matrix.numpy != ''
-        run: uv pip install "numpy==${{ matrix.numpy }}"
-      - run: lscpu | grep -E "Model name|^CPU\(s\)" || true
+      - run: ci/setup.sh 3.12
+      - run: lscpu | grep -E "Model name|Vendor ID" || true
       - run: |
           uv run python - <<'PY'
-          import json, sys
-          import numpy, torch
+          import sys
+          import torch
           sys.path.insert(0, "tests")
+          import cosmiq as cq
+          from cosmiq.emulator import Emulator, correlation, density
           from emulator import _pinned
-          from emulator.test_pinned import PINNED
-          print("python", sys.version.split()[0], "numpy", numpy.__version__, "torch", torch.__version__)
-          print("cpu capability", torch.backends.cpu.get_cpu_capability())
-          found = _pinned.runs()
-          pinned = PINNED[_pinned.environment()]
-          print(json.dumps(found, indent=1))
-          print("DIFFERS:", sorted(k for k in found if found[k] != pinned[k]))
+          print("environment", _pinned.environment(), torch.backends.cpu.get_cpu_capability())
+          with torch.no_grad():
+              schedule = _pinned.program()()
+          noisy = Emulator().run(
+              schedule, observables=[density(), correlation()], noise="device", trajectories=6, seed=5
+          )
+          for name, t in (
+              ("correlation", noisy.expectations["correlation"]),
+              ("stderr", noisy.report.standard_error["density"]),
+              ("density", noisy.expectations["density"]),
+          ):
+              print("VALUES", name, [float(x).hex() for x in t.flatten().tolist()])
           PY
 
-  gc-diag:
-    strategy:
-      fail-fast: false
-      matrix:
-        python: ["3.11", "3.12", "3.13"]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-      - run: ci/setup.sh ${{ matrix.python }}
-      - run: |
-          uv run python - <<'PY'
-          import gc, sys, time
-          sys.path.insert(0, "tests")
-          from runtime.test_checkpoint import long_key_over_containers
-          from cosmiq.runtime import load_checkpoint
-
-          def timed(data, gc_on):
-              if not gc_on:
-                  gc.collect()
-                  gc.disable()
-              before = sum(s["collections"] for s in gc.get_stats()[2:])
-              began = time.process_time()
-              load_checkpoint(data)
-              spent = time.process_time() - began
-              full = sum(s["collections"] for s in gc.get_stats()[2:]) - before
-              gc.enable()
-              return round(spent, 3), full
-
-          print("python", sys.version.split()[0])
-          files = {k: (long_key_over_containers(1, k), long_key_over_containers(4, k)) for k in ("lists", "pairs")}
-          for heap in (0, 2_000_000, 6_000_000):
-              ballast = [[] for _ in range(heap)]  # tracked containers: a test session's heap
-              for kind, (one, four) in files.items():
-                  for gc_on in (True, False):
-                      a = [timed(one, gc_on) for _ in range(5)]
-                      b = [timed(four, gc_on) for _ in range(5)]
-                      ratio = min(t for t, _ in b) / min(t for t, _ in a)
-                      print(f"heap={heap:>9} {kind:5} gc={'on ' if gc_on else 'off'} ratio={ratio:5.2f}  1MiB={a}  4MiB={b}")
-              del ballast
-          PY
