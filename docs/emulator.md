@@ -237,9 +237,23 @@ It computes the effect of noise exactly instead of averaging noisy runs, and tak
 gradients under `noise="hardware"`. Use it on small registers (up to 12 atoms, 10 with
 gradients), on the CPU.
 
+It's the slowest simulator: each extra atom multiplies its cost by four, so start small.
+
 ```python
+from cosmiq.units import MHz, us
+
+t = [0.0, 0.2 * us, 0.8 * us, 1.0 * us]
+small = cq.program(  # three atoms: a quick example
+    cq.Register.chain(3, spacing=6.1),
+    lambda p: cq.GlobalDrive(
+        amplitude=cq.pwl(t, [0.0, p["omega"], p["omega"], 0.0]),
+        detuning=cq.pwl(t, [p["start"], p["start"], p["stop"], p["stop"]]),
+    ),
+    {"omega": 1.5 * MHz, "start": -2.0 * MHz, "stop": 2.0 * MHz},
+).to_target("cosmiq-ref-1")
+
 exact = cq.Emulator(method="density_matrix")
-result = exact.run(program(), observables=[density()], noise="hardware")
+result = exact.run(small(), observables=[density()], noise="hardware")
 result.expectations["density"].sum().backward()
 ```
 

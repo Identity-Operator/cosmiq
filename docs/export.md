@@ -35,7 +35,7 @@ either sign.
 
 ## Running the exports
 
-On Braket's local simulator (the `amazon-braket-sdk` package):
+On Braket's local simulator (install it with `pip install amazon-braket-sdk`):
 
 ```python
 from braket.devices import LocalSimulator

@@ -180,8 +180,25 @@ on this machine, along the virtual QPU's own path. **No job leaves this machine,
 priced.** It tells you, before you queue a loop on the virtual QPU, how many jobs and shots it
 sends and how long the site would project them to take.
 
+By default a practice run reads the virtual QPU's numbers (its shot rate and its overhead per
+job) from identityoperator.com, which needs an API key. Remote access isn't open yet, so pass
+numbers of your own, as here:
+
 ```python
-run = train.local({"lr": 0.02, "steps": 20}, rehearse="vqpu:cosmiq-ref-1")
+numbers = cq.remote.TargetStatus(
+    id="vqpu:cosmiq-ref-1",
+    status="online",
+    queue_depth=0,
+    next_window=None,
+    calibration_id=None,
+    shot_rate_hz=2.0,  # example numbers, not the site's
+    job_overhead_s=2.0,
+    max_atoms=20,
+    keys=(),
+)
+run = train.local(
+    {"lr": 0.02, "steps": 20}, rehearse="vqpu:cosmiq-ref-1", rehearse_snapshot=numbers
+)
 print(run.rehearsal.jobs, run.rehearsal.shots, run.rehearsal.projected_seconds)
 again = train.local(  # the same practice run, repeated offline
     {"lr": 0.02, "steps": 20},
