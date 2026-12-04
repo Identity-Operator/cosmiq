@@ -240,6 +240,8 @@ gradients), on the CPU.
 It's the slowest simulator: each extra atom multiplies its cost by four, so start small.
 
 ```python
+from cosmiq.devices import get
+from cosmiq.emulator import NoiseModel
 from cosmiq.units import MHz, us
 
 t = [0.0, 0.2 * us, 0.8 * us, 1.0 * us]
@@ -252,10 +254,15 @@ small = cq.program(  # three atoms: a quick example
     {"omega": 1.5 * MHz, "start": -2.0 * MHz, "stop": 2.0 * MHz},
 ).to_target("cosmiq-ref-1")
 
+t2 = NoiseModel.from_spec(get("cosmiq-ref-1"), include=["coherence"], hardware=True)  # T2 only
 exact = cq.Emulator(method="density_matrix")
-result = exact.run(small(), observables=[density()], noise="hardware")
+result = exact.run(small(), observables=[density()], noise=t2)  # one exact run
 result.expectations["density"].sum().backward()
 ```
+
+With T2 alone (decay and dephasing) it's one exact run, which takes seconds. The rest of
+`noise="hardware"` (the laser, thermal and loss noise) is still drawn at random, 100 runs by
+default, each one a density-matrix run: with all of it, this example takes minutes.
 
 ### `gradient="trajectory"`: gradients through hardware noise (experimental)
 
