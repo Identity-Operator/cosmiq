@@ -5,9 +5,6 @@ features:
     optimum that lies on a limit (full :math:`\Omega`, for example). Project it after each optimiser step
     with ``cq.project_(program)``, or with ``cq.project_(program, after=optimizer)``, which does
     it after every ``optimizer.step()`` and returns the hook's handle. A clamp-mode value left
-    outside its limits raises ``FormatError`` when it's called. ``mode="sigmoid"``, the
-    default, behaves as before.
-upgrade:
-  - |
-    A ``Bounded`` value's ``state_dict`` now records its mode. Checkpoints saved before it load
-    as sigmoid-mode values; loading one into a value of the other mode raises ``FormatError``.
+    outside its limits raises ``FormatError`` when it's called. ``mode="sigmoid"`` is the
+    default. A ``Bounded`` value's ``state_dict`` records its mode; loading one into a value of
+    the other mode raises ``FormatError``.

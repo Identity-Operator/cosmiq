@@ -1,7 +1,7 @@
 ---
 other:
   - |
-    Export conformance (docs/export.md, D87). A fixed corpus of 12 programs inside
+    Export conformance (docs/export.md). A fixed corpus of 12 programs inside
     cosmiq-ref-1's limits (N = 1 to 6) is exported with ``to_braket_ahs`` and
     ``to_pulser`` and run on the exporters' own offline simulators: Braket's
     ``RydbergAtomSimulator`` at 0.5 ns steps for :math:`10^5` shots, graded by a G-test
@@ -10,12 +10,3 @@ other:
     corrupted exports (the detuning x 1.02, the phase sign flipped, the local
     pattern reversed) must fail the same rules. Noise off, :math:`N \le 6` and the corpus
     only; no claim about any real QPU.
-fixes:
-  - |
-    ``to_pulser`` writes each sloped PWL piece as a ``CustomWaveform`` of the
-    PWL's per-nanosecond midpoint samples, instead of a ``RampWaveform``.
-    Pulser samples a ramp of d ns from start to stop at k = 0 ... d - 1, so
-    every exported ramp reached its end value 1 ns early; on the conformance
-    corpus that took up to 87% of the 1e-3 budget against cosmiq's emulator
-    (Stage 8.6). Each segment's area stays exact, and the samples are convex
-    combinations of the piece's end values, so :math:`\Omega` never goes negative.

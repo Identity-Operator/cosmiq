@@ -13,7 +13,7 @@ features:
     supplied as a ``TargetStatus`` or as a run's ``rehearsal-snapshot.json``, and checked.
   - |
     New refusals: ``REHEARSAL_TARGET``, ``REHEARSAL_SNAPSHOT``, ``REHEARSAL_NO_SITE``, and
-    ``REHEARSAL_UNVERIFIED`` (no longer reserved): an emulator call that bypassed a refusal
+    ``REHEARSAL_UNVERIFIED``: an emulator call that bypassed a refusal
     anywhere in a rehearsal ends it ``failed`` with a ``refused`` report. ``rehearse=`` with
     ``resume_from=`` is ``NOT_IN_V1``.
   - |
@@ -23,7 +23,7 @@ features:
 other:
   - |
     Rehearsal's totals are the site's formula applied to the jobs the run sent (tested); they
-    have not yet been compared with the vQPU pool (exit E4). Only the job's rules, the row and
+    have not yet been compared with the vQPU pool. Only the job's rules, the row and
     shots-total caps and the atom cap are modelled: no queue, window, credential, plan limit,
     wall-time limit, cancellation or money figure. CUDA is untested: on a GPU machine a rehearsal's jobs run on CUDA, where nothing is
     claimed.

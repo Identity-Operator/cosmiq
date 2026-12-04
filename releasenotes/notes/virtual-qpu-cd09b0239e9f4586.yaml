@@ -2,22 +2,23 @@
 features:
   - |
     The virtual QPU, client side: ``cq.remote.session("vqpu:cosmiq-ref-1")`` (or ``-ideal``,
-    ``-future``) takes no ``max_minutes`` and starts nothing. Its ``run`` and ``submit`` take
-    ``shots`` (1 to 1,000 per row) and ``clock`` ("fast" or "realistic") only: the box owns
+    ``-future``) takes no ``max_minutes`` (``emu:*`` targets still require it) and starts
+    nothing. Its ``run`` and ``submit`` take ``shots`` (1 to 1,000 per row) and ``clock`` ("fast" or "realistic") only: the box owns
     every option that changes the physics, so observables, gradients, ``noise``, ``seed``,
     ``trajectories``, ``dt``, ``spec``, ``emulator``, ``initial`` and ``keep_state`` are
-    refused before anything is sent. Results hold shots without seeds and the reports'
-    whitelist. ``cq.gradients.estimate(..., emulator=<vqpu session>, shots=n)`` sends one job
+    refused before anything is sent, and a vQPU job that carries anything else is refused with
+    ``invalid_job``, naming the field and the rule. Results hold shots without seeds and the
+    reports' whitelist. ``cq.gradients.estimate(..., emulator=<vqpu session>, shots=n)`` sends one job
     with null seeds.
   - |
-    ``RemoteSession.status()`` on a vQPU session returns the target's ``TargetStatus`` from
-    ``GET /v1/targets`` (status, queue depth, next maintenance window, calibration, shot rate,
+    ``RemoteSession.status()`` returns a ``SessionStatus`` or, on a vQPU session, the target's
+    ``TargetStatus`` from ``GET /v1/targets`` (status, queue depth, next maintenance window, calibration, shot rate,
     job overhead, emulated-atom cap and receipt keys). ``RemoteJob.receipt(verify=True)`` and
     ``cq.remote.verify(view, keys, job=...)`` check the site's signed receipt beside a vQPU
     result: its domain, its key and that key's validity, the ed25519 signature over its
     RFC 8785 canonical JSON, the result's digest and the job's. A receipt proves that the site
     accepted the result for that job from one of its pool boxes, not the computation itself.
-    The signature check needs the new optional extra ``cosmiq[verify]`` (``cryptography``).
+    The signature check needs the optional extra ``cosmiq[verify]`` (``cryptography``).
   - |
     ``cosmiq.job/1`` takes ``vqpu:*`` targets with an optional ``"vqpu": {"clock"}`` field, and
     ``run.noise: "hardware"`` on any target (forward only: a gradient with it is refused).
@@ -25,16 +26,9 @@ features:
     (its seed and atom cap): each group seeded ``child_seed(lease seed, "group", k)``, the
     schedule rounded onto the device's grid and checked (``discretize``), then ``noise=
     "hardware"``, samples-only, one trajectory per shot, complex128 on ``torch-kron``.
-    ``cosmiq.result/1`` gains an optional ``vqpu`` block, and its reports' fields beyond the
-    whitelist become optional (older readers ignore what they don't know).
+    ``cosmiq.result/1`` has an optional ``vqpu`` block, and its reports' fields beyond the
+    whitelist are optional.
   - |
     The job process, ``python -m cosmiq.remote._worker``, takes ``--once`` (one job, then
     exit 0) and ``--prespawn`` (the same, warmed up before its ready line), and a job line may
     carry the site's ``lease``.
-upgrade:
-  - |
-    ``cq.remote.session(target, ...)``'s ``max_minutes`` is optional in the signature, but
-    still required for ``emu:*`` targets (a ``TypeError`` without it, as before).
-    ``RemoteSession.status()`` returns a ``SessionStatus`` or, on a vQPU session, a
-    ``TargetStatus``. A vQPU job is refused with ``invalid_job``, naming the field and the rule,
-    when it carries anything but what the virtual QPU allows.

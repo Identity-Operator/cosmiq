@@ -3,5 +3,4 @@ features:
   - |
     ``cosmiq.conventions.CONVENTIONS.state_order`` says how a state vector or a probability
     vector is indexed: entry :math:`b` is the basis state with :math:`b = \sum_i s_i \cdot 2^{N-1-i}`, where :math:`s_i` is 0 for :math:`g`
-    and 1 for r, so atom 0 is the most significant bit. It adds a meaning and changes none, so
-    the conventions version stays "1".
+    and 1 for r, so atom 0 is the most significant bit. The conventions version is "1".

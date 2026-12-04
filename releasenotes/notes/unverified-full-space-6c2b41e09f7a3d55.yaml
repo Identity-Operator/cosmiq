@@ -1,8 +1,8 @@
 ---
 features:
   - |
-    ``Emulator(..., unverified="reason")`` in the full space (Stage 6c-2, docs/emulator.md
-    "Unverified mode"): three refusals for lack of evidence no longer stop the call.
+    ``Emulator(..., unverified="reason")`` in the full space (docs/emulator.md, "Running
+    outside the tested range"): three refusals for lack of evidence don't stop the call.
     ``method="density_matrix"`` above 12 atoms, forward (``DM_SIZE``), runs on the same engine,
     as asked; ``gradient="trajectory"`` in complex64 (``TRAJ_C64``) runs the record pass and
     its replay in complex64; and either off the CPU (``ENG_CPU``) runs there, the trajectory
@@ -16,8 +16,3 @@ features:
     Through an unverified emulator, a refusal that comes after a bypassed one, before the run
     or during it (``ENG_MEMORY``, ``ENG_TOL_FLOOR``, ...), ends with "this call had bypassed:
     <codes>", in the full space as in ``space="blockade"``.
-upgrade:
-  - |
-    A strict emulator (no ``unverified=``) is unchanged: the five full-space codes raise where
-    and as they did, with the same type and message. Their "not yet bypassable by unverified=
-    (planned for 6c-2)" note through an unverified emulator is gone.

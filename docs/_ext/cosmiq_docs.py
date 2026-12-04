@@ -500,8 +500,9 @@ class DeprecatedApi(SphinxDirective):
 class ReleaseNotes(SphinxDirective):
     """reno's notes, newest version first; `:section: deprecations` shows one section.
 
-    Used inside ```{eval-rst}```: the notes are reStructuredText. Before the first tag reno
-    puts every note under "0.0.0", which is titled as unreleased here.
+    Used inside ```{eval-rst}```: the notes are reStructuredText. A tag's "v" is dropped from
+    its title. Before the first tag reno puts every note under "0.0.0", which is titled with
+    cosmiq's version: as it is for a release, and as unreleased for a development version.
     """
 
     option_spec: ClassVar[dict[str, Any]] = {"section": directives.unchanged}
@@ -525,7 +526,7 @@ class ReleaseNotes(SphinxDirective):
                 groups = [(t, items) for t, items in groups if items]
                 if not groups:
                     continue
-                title = version if version != "0.0.0" else f"Unreleased ({cosmiq.__version__})"
+                title = release_title(version, cosmiq.__version__)
                 version_node = self.section(title, version)
                 out.append(version_node)
                 for heading, items in groups:
@@ -559,6 +560,16 @@ class ReleaseNotes(SphinxDirective):
         node = nodes.section(ids=[nodes.make_id(f"release-{key}")])
         node += nodes.title(title, title)
         return node
+
+
+def release_title(version: str, current: str) -> str:
+    """A release-notes version's title: "0.1.0" for reno's "v0.1.0" or "0.1.0"; before the first
+    tag (reno's "0.0.0"), cosmiq's version, or "Unreleased (...)" for a development version."""
+    if version != "0.0.0":
+        return version.removeprefix("v")
+    if re.search(r"(dev|a|b|rc)\d*$", current):
+        return f"Unreleased ({current})"
+    return current
 
 
 def rst_problems(text: str) -> bool:

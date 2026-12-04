@@ -6,8 +6,8 @@ features:
     up to 16 qubits (every size from 1 to 16 tested). Each device's native
     gates, timing and Pauli noise live in its own digital profile,
     ``cosmiq.digital.profile("cosmiq-ref-1")`` (profile_version 1.0.0; also
-    ``cosmiq-ref-1-ideal``, every rate 0). cosmiq-ref-1 stays at capabilities
-    2.0.0: its device file and schema are unchanged.
+    ``cosmiq-ref-1-ideal``, every rate 0). The profile is separate from the device
+    file, so cosmiq-ref-1's capabilities version stays 2.0.0.
   - |
     Qiskit on cosmiq (``cosmiq.qiskit``, docs/qiskit.md; the ``qiskit`` extra):
     ``target(device, register)`` gives a Qiskit ``Target`` (``cz`` on atoms in

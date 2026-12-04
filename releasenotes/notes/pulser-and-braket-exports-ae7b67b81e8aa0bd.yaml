@@ -1,9 +1,18 @@
 ---
 features:
   - |
-    ``cosmiq.export.to_pulser(schedule)`` writes a schedule as Pulser's abstract
-    representation (a JSON string, on Pulser's ``MockDevice``), with piecewise-linear
-    channels as ramps, one pulse per phase segment and the local detuning as a DMM.
+    ``cosmiq.export.to_pulser(schedule, spec=None)`` writes a schedule as Pulser's abstract
+    representation (a JSON string), with one pulse per phase segment and the local detuning as
+    a DMM. Each sloped piece of a piecewise-linear channel is a ``CustomWaveform`` of its
+    per-nanosecond midpoint samples, so each segment's area is exact and :math:`\Omega` never
+    goes negative. The device is a Pulser virtual device built from the schedule's target
+    (``spec=``, or the schedule's bundled device): named after it, with its :math:`C_6`, atom
+    count, spacing, :math:`\Omega` and :math:`|\Delta|` maxima, clock, minimum segment and
+    duration, and a DMM down to its :math:`\delta` minimum, so Pulser enforces those limits
+    too. An untargeted schedule, or one for a device that isn't bundled, needs ``spec=``
+    (``FormatError``). Pulser takes :math:`C_6` only from its Rydberg level, so a target whose
+    :math:`C_6` isn't Pulser's level-70 value (5420158.53, the bundled devices') raises
+    ``CapabilityError``.
   - |
     ``cosmiq.export.to_braket_ahs(schedule)`` writes a schedule as a Braket AHS program in
     SI units. Because Braket's local detuning is non-negative where cosmiq's is

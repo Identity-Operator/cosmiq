@@ -1,5 +1,0 @@
----
-fixes:
-  - |
-    Time rules (RT, R12-R15) name no parameters: breakpoint times are fixed numbers. R13 and
-    RT used to name the parameters behind the values at the segment's ends.

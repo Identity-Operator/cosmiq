@@ -5,7 +5,9 @@ features:
     fixed structure and values, a slot table of the free values, one row of slot values
     per batch entry, and an optional Jacobian of the slots with respect to named
     parameters) and ``cosmiq.device/1``. ``dumps`` writes canonical JSON (RFC 8785 style,
-    so other languages get the same bytes), ``loads`` reads either format and rejects
-    unknown physics fields, NaN, oversized documents and digest mismatches, ``digest``
+    so other languages get the same bytes), ``loads`` reads either format, parses it
+    strictly and rejects unknown physics fields, NaN, oversized documents, digest mismatches
+    and documents that break the structural checks every ``Schedule`` keeps (labels,
+    positions, RT, R15, R16), ``digest``
     hashes the skeleton, and ``schema`` returns the JSON Schemas, which are also committed
     under ``schemas/``.

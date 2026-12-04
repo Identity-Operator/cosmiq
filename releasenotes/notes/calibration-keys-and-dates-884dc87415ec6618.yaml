@@ -1,10 +1,10 @@
 ---
-upgrade:
+features:
   - |
     A device spec's calibration keys are a fixed vocabulary, each with its unit and range
     (``cosmiq.emulator.NoiseModel.KEYS`` lists them). A spec with
     an unknown key (``"spam.false_postive"``), a value in another unit, or a value out of
-    range no longer loads; the error names the key, and suggests the nearest known one.
+    range doesn't load; the error names the key, and suggests the nearest known one.
     Units may write µ as ``u``, ``µ`` or ``μ``. The committed ``schemas/device-1.json`` lists
     the known keys (``propertyNames``), so an external validator refuses what the loader
     refuses.

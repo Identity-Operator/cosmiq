@@ -5,8 +5,21 @@ features:
     limits, no noise) and ``cosmiq-ref-1-future`` (every error 2x better), loaded with
     ``cosmiq.devices.get`` and listed by ``cosmiq.devices.available``. Each is a synthetic
     reference device built from published averages; it does not model any vendor's
-    machine. Limits are stored exactly (for example :math:`2\pi \cdot 2.5\,\mathrm{MHz} = 15.707963267948966\,\mathrm{rad/\mu s}`)
-    and every one records its provenance.
+    machine. Limits are stored exactly (for example
+    :math:`2\pi \cdot 2.4\,\mathrm{MHz} = 15.079644737231007\,\mathrm{rad/\mu s}`) and
+    every one records its provenance.
+  - |
+    Their limits are cosmiq's own reference design choices within published ranges: at most
+    120 atoms, :math:`\Omega` at most :math:`2\pi \cdot 2.4\,\mathrm{MHz}`, :math:`|\Delta|`
+    and the local :math:`\delta` minimum :math:`2\pi \cdot 18\,\mathrm{MHz} = 113.09733552923255\,\mathrm{rad/\mu s}`,
+    a minimum spacing of 4.8 µm, at most 5 µs, and a generic 4 ns electronics clock. Their
+    ``capabilities_version`` is 2.0.0, and so is the strict envelope's;
+    ``DeviceInfo.capabilities_version`` states the version's rules. :math:`C_6` cites Pulser's
+    table (Apache-2.0), which Pulser computed with ARC. The noise snapshot is rounded averages
+    of published values, and the ramp corrections ``ramp.rabi_correction_52ns``, ``_100ns`` and
+    ``_200ns`` come from a stated model, 1 - exp(-t/τ) with τ = 25 ns, rounded to 4 decimals
+    (0.8751, 0.9817, 0.9997; ``-future`` halves the shortfall). The calibrations' ids are
+    ``<device>/2026-10-31T00:00Z``.
   - |
     ``cosmiq.devices.strictest()``, the strict envelope: every bundled device's limits at
     once, which ``check(..., strict=True)`` also applies.

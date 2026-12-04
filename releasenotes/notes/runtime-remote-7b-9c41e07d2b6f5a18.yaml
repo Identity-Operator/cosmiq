@@ -1,7 +1,7 @@
 ---
 features:
   - |
-    Remote runs on your own GPU box (Stage 7b; docs/runtime.md, "Remote runs"):
+    Remote runs on your own GPU box (docs/runtime.md, "Remote runs"):
     ``train.submit(cfg, session=None, tier=None, idempotency_key=None)`` packs the function's
     source against the site's pinned image, uploads it and queues the run, returning a
     ``cq.runtime.RemoteRun`` (``status``, ``code``, ``events()``, ``stop()``, ``resume()``,
@@ -21,18 +21,11 @@ features:
     ``RUN_ENDED_WITHOUT_RESULT``, ``CHECKPOINT_UNREACHABLE`` and ``NOTHING_TO_RESUME``; the site's
     ``PLAN_LIMIT``, ``SESSION_TOO_SHORT``, ``LINEAGE_BUSY``, ``CODE_MISMATCH`` and ``QUOTA`` are
     live. ``submit`` and ``run.resume()`` inside any run on a box are ``ALREADY_ON_A_BOX``.
+    ``submit`` refuses, before anything is billed, a package the box would refuse: more than
+    1,997 files, a file over 16 MiB, more than 64 MiB unpacked with its manifest, or a name
+    with leading or trailing whitespace.
 other:
   - |
-    The remote runtime's exits run in stage 7c: until then its timings, its outage handling and
-    its bitwise behaviour on a box are not measured. There is no CUDA claim: a CUDA run's
-    continuation after a resume is pending exit E1f. A site outage longer than the last 30 s of a
-    run's end leaves a run that returned ``failed`` with ``RESULT_MISSING``.
-fixes:
-  - |
-    The packer no longer refuses ``import wandb`` (or ``venv``, ``build``) because a gitignored
-    directory of that name without an ``__init__.py`` was walked: only an excluded regular
-    package counts as an excluded module.
-  - |
-    ``submit`` refuses, before anything is billed, a package the box would refuse: more than
-    1,997 files, a file over 16 MiB, more than 64 MiB unpacked with its manifest, or a name with
-    leading or trailing whitespace.
+    A box that dies is declared lost within about 160 s. A site outage longer than the last
+    30 s of a run's end leaves a run that returned ``failed`` with ``RESULT_MISSING``. There is
+    no claim that a CUDA run continues bitwise after a resume.

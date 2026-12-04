@@ -1,12 +1,12 @@
 ---
 features:
   - |
-    ``Emulator(space="tensor")`` (Stage 8.2, docs/emulator.md "The tensor space"): an MPS
+    ``Emulator(space="tensor")`` (docs/emulator.md, "The tensor space"): an MPS
     evolved by two-site TDVP on the emulator's 20 ns cells, at ``bond_dim=32`` (64 at N = 16), complex128 on
-    the CPU, with an exact MPO holding every pair. It runs only on the chains, programs and sizes its exits tested: a uniform
-    4.8 µm chain, class A (round 4 Q1's six-knot layout) and class B (the constant drive),
-    densities and correlations in expectation, and gradients of densities with respect to
-    class A's six knots in the gradient cells. Everything else is refused by a ``TN_*`` code,
+    the CPU, with an exact MPO holding every pair. It runs only on the chains, programs and sizes its tests covered: a uniform
+    4.8 µm chain, the six-knot gradient layout and the constant drive, densities and
+    correlations in expectation, and gradients of densities with respect to the layout's six
+    knots in the gradient cells. Everything else is refused by a ``TN_*`` code,
     and none of them can be bypassed through ``unverified=`` in v0.1. The report's ``tensor``
     field gives the bond dimension used, the substeps, the dropped tail and the discarded
     weight, which is a diagnostic, not an error bound or estimate. At :math:`N \ge 28` there is no
@@ -15,7 +15,3 @@ features:
   - |
     ``Emulator(bond_dim=...)``: valid only with ``space="tensor"``: None, or the cell's tested
     value (32 at :math:`N \le 12`, 64 at :math:`N = 16`).
-fixes:
-  - |
-    6c-2's code audit: an engine gate built by hand can no longer open a held code
-    (``Accepted.hit`` returns only for a bypassable code it holds).

@@ -1,13 +1,13 @@
 ---
 features:
   - |
-    ``cosmiq.runtime`` (Stage 7a-1; docs/runtime.md): a whole training function, shipped as
+    ``cosmiq.runtime`` (docs/runtime.md): a whole training function, shipped as
     source, with checkpoints. ``@cq.runtime(target="emu:gpu", max_minutes=..., include=[...])``
     (or ``from cosmiq.runtime import runtime``) makes a module-level function a runtime;
     ``train(cfg)`` stays the plain function and ``train.local(cfg, run_dir=None,
     resume_from=None)`` packs its source as a remote run will ship it and runs it in a fresh
     local process, returning a ``LocalRun`` (``status``, ``exit_code``, ``result``, ``run_dir``,
-    ``events``, ``unverified``, ``checkpoint()``). Remote runs and rehearsal come later.
+    ``events``, ``unverified``, ``checkpoint()``).
   - |
     ``cq.runtime.steps(total, state=..., save_every=...)`` yields the loop's steps; inside a run
     it saves ``state`` (modules, optimizers, LR schedulers, generators, dicts, lists, tensors,
@@ -24,9 +24,8 @@ features:
   - |
     On the CPU, a resumed run continues bitwise identical to an uninterrupted run started with
     the same seeds (Python, NumPy, torch), on the same machine, thread count and versions; seed
-    all three. There is no CUDA claim yet.
+    all three. There is no CUDA claim.
 other:
   - |
     ``cq.remote.session("emu:...")`` called inside a runtime is refused (``RUNTIME_LOCAL_ONLY``):
-    the emulator runs in the run's own process there. ``session()`` asks the runtime first, then
-    goes on unchanged.
+    the emulator runs in the run's own process there.

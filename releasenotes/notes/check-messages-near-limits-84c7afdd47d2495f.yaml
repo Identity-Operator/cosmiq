@@ -3,18 +3,7 @@ features:
   - |
     ``cosmiq.units.format_frequency(value, versus=None)``: given the value it's shown
     beside, the MHz part gets the digits that tell the two apart. Check messages use it, so
-    the largest playable :math:`\Omega` on ``cosmiq-ref-1`` reads ``"15.707 rad/µs (2π·2.4998 MHz)"``, not
-    ``"(2π·2.500 MHz)"``, the limit's own text.
+    a value just inside a limit never prints as the limit's own text.
   - |
-    ``cosmiq.devices.discretize`` takes a bundled device's id as well as a ``DeviceSpec``.
-fixes:
-  - |
-    ``devices.discretize(schedule, "an-id")`` raised a raw ``AttributeError``; an id now
-    works, an unknown id raises ``FormatError`` naming the bundled devices, and any other
-    type ``TypeError``.
-  - |
-    When breakpoints don't increase (for example two that rounding onto the clock makes
-    meet), the RT fix says how to avoid it: keep breakpoints at least one clock period
-    apart, and the minimum segment apart for R13.
-  - |
-    ``shots_to_braket_bits`` says "1 atom was lost", not "1 atoms were lost".
+    ``cosmiq.devices.discretize`` takes a bundled device's id as well as a ``DeviceSpec``;
+    an unknown id raises ``FormatError`` naming the bundled devices.

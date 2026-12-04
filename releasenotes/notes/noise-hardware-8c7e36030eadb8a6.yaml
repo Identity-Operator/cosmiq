@@ -2,7 +2,7 @@
 features:
   - |
     ``Emulator.run(noise="hardware")``: ``noise="device"`` plus everything else the calibration
-    describes, forward only. **T2 by quantum jumps**: per atom, relaxation :math:`\sqrt{1/T_1}\,|g\rangle\langle r|`
+    describes. **T2 by quantum jumps**: per atom, relaxation :math:`\sqrt{1/T_1}\,|g\rangle\langle r|`
     (``coherence.t1_rydberg``; the atom returns to g and stays driven, as in Pulser's model)
     and dephasing :math:`\sqrt{2 \cdot \mathrm{rate}}\; n` (``coherence.dephasing_rate``, so the :math:`g`-:math:`r` coherence decays at the
     rate, Pulser's convention). Each trajectory evolves under the non-Hermitian H_eff on
@@ -17,22 +17,14 @@ features:
     ``NoiseModel(..., hardware=True)`` and ``NoiseModel.from_spec(spec, hardware=True)`` build
     that model (a ``hardware`` property says so); ``scaled(f)`` scales the rates 1/T1 and the
     dephasing rate and the ramp filter's time constant, and ``scaled(0)`` switches each off
-    without raising. A trajectory's jumps come from a new stream, ``"jumps"``, with a pinned
-    layout, so switching T2 off, or chunking a run, moves no other draw.
-upgrade:
+    without raising. A trajectory's jumps come from a stream of their own, ``"jumps"``, with a
+    pinned layout, so switching T2 off, or chunking a run, moves no other draw.
   - |
-    ``noise="device"`` and noiseless runs are unchanged, bitwise. A hand-built ``NoiseModel``
-    with ``coherence.*`` or ``ramp.*`` keys now needs ``hardware=True`` (they were kept as
-    unused before), and ``from_spec(include=...)`` naming those groups needs it too; without
-    it, the report lists them as unused with the reason "opt-in: noise='hardware'".
-  - |
-    ``noise="hardware"`` refuses inputs that require grad (and ``Emulator.vjp``) until Stage 6,
-    runs on ``method="split"`` only (``"auto"`` resolves to it; ``"krylov"`` and ``"dense"``
-    raise), and never on Triton. Its error control runs on the problem without the jumps; the
-    run itself is a separate one at that n_sub (a run took 1.5-1.6x a ``"device"`` run's time,
-    measured at N = 8-16 on a CPU), and its report says the jumps' part is statistical.
-other:
-  - |
-    The engine contract (``cosmiq.emulator._contracts``) gains per-atom damping rates and a
-    per-cell boundary callback; drive masks from a cell on are :math:`\Omega = 0` there. The engine still
-    knows no calibration.
+    A hand-built ``NoiseModel`` with ``coherence.*`` or ``ramp.*`` keys needs ``hardware=True``,
+    and so does ``from_spec(include=...)`` naming those groups; without it, the report lists
+    them as unused with the reason "opt-in: noise='hardware'". On ``split``,
+    ``noise="hardware"`` is forward only unless ``gradient="trajectory"``; ``"krylov"`` and
+    ``"dense"`` refuse it, it never runs on Triton, and ``method="density_matrix"`` takes it
+    with gradients.
+    Its error control runs on the problem without the jumps, and its report says the jumps'
+    part is statistical.

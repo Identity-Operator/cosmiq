@@ -11,17 +11,13 @@ features:
     batched 32x32 GEMM) implementations. ``krylov`` is a batched Lanczos step per cell
     with per-row stopping, forward only.
   - |
-    ``split`` controls its own error: :math:`2^p/(2^p - 1) \cdot \lVert\psi_n - \psi_{2n}\rVert_2` at the end of the run for
-    order p, against ``tol`` (1e-6 in complex128, 1e-4 in complex64). On every call, probe
-    pairs on the problem itself measure the truncation of each order, and the order that
-    needs fewer rotation layers runs; a probe run that already meets ``tol`` is the answer.
-    The truncation term carries a 1.1 safety factor, and the estimate adds the state's
-    rounding, which grows linearly with the number of steps (most visibly in complex64; a
-    complex64 run is rescaled to its starting norm, which removes most of it), and the number
-    of substeps is the smallest whose total meets ``tol``. When none does, it's the one with the smallest total. Nothing is cached,
-    so a result depends only on the problem and the options. ``method="auto"`` uses
-    ``split``, and switches to ``krylov`` only for runs without gradients that would need
-    too many substeps.
+    ``split`` controls its own error against ``tol`` (1e-6 in complex128, 1e-4 in complex64),
+    on the problem itself, with probe runs (see the note on its error control below). The
+    estimate adds the state's rounding, which grows linearly with the number of steps (most
+    visibly in complex64; a complex64 run is rescaled to its starting norm, which removes most
+    of it). Nothing is cached, so a result depends only on the problem and the options.
+    ``method="auto"`` uses ``split``, and switches to ``krylov`` only for runs without
+    gradients that would need too many substeps.
   - |
     Exact gradients through ``split`` by the reversible adjoint: one autograd Function per
     run keeps only :math:`\psi(T)`, rebuilds the states on the way back, and returns the cotangents

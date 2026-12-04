@@ -8,25 +8,11 @@ features:
     ``cosmiq.devices.check`` and ``check_register`` take a ``Schedule`` as well as a
     ``ScheduleData`` (for both the schedule and ``rounded_from``), as the exporters do. An
     argument of any other type, or a ``spec`` that isn't a ``DeviceSpec``, raises
-    ``TypeError``; a ``Schedule`` used to raise a raw ``AttributeError``.
+    ``TypeError``.
   - |
     ``formats.dumps(schedule, jacobian_wrt=..., assume_affine=True)`` writes one shared
     Jacobian with ``affine: true``, so a reader may evaluate :math:`s_0 + J\theta` at other parameters.
     The flag is your promise that ``drive()`` has no value-dependent control flow; cosmiq
     still requires an affine autograd graph, the same :math:`J` and :math:`s_0` in every row and no free
-    slot moved by rounding, and writes ``affine: false`` when any of them fails.
-upgrade:
-  - |
-    ``Schedule.with_values`` is private now (``_with_values``). It kept the schedule's
-    device but checked no device limit, so values far over a limit could be written and
-    exported labelled with that device. For new values, evaluate the program again, or
-    build a schedule with ``Schedule.from_data`` and check it with
-    ``cosmiq.devices.check``.
-fixes:
-  - |
-    ``formats.dumps(schedule, jacobian_wrt=...)`` no longer writes ``affine: true`` on its
-    own. It judged affinity from the autograd graph at the current parameters, which plain
-    Python control flow in ``drive()`` doesn't show: ``min(w, cap)`` looked affine with
-    J = 1, predicting 10 at w = 10 where the real value is 8. Without
-    ``assume_affine=True``, the Jacobian is per row (``affine: false``), exact at the
-    written parameters.
+    slot moved by rounding, and writes ``affine: false`` when any of them fails. Without ``assume_affine=True``, the
+    Jacobian is per row (``affine: false``), exact at the written parameters.

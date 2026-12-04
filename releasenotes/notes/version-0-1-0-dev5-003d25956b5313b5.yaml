@@ -1,7 +1,0 @@
----
-prelude: >
-  Version 0.1.0.dev5 (Stage 5a): ``noise="hardware"``, the device's full calibrated noise with
-  T2 by quantum jumps, the ramp filter and loss during the sequence, forward only; and the
-  virtual QPU on the cosmiq side: ``vqpu:*`` jobs run by ``execute`` with the site's lease, the
-  one-job process, and the client's vQPU session with signed receipts. The device's
-  capabilities stay at 2.0.0.

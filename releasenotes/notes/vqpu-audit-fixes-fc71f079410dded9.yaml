@@ -2,23 +2,7 @@
 security:
   - |
     A vQPU receipt is bound to its job: ``cq.remote.verify`` checks that its ``job_id`` is the
-    view's ``id`` (and the new ``job_id=`` when given) and, given the job sent, that its
-    ``target`` is the job's; ``RemoteJob.receipt()`` passes its own id. Before, a receipt of one
-    job verified for another with the same document (they share a ``job_digest``). Every
-    failure on hostile input is now ``RemoteError("bad_receipt")``.
-fixes:
-  - |
-    Canonical JSON sorts object keys by UTF-16 code units, as RFC 8785 and JavaScript do (it
-    differed for keys above U+FFFF); a signed or digested vQPU document refuses an integer
-    beyond :math:`\pm 2^{53}` and a string that isn't valid Unicode.
-  - |
-    ``GET /v1/targets`` is read strictly (types, the status's four values, finite rates, bounded
-    counts, well-formed keys): anything else is ``RemoteError("bad_response")``.
-    ``RemoteJob.receipt()`` fetches the keys again when a receipt names one it hasn't seen.
-  - |
-    A vQPU job's schedule document holds only the format's keys and no Jacobian, and its
-    ``limits.max_seconds`` is at most 3,600; a vQPU result's ``box`` holds only ``cosmiq`` and
-    ``capabilities_version``. Other results' reports and box need all their fields again.
-  - |
-    The job process (``python -m cosmiq.remote._worker``) exits with 130 on a SIGINT before its
-    ready line too, in every mode.
+    view's ``id`` (and ``job_id=`` when given) and, given the job sent, that its
+    ``target`` is the job's; ``RemoteJob.receipt()`` passes its own id, so a receipt of one job
+    never verifies for another with the same document (they share a ``job_digest``). Every
+    failure on hostile input is ``RemoteError("bad_receipt")``.

@@ -6,7 +6,9 @@ features:
     the binary value, so 1.0005 rounds to 1.000 but 2.0005 to 2.001 on a 0.001 grid), and
     returns a ``DiscretizationReport`` of every rounding. Value rounding is
     straight-through, so gradients pass unchanged. ``exact=True`` raises instead of
-    rounding.
+    rounding. It checks the rounded schedule and raises ``ConstraintError`` when it breaks a
+    rule (with the violations rounding caused marked), so a device label always means a check
+    passed. To see a rounded schedule's violations, catch the error.
   - |
     ``cosmiq.devices.check(data, spec)`` checks a schedule against every device rule (atom
     count, field of view, spacing, grids, ranges, slew rates, segment and total durations,
@@ -15,6 +17,9 @@ features:
     time window, batch row, value, limit and a fix. With ``rounded_from=``, violations that
     only discretisation caused are marked; with ``strict=True``, the strict envelope is
     checked too. ``check_register`` checks the register alone. The check uses numpy only.
+    ``check``, ``check_register`` and the exporters' ``spec=`` refuse (``FormatError``) a
+    schedule labelled for another device than ``spec``; another capabilities version of the
+    same device is fine.
   - |
     ``check_register(..., strict=True, rounded_from=...)`` checks the register alone,
     against the strict envelope too, and marks the violations that rounding the positions

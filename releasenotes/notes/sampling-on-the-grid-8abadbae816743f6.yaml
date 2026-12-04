@@ -1,13 +1,7 @@
 ---
-upgrade:
+features:
   - |
     ``Schedule.sample(dt)`` refuses a breakpoint (or a PWC edge) that isn't a whole number
-    of ``dt``, naming it: the cell around it would have been sampled wrong (a 1 µs pulse
-    with 0.1 µs ramps at ``dt=0.25`` lost its ramps). Targeted schedules sampled on their
-    device clock are unaffected.
-other:
-  - |
-    ``Schedule._with_values`` stays: the emulator's ``vjp`` puts a loaded document's slots in
-    as leaf tensors with it. The NaN check in ``Waveform.tensor()`` stays too: it waits for
-    the GPU once per channel, which a targeted forward does anyway when it discretises and
-    checks the schedule.
+    of ``dt``, naming it: the cell around it would be sampled wrong (a 1 µs pulse with
+    0.1 µs ramps at ``dt=0.25`` would lose its ramps). Targeted schedules sampled on their
+    device clock always pass.

@@ -1,6 +1,10 @@
 ---
 prelude: >
-  Version 0.1.0, the first release of cosmiq: everything in the development snapshots
-  0.1.0.dev0 to 0.1.0.dev5 and in the notes below, as README.md's "What's in v0.1" lists it.
-  It's alpha: the API may still change between minor releases, always with a deprecation
-  first (CONTRIBUTING.md). The device's capabilities stay at 2.0.0.
+  Version 0.1.0, the first release of cosmiq: neutral-atom programs as PyTorch modules, checked
+  against a device as you build them; an emulator with exact gradients and the device's noise;
+  the digital path and Qiskit; PennyLane devices; the algorithm library; QEC with atom loss;
+  exports to Braket and Pulser; remote jobs and the runtime. The notes below list what it
+  ships. It's alpha: the API may still change between minor releases, always with a deprecation
+  first (CONTRIBUTING.md). Remote jobs and remote runs aren't open to the public yet:
+  ``cq.remote.local()`` and ``train.local`` run the same code on your machine. The bundled
+  devices' capabilities version is 2.0.0.

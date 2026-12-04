@@ -1,7 +1,7 @@
 ---
 features:
   - |
-    ``backend="triton"`` now also runs the gradient's reductions in Triton: at every rotation
+    ``backend="triton"`` also runs the gradient's reductions in Triton: at every rotation
     layer of the backward sweep, each group's :math:`G = \lambda^\mathsf{T} \bar\psi` over its spectator bits, and each
     atom's partial trace of it, into the same accumulators as ``torch-kron``. complex128 is
     float64 throughout; complex64 multiplies and sums runs of at most 1,024 spectator rows in
@@ -10,5 +10,5 @@ features:
     ``TRITON_INTERPRET=1`` up to 12 atoms, both schemes). They run only after a backward
     self-test at 14 atoms, once per device and precision; if it fails, the sweep uses
     ``torch-kron``'s reductions. Under ``backend="auto"`` they're off until a GPU session
-    measures them faster than ``torch-kron``'s, so an automatic Triton run's gradient is
-    unchanged.
+    measures them faster than ``torch-kron``'s, so an automatic Triton run's gradient uses
+    ``torch-kron``'s reductions.

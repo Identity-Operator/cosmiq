@@ -1,7 +1,7 @@
 ---
 features:
   - |
-    ``cosmiq.remote``: run cosmiq work on your own rented box (Stage 4, docs/remote.md).
+    ``cosmiq.remote``: run cosmiq work on your own rented box (docs/remote.md).
     ``cq.remote.session(target, *, max_minutes, idle_minutes=None, tier=None, keep=False,
     api_key=None, url=None)`` opens or reuses a session on a CPU or GPU box through the site,
     waits until it's ready (logging its boot marks), and stops it when the ``with`` block
@@ -30,14 +30,11 @@ features:
     ``cosmiq.result/1`` (ignores them), as plain dicts through ``dumps`` and ``loads``, with
     size caps of 1 MiB and 8 MiB, decimal-string seeds and base64 ``ndarray`` outputs;
     ``formats.schema("job" | "result")``, and ``schemas/job-1.json``, ``result-1.json``.
+    ``formats.loads`` returns such a document as a ``dict``, besides a ``ScheduleData`` or a
+    ``DeviceSpec``: narrow its result with ``isinstance``.
   - |
     The box's job process, ``python -m cosmiq.remote._worker``: newline-delimited JSON on
     stdin and stdout, a ready line first, one job at a time, logs on stderr.
-upgrade:
-  - |
-    ``cosmiq.formats.loads`` may now return a ``dict`` (a ``cosmiq.job/1`` or
-    ``cosmiq.result/1`` document) besides a ``ScheduleData`` or a ``DeviceSpec``: narrow its
-    result with ``isinstance``.
 security:
   - |
     The remote client verifies TLS certificates always, follows no redirect, refuses plain

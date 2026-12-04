@@ -1,11 +1,11 @@
 ---
 features:
   - |
-    ``Emulator(..., unverified="reason")`` (Stage 6c-1, docs/emulator.md "Unverified mode"):
-    in ``space="blockade"``, a refusal for lack of evidence (UNTESTED) or for a missed rule
-    (FAILED) no longer stops the call. A tested family at another size, a cell outside the
+    ``Emulator(..., unverified="reason")`` (docs/emulator.md, "Running outside the tested
+    range"): in ``space="blockade"``, a refusal for lack of evidence (UNTESTED) or for a missed
+    rule (FAILED) doesn't stop the call. A tested family at another size, a cell outside the
     table, the refused tri 3x3 and square 4x6 gradient cells, complex64 on the CPU, CUDA where
-    it wasn't run, the observables of a density-only cell, gradients outside class f, another
+    it wasn't run, the observables of a density-only cell, gradients outside the tested gradient layout, another
     ``dt`` (one that divides 2 µs) and another C6 run, and each such call emits one
     ``cq.UnverifiedWarning`` naming what it bypassed, the reason and where the emulator was
     built. No accuracy claim of any kind applies to such a result. The flag lives on the
@@ -24,33 +24,23 @@ features:
   - |
     Every refusal the emulator raises on purpose has a code and a kind in one registry
     (``[BLK_SIZE] ...``, ``[ENG_MEMORY] ...``), listed in docs/emulator.md; a hard refusal's
-    message names its fix. The errors keep their types (CapabilityError, FormatError,
-    MemoryError, RuntimeError), as private subclasses that carry ``codes``.
+    message names its fix. A message starts with its code, ``[CODE]``, and every bypassable
+    blockade refusal of a call is listed in one error, one line each. The errors keep their
+    types (CapabilityError, FormatError, MemoryError, RuntimeError), as private subclasses that
+    carry ``codes``; the memory refusals (``[ENG_MEMORY]``, ``[BLK_MEMORY]``,
+    ``[PROBS_LARGE]``) and the two runtime ones (``[BLK_FRAME]``, ``[ENG_CONVERGE]``) also derive
+    from ``cq.CosmiqError``.
   - |
     ``space="blockade"`` has a memory guard for the calls that bypassed a refusal through
     ``unverified=``: before anything of the subspace's size is allocated, it counts the
     subspace exactly and estimates the call's bytes, and refuses a call above the budget
     (``BLK_MEMORY``, a MemoryError). A tested call, strict or through an unverified emulator,
-    doesn't meet it and runs as before (D75). ``max_memory=`` is now accepted in
+    doesn't meet it. ``max_memory=`` is accepted in
     ``space="blockade"`` as that budget by an unverified emulator only (a strict one still
     refuses it); the default is half the machine's total RAM or, on Linux, the memory
     available, whichever is less, on the CPU. The gradient part of the estimate holds
     one fitted term (the checkpointed graph's bytes per operation). More than 63 atoms is
     refused (``BLK_ATOMS_63``).
-upgrade:
-  - |
-    The emulator's refusal messages now start with their code, ``[CODE] ``, and list every
-    bypassable blockade refusal of a call in one error, one line each. Code that matched a
-    message from its start (``^...``) needs the code first.
-  - |
-    The emulator's memory refusals (``[ENG_MEMORY]``, ``[BLK_MEMORY]``, ``[PROBS_LARGE]``) and
-    its two runtime ones (``[BLK_FRAME]``, ``[ENG_CONVERGE]``) now also derive from
-    ``cq.CosmiqError``, so ``except cq.CosmiqError`` catches them where before it didn't. They
-    still derive from ``MemoryError`` and ``RuntimeError``.
-  - |
-    A remote job's ``run_error`` message for a memory refusal loses its ``MemoryError: ``
-    prefix and starts with the code instead (``[ENG_MEMORY] one trajectory ...``), as every
-    refusal that is a ``cq.CosmiqError`` already did.
   - |
     Remote sessions, ``cq.remote.local()``, a run's ``emulator=``, the ``cosmiq.remote``
     PennyLane device (``RemoteError``, code ``unverified_local_only``), the local PennyLane

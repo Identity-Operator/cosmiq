@@ -1,15 +1,9 @@
 ---
-fixes:
-  - |
-    A gradient run in more than one chunk checkpoints each chunk, and its backward pass runs
-    the chunk's forward again. That recompute now takes the first forward's backend,
-    precision, substeps and order, with no error control, so it can't settle on another
-    number of substeps or order where the arithmetic isn't bitwise reproducible (CUDA), which
-    would leave the gradient of a different state. It's also cheaper: no probes.
 features:
   - |
     ``EngineOptions.n_sub`` and ``EngineOptions.order`` (given together) run ``split`` at
     those substeps and that order, without the error control; the result then has no error
     estimate, ``tol`` is refused with them, and a note says when n_sub is below the error
-    control's floor for the drive's angles.
-    ``_engine.repeat(options, info)`` gives the options that take a run's very steps again.
+    control's floor for the drive's angles. A gradient run in more than one chunk recomputes
+    each chunk with its first forward's backend, precision, substeps and order, so its
+    gradient is the gradient of the state it returned.
