@@ -14,7 +14,7 @@ from cosmiq import qec
 r = qec.memory_experiment(
     "surface", d=5, noise=qec.Noise(p=1e-3, p_loss=0.01), shots=20_000, decoder="loss_aware", seed=1
 )
-r.logical_error_rate, r.sigma, r.heralds_per_shot  # the rate, its standard error, lost atoms per shot
+r.logical_error_rate, r.sigma, r.heralds_per_shot  # rate, standard error, lost atoms per shot
 ```
 
 ## Comparing the two decoders
