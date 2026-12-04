@@ -46,6 +46,7 @@ from reference import _lindblad
 F64, C128 = torch.float64, torch.complex128
 REF = get("cosmiq-ref-1")
 C6 = REF.species.c6
+_TORCH = tuple(int(x) for x in torch.__version__.split("+")[0].split(".")[:2])
 EXIT_M_HEAVY = pytest.mark.skipif(
     os.environ.get("COSMIQ_EXIT_M") != "1",
     reason="exit M's N = 13 cell (6c-2; about 6.4 GB): opt in with COSMIQ_EXIT_M=1, which the "
@@ -906,16 +907,24 @@ print(json.dumps({
             marks=EXIT_M_HEAVY,
         ),
         # 6c-2 measured it above the estimate (1677800536 > 1610833088: rho(T)'s cotangent
-        # wasn't counted); the follow-up counts it.
-        {
-            "atoms": 11,
-            "cells": 2,
-            "batch": 1,
-            "grad": True,
-            "shared": True,
-            "backend": "torch-kron",
-            "accepted": ["DM_GRAD_SIZE"],
-        },
+        # wasn't counted); the follow-up counts it. On torch < 2.14 the peak is still about 1%
+        # above the estimate (issue #4, fixed in 0.1.1): a known failure there, strictly.
+        pytest.param(
+            {
+                "atoms": 11,
+                "cells": 2,
+                "batch": 1,
+                "grad": True,
+                "shared": True,
+                "backend": "torch-kron",
+                "accepted": ["DM_GRAD_SIZE"],
+            },
+            marks=pytest.mark.xfail(
+                _TORCH < (2, 14),
+                reason="estimate about 1% under the peak on torch < 2.14 (issue #4)",
+                strict=True,
+            ),
+        ),
     ],
 )
 def test_the_estimate_bounds_the_measured_peak(cfg: dict[str, Any]) -> None:

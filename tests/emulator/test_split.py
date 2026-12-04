@@ -633,6 +633,11 @@ def test_a_gradient_run_on_hard_problems_keeps_an_honest_estimate(name: str) -> 
     assert actual <= info.error_estimate
 
 
+@pytest.mark.xfail(
+    tuple(int(x) for x in torch.__version__.split("+")[0].split(".")[:2]) < (2, 8),
+    reason="on torch < 2.8 importing the engine loads sympy: speed only (issue #4)",
+    strict=True,
+)
 def test_a_gradient_run_imports_neither_dynamo_nor_sympy() -> None:
     # torch.utils.checkpoint imports torch._dynamo on its first call (about 1 s with torch 2.2
     # here), and autograd.grad's grad_outputs torch.fx's symbolic shapes with sympy (0.6 s):
