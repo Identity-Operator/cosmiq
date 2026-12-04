@@ -625,6 +625,10 @@ def test_bad_paths_are_refused(project: Project) -> None:
             _pack.pack(train, [include], IMAGE)
     with pytest.raises(cq.FormatError, match="there's no"):
         _pack.pack(train, ["missing"], IMAGE)
+    # An include path that isn't UTF-8, as Python gives one (os.fsdecode's surrogate escape),
+    # is refused before the filesystem is asked, so on every filesystem (APFS can't hold one).
+    with pytest.raises(RefusedError, match=r"BAD_PATH.*UTF-8"):
+        _pack.pack(train, [os.fsdecode(b"\xff.py")], IMAGE)
     try:
         name = os.fsencode(project.root / project.name) + b"/\xff.py"
         fd = os.open(name, os.O_CREAT | os.O_WRONLY)
