@@ -170,7 +170,7 @@ with cq.remote.session("vqpu:cosmiq-ref-1", max_vqpu_seconds=300, max_shots=100_
 
 Before each job is sent, its projected time and shots are checked against what's left; a job
 that would pass a cap raises `RemoteError("vqpu_budget")` and nothing is sent. The caps hold
-within one process, not across processes ([the evidence](claims/runtime-evidence.md#remote-jobs)).
+within one process, not across processes ([the evidence](https://github.com/Identity-Operator/cosmiq/blob/main/evidence/runtime-evidence.md#remote-jobs)).
 
 ### Receipts
 

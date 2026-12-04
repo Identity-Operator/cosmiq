@@ -1,6 +1,6 @@
 # The emulator's evidence
 
-This page holds the detail behind [the emulator](../emulator.md)'s claims: how each simulator
+This page holds the detail behind [the emulator](../docs/emulator.md)'s claims: how each simulator
 models the device, where it is allowed to run, what it was tested against, and the numbers. The
 numbers are copied as recorded, unrounded, next to the rule they had to meet. "Agrees with" means
 code against code: cosmiq's simulators against cosmiq's own exact references. Anything not
@@ -12,7 +12,7 @@ listed here is not measured, and not claimed.
 
 The emulator steps through the schedule in cells of length `dt`, the device's clock by default
 (4 ns on `cosmiq-ref-1`), and holds every channel at its value at the middle of the cell, as the
-device plays it in cosmiq's model ([Conventions](../conventions.md)). The engine's substeps only
+device plays it in cosmiq's model ([Conventions](../docs/conventions.md)). The engine's substeps only
 control its own error inside a cell; they don't turn the staircase back into a ramp. An
 untargeted schedule can use finer cells: `run(schedule, spec=spec, dt=0.001)`. Every breakpoint
 must sit on the `dt` grid; one that doesn't is refused, by name, because the cell around it would
@@ -478,7 +478,7 @@ today's limit, 20 times the worst passing stop (3.441643285379835e-09), is 6.883
   testing); the rule caps the estimate of that leak at 1e-4. It is a design rule, not a measured
   break.
 - Every refusal that names a fix (not built, known to break, or over a limit): see the
-  [refusal table](refusals.md).
+  [refusal table](../docs/claims/refusals.md).
 - A refusal met after a bypassed one names it: its error ends with "this call had bypassed:
   <codes>".
 

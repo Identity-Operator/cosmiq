@@ -1,7 +1,7 @@
 # Digital path, Qiskit and PennyLane: the evidence
 
-The tests behind [the digital path](../digital.md), [Qiskit on cosmiq](../qiskit.md),
-[PennyLane](../pennylane.md) and the signs in [Conventions](../conventions.md): what each test
+The tests behind [the digital path](../docs/digital.md), [Qiskit on cosmiq](../docs/qiskit.md),
+[PennyLane](../docs/pennylane.md) and the signs in [Conventions](../docs/conventions.md): what each test
 did, the rule it had to meet, and what it measured. Measured numbers are copied as recorded.
 "Agrees with" means code against code, never against hardware.
 
@@ -164,7 +164,7 @@ How the device sets PennyLane's gradient configuration for each `diff_method`:
 
 ## How the signs are tested
 
-Two tests pin the signs in [Conventions](../conventions.md), since neither is enough alone:
+Two tests pin the signs in [Conventions](../docs/conventions.md), since neither is enough alone:
 
 - **The pair resonance** pins the signs of $\Delta$ and $\delta$. Two atoms 8 µm apart interact with
   $V = C_6/r^6 \approx 20.7\,\mathrm{rad/\mu s}$. Under $-(\Delta + c_i \delta)\, n_i$, with $c = 1$ on both, $|rr\rangle$ has the energy
@@ -184,7 +184,7 @@ simulator. The Pulser export is checked against Pulser's definition of the local
 
 ## Conventions: two more details
 
-Two details behind [Conventions](../conventions.md#time):
+Two details behind [Conventions](../docs/conventions.md#time):
 
 - **Channel ends:** ends that differ by at most 1e-9 µs (as in $39 \times 0.1 = 3.9000000000000004$) are
   treated as equal and stored as one value.

@@ -93,7 +93,7 @@ same results.
 - At readout, a 0 can be read as 1, and a 1 as 0.
 
 The estimator averages exact expectation values over many noise draws, so readout errors don't
-enter it. The [noise model in full](claims/digital-evidence.md#the-noise-model-in-full) gives
+enter it. The [noise model in full](https://github.com/Identity-Operator/cosmiq/blob/main/evidence/digital-evidence.md#the-noise-model-in-full) gives
 each channel exactly.
 
 ## Sizes, memory and the simulator
@@ -131,4 +131,4 @@ A classical bit written by two measurements keeps the last one, as Qiskit's
   window.
 
 Tested sizes and measurements are on [Claims and limits](claims/index.md), and the tests behind
-this page on [the digital path's evidence](claims/digital-evidence.md).
+this page on [the digital path's evidence](https://github.com/Identity-Operator/cosmiq/blob/main/evidence/digital-evidence.md).

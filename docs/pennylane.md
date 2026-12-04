@@ -226,7 +226,7 @@ Each of these raises `DeviceError` with "not supported":
 - higher-order derivatives, and gradients of `sample` or `counts`.
 
 PennyLane's own device test suite runs against the device, with and without shots
-([the details](claims/digital-evidence.md#pennylane)).
+([the details](https://github.com/Identity-Operator/cosmiq/blob/main/evidence/digital-evidence.md#pennylane)).
 
 ## Remote: cosmiq.remote
 
@@ -277,7 +277,7 @@ follows: evaluate under `torch.no_grad()` when you don't need gradients (validat
 plotting). Measuring one `expval` of a sum is cheaper than measuring each term.
 
 **Limits:** very large circuits are refused before anything is sent, with a message saying what
-to cut ([the details](claims/digital-evidence.md#pennylane)). Everything `cosmiq.emulator`
+to cut ([the details](https://github.com/Identity-Operator/cosmiq/blob/main/evidence/digital-evidence.md#pennylane)). Everything `cosmiq.emulator`
 refuses, `cosmiq.remote` refuses too.
 
 ## Tutorials

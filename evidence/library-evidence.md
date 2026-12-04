@@ -1,6 +1,6 @@
 # The algorithm library: the evidence
 
-What was tested for [the algorithm library](../library.md), with the numbers as recorded. Each
+What was tested for [the algorithm library](../docs/library.md), with the numbers as recorded. Each
 named test (L1 to L7) had its pass rule written before it ran, and its seeds fixed before the
 run (graphs 83003, shots 83013-83022, the random control 83004). They ran on Linux, on the CPU.
 

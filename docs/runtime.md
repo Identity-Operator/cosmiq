@@ -161,7 +161,7 @@ A damaged file is refused by name, never decoded halfway. The format is in
 On the CPU, a resumed run continues bitwise identical to an uninterrupted run started with the
 same seeds (Python, NumPy, torch), on the same machine, thread count and versions. On CUDA,
 nothing like that is claimed yet. The tests behind this are in
-[the evidence](claims/runtime-evidence.md#resuming-on-the-cpu).
+[the evidence](https://github.com/Identity-Operator/cosmiq/blob/main/evidence/runtime-evidence.md#resuming-on-the-cpu).
 
 ## Inside a run
 
@@ -266,7 +266,7 @@ latest checkpoints for a week.
 **Limits.** A box that dies is declared `lost` within a few minutes, and its billing ends; a
 site outage at the very end of a run can leave it `failed` with `RESULT_MISSING`. Either way,
 resume it from its last checkpoint. What was tested is in
-[the evidence](claims/runtime-evidence.md#remote-runs); the box's own budgets and the full list
+[the evidence](https://github.com/Identity-Operator/cosmiq/blob/main/evidence/runtime-evidence.md#remote-runs); the box's own budgets and the full list
 of refusals are in [the runtime reference](https://github.com/Identity-Operator/cosmiq/blob/main/reference/runtime.md#remote-runs).
 
 ## Sweeps
@@ -295,4 +295,4 @@ sw.stop()  # start nothing more, and stop the started runs
   box, and returns forward results only.
 
 Sweeps were tested against simulated sites, not on real boxes
-([the evidence](claims/runtime-evidence.md#sweeps)).
+([the evidence](https://github.com/Identity-Operator/cosmiq/blob/main/evidence/runtime-evidence.md#sweeps)).

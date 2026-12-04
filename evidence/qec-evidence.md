@@ -1,6 +1,6 @@
 # QEC with atom loss: the evidence
 
-What was tested for [QEC with atom loss](../qec.md), and how the package works underneath. The
+What was tested for [QEC with atom loss](../docs/qec.md), and how the package works underneath. The
 decoder is checked against exact references, code against code: that is verification, not
 validation against hardware. The claims are exactly the cells below; outside them, no accuracy
 or advantage is claimed. Each named test (Q1 to Q7) had its pass rule written before it ran.

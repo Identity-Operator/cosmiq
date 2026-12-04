@@ -62,7 +62,7 @@ comparing results side by side.
 
 Both exports are run on Braket's and Pulser's own simulators and checked against cosmiq's
 emulator: they give the same results, within tested tolerances
-([the evidence](claims/export-evidence.md)). **No claim is made about any real QPU.**
+([the evidence](https://github.com/Identity-Operator/cosmiq/blob/main/evidence/export-evidence.md)). **No claim is made about any real QPU.**
 
 ## Limits
 

@@ -1,6 +1,6 @@
 # The runtime: the evidence
 
-What was tested and measured for [the runtime](../runtime.md), with the numbers as recorded. The
+What was tested and measured for [the runtime](../docs/runtime.md), with the numbers as recorded. The
 tests are in cosmiq's repository under `tests/runtime/`; their pass rules were written before
 they ran.
 

@@ -1,8 +1,10 @@
 # Claims and limits
 
-cosmiq claims only what its tests show, and refuses the rest by name. This section is where the
-numbers live: what was tested, how, and what came out. The guides describe what each part does
-and link here for the details.
+cosmiq claims only what its tests show, and refuses the rest by name. This section lists what
+was tested and what came out, what cosmiq doesn't do, and the refusal codes. The guides describe
+what each part does and link here for the details. The measurements behind each claim, with the
+machine, the versions and the date, are in the repository's
+[evidence/ folder](https://github.com/Identity-Operator/cosmiq/tree/main/evidence).
 
 - **Every claim names the test behind it,** with its numbers copied as recorded. Anything not
   measured (another size, machine or device) is not claimed.
@@ -19,19 +21,4 @@ and link here for the details.
 tested
 limits
 refusals
-```
-
-## The evidence, by topic
-
-The measurements behind each guide, with a short summary above every table.
-
-```{toctree}
-:maxdepth: 1
-
-emulator-evidence
-digital-evidence
-library-evidence
-qec-evidence
-export-evidence
-runtime-evidence
 ```

@@ -1,6 +1,6 @@
 # Exports to Braket and Pulser: the evidence
 
-What was tested for [the exports](../export.md). On a fixed set of 12 programs, each export, run
+What was tested for [the exports](../docs/export.md). On a fixed set of 12 programs, each export, run
 on its toolkit's own offline simulator, gives the same measurement statistics as cosmiq's
 emulator, within the tolerances below. The simulators are Braket's local AHS simulator and
 Pulser's QuTiP emulator; neither needs an account. This shows that the exports carry the same

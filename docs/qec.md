@@ -112,4 +112,4 @@ The same seed gives identical results only on the same Stim version and machine.
 persistent loss, no leakage, no qLDPC code, no compiled decoder and no QEC on the virtual QPU,
 and loss-aware matching is
 published work, not a new method. What was tested is in
-[Claims and limits](claims/qec-evidence.md).
+[Claims and limits](https://github.com/Identity-Operator/cosmiq/blob/main/evidence/qec-evidence.md).

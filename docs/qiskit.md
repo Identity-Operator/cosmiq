@@ -153,4 +153,4 @@ No gradients through the primitives, no error mitigation, no mid-circuit measure
 moves or zones, and no GPU. Remote digital jobs are tested on this machine through
 `cq.remote.local()`, not on the virtual QPU (see [Remote](#remote)). Tested sizes and the tests
 behind this page are on [Claims and limits](claims/index.md) and
-[the digital path's evidence](claims/digital-evidence.md#qiskit).
+[the digital path's evidence](https://github.com/Identity-Operator/cosmiq/blob/main/evidence/digital-evidence.md#qiskit).

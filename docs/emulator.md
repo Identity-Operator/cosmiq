@@ -223,7 +223,7 @@ statistically.
 
 The default fits most work. The others trade generality for reach: each runs only where it was
 tested and refuses the rest with a [named code](claims/refusals.md). Exactly where each one runs
-is in [Claims and limits](claims/emulator-evidence.md).
+is in [Claims and limits](https://github.com/Identity-Operator/cosmiq/blob/main/evidence/emulator-evidence.md).
 
 ### The default
 
@@ -348,7 +348,7 @@ through the same emulator keeps its claim, and reports `verified=True`.
   refuses a run whose estimate is above the budget.
 
 What a bypassed call runs, and why the other refusals stay hard, is in
-[Claims and limits](claims/emulator-evidence.md#running-outside-the-tested-range).
+[Claims and limits](https://github.com/Identity-Operator/cosmiq/blob/main/evidence/emulator-evidence.md#running-outside-the-tested-range).
 
 ## What it doesn't do yet
 

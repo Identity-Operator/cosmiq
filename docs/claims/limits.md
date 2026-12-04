@@ -17,7 +17,7 @@ What cosmiq doesn't do, doesn't claim, or hasn't measured, collected from the gu
 ## The emulator
 
 - **CUDA:** no claim that a run on CUDA continues bitwise after a resume
-  ([the runtime](runtime-evidence.md#resuming-on-the-cpu)). CUDA execution under `unverified=`
+  ([the runtime](https://github.com/Identity-Operator/cosmiq/blob/main/evidence/runtime-evidence.md#resuming-on-the-cpu)). CUDA execution under `unverified=`
   was not run, in either space.
 - **The density matrix:** up to 12 atoms forward, 10 with a gradient; complex128, on the CPU.
   **The trajectory gradient:** up to 6 atoms, experimental, its variance not reported.
@@ -46,16 +46,16 @@ What cosmiq doesn't do, doesn't claim, or hasn't measured, collected from the gu
 
 - **No quantum benefit is claimed**, for any method. On NARMA2 the reservoir beats ridge on the
   raw window but loses to simple polynomial baselines, by about a factor of 4. MIS quality is
-  graded only on the dense, full-space emulator ([the evidence](library-evidence.md)).
+  graded only on the dense, full-space emulator ([the evidence](https://github.com/Identity-Operator/cosmiq/blob/main/evidence/library-evidence.md)).
 - **QEC:** no persistent loss, no leakage, no qLDPC codes, no BP or OSD decoders; a pure-Python
   decoder; not on the virtual QPU; no novelty claim. Reproducibility only on the same Stim
-  version, machine architecture and SIMD width ([the evidence](qec-evidence.md)).
+  version, machine architecture and SIMD width ([the evidence](https://github.com/Identity-Operator/cosmiq/blob/main/evidence/qec-evidence.md)).
 
 ## Exports
 
 - No noise, $N \le 6$, and the set of 12 tested programs only. On Braket's local simulator a
   sudden change can take effect one step late
-  ([the evidence](export-evidence.md#brakets-late-step)).
+  ([the evidence](https://github.com/Identity-Operator/cosmiq/blob/main/evidence/export-evidence.md#brakets-late-step)).
 
 ## PennyLane
 

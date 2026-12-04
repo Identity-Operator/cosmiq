@@ -66,7 +66,7 @@ full $\delta$; a site with $c_i = 0$ isn't shifted.
 
 **How the signs are tested.** A resonance between two atoms fixes the signs of $\Delta$ and $\delta$,
 and a Ramsey sequence then fixes $\varphi$'s
-([how the signs are tested](claims/digital-evidence.md#how-the-signs-are-tested)).
+([how the signs are tested](https://github.com/Identity-Operator/cosmiq/blob/main/evidence/digital-evidence.md#how-the-signs-are-tested)).
 
 ## Units
 

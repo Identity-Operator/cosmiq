@@ -64,7 +64,7 @@ g.neighbours(1), g.degrees()  # (0, 2) and [1, 2, 2, 1]
 ```
 
 The quality of the sweep is tested on small kings graphs, without noise; other graphs and
-settings run, but aren't graded ([the evidence](claims/library-evidence.md#maximum-independent-sets)).
+settings run, but aren't graded ([the evidence](https://github.com/Identity-Operator/cosmiq/blob/main/evidence/library-evidence.md#maximum-independent-sets)).
 
 ## The reservoir (`reservoir`)
 
@@ -106,7 +106,7 @@ print(reservoir.nmse(baseline.predict(poly[300:]), targets[300:]))
   the task.
 
 On NARMA2 the reservoir beats a plain linear model but loses to simple polynomial features, so
-no quantum benefit is claimed ([the evidence](claims/library-evidence.md#the-reservoir)).
+no quantum benefit is claimed ([the evidence](https://github.com/Identity-Operator/cosmiq/blob/main/evidence/library-evidence.md#the-reservoir)).
 
 ## IQP circuits and kernels (`iqp`, the `qiskit` extra)
 
@@ -160,4 +160,4 @@ The digital path's own refusals (`DIGITAL_DEVICE`, `DIGITAL_SIZE` and the rest) 
 
 No quantum benefit is claimed, for any method. Not built yet: an embedder for arbitrary graphs,
 weighted MIS, QAOA, graph kernels, and the reservoir on the virtual QPU. What was tested, and
-how, is in [Claims and limits](claims/library-evidence.md).
+how, is in [Claims and limits](https://github.com/Identity-Operator/cosmiq/blob/main/evidence/library-evidence.md).
