@@ -45,7 +45,7 @@ if TYPE_CHECKING:
 
 Floats = npt.NDArray[np.float64]
 
-DIAGNOSTIC = "discarded weight: a diagnostic, not an error bound or estimate (D64)"
+DIAGNOSTIC = "discarded weight: a diagnostic, not an error bound or estimate"
 _TESTED = (
     "space='tensor' runs class A (Ω pwl with knots at 0, 0.5, 2, 3.5 and 4 µs, 0 at both ends; Δ "
     "pwl with knots at 0, 2 and 4 µs; φ = 0) and class B (Ω = "

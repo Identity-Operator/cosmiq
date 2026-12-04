@@ -779,7 +779,7 @@ def _detached(circuit: CircuitModel, k: int) -> None:
 def _check_vqpu(job: JobDocument) -> None:
     """A vQPU job carries exactly what contracts §A5 lists: the box owns every option that
     changes the physics (gaps/C §5.10). Each refusal names the field and the rule."""
-    rule = "the virtual QPU owns its physics (gaps/C §5.10)"
+    rule = "the virtual QPU owns its physics"
     device = job.target.removeprefix("vqpu:")
     schedule = job.payload.schedule
     if job.session_id is not None:
@@ -857,7 +857,7 @@ def _exact_schedule(doc: Mapping[str, Any]) -> None:
 def _check_gradient(job: JobDocument, names: list[str]) -> None:
     if job.run.noise == "hardware":
         raise ValueError(
-            "noise='hardware' (T2, ramps, mid-sequence loss) is forward-only until Stage 6; "
+            "noise='hardware' (T2, ramps, mid-sequence loss) is forward-only in a job; "
             "for a gradient use noise 'device'"
         )
     if job.shots is not None:

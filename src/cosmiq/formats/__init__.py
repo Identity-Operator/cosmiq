@@ -1,5 +1,5 @@
-r"""Versioned JSON formats (WP7, agent B): `cosmiq.schedule/1` and `cosmiq.device/1` (D24), and
-Stage 4's `cosmiq.job/1` and `cosmiq.result/1` (docs/remote.md).
+r"""Versioned JSON formats: `cosmiq.schedule/1` and `cosmiq.device/1`, and the remote jobs'
+`cosmiq.job/1` and `cosmiq.result/1` (see the Remote jobs guide).
 
 `cosmiq.schedule/1` is a skeleton (register, device, channels with kinds and breakpoint
 times, fixed values, a slot table with stable ids such as "amplitude.v[1]") plus `rows`

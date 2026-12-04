@@ -362,7 +362,7 @@ def list_runs(
     *, active: bool = True, api_key: str | None = None, url: str | None = None
 ) -> list["RemoteRun"]:
     """Your runs that haven't ended (`active=True`, the only listing in v1), at most 50: a run
-    left by a Ctrl+C during `submit` is found here (P15)."""
+    left by a Ctrl+C during `submit` is found here."""
     if active is not True:
         raise RefusedError("NOT_IN_V1", "only active runs are listed in v1 (active=True)")
     client = _http.Client(_http.resolve_url(url), _http.resolve_key(api_key))
@@ -477,8 +477,8 @@ class RemoteRun:
 
     @property
     def events_refused(self) -> int | None:
-        """Events the site refused and the box dropped, never retried (L4), as the run's status
-        detail reports them (L20); None when it doesn't say."""
+        """Events the site refused and the box dropped, never retried, as the run's status
+        detail reports them; None when it doesn't say."""
         found = self._detail("events_refused")
         return found if type(found) is int and found >= 0 else None
 
@@ -506,7 +506,7 @@ class RemoteRun:
 
     @property
     def box_seconds(self) -> float | None:
-        """The box time the run took, in seconds, unrounded (P8, R12): for a session it opened,
+        """The box time the run took, in seconds, unrounded: for a session it opened,
         the session's billed span; for a reused one, the run's lease to its end. None until it's
         known."""
         found = self._get("box_seconds")
@@ -521,7 +521,7 @@ class RemoteRun:
 
     @property
     def unverified(self) -> bool:
-        """True when the run reported bypassing an emulator refusal (self-reported: R4)."""
+        """True when the run reported bypassing an emulator refusal (self-reported)."""
         return self._get("unverified") is True or self._unverified_seen
 
     def _bypasses(self) -> int:
@@ -529,7 +529,7 @@ class RemoteRun:
         return found if type(found) is int else 0
 
     unverified_bypass_count = property(
-        _bypasses, doc="The largest bypass count the run reported (self-reported, R4)."
+        _bypasses, doc="The largest bypass count the run reported (self-reported)."
     )
 
     @property
@@ -632,7 +632,7 @@ class RemoteRun:
         idempotency_key: str | None = None,
     ) -> "RemoteRun":
         """A new run that goes on from this one's newest committed checkpoint (its lineage's),
-        with the same code and cfg (P4). RESUME_COMPLETED for a completed run; the site refuses
+        with the same code and cfg. RESUME_COMPLETED for a completed run; the site refuses
         LINEAGE_BUSY while a run of the lineage is live, and NOTHING_TO_RESUME when the lineage
         committed nothing. `session=` resumes on that session's box (the only way back to the
         same box, which the CPU claim needs)."""

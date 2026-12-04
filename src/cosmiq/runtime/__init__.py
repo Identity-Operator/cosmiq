@@ -1,4 +1,4 @@
-"""The hybrid runtime (Stage 7; docs/runtime.md): a whole training function, shipped as source,
+"""The hybrid runtime (see the runtime guide): a whole training function, shipped as source,
 with checkpoints a stop, a crash or a lost process can resume from.
 
     @cq.runtime(target="emu:gpu", max_minutes=60, include=["mymodels"])
@@ -23,7 +23,7 @@ with checkpoints a stop, a crash or a lost process can resume from.
 - `Runtime`, `LocalRun`, `Checkpoint`: what the decorator, `.local()` and `load_checkpoint` return;
 - `Rehearsal`: a rehearsal's report (`LocalRun.rehearsal`): jobs, shots and projected seconds.
 
-Remote runs, on your own GPU box (Stage 7b):
+Remote runs, on your own GPU box:
 
     run = train.submit({"steps": 2000})     # queued; it prints the run's id
     for event in run.events(): ...          # Ctrl+C detaches: the run goes on
@@ -32,7 +32,7 @@ Remote runs, on your own GPU box (Stage 7b):
 - `RemoteRun`, `RemoteCheckpoint`: what `.submit()`, `attach` and `run.checkpoint()` return;
 - `attach(run_id)`: a run, from any process; `list(active=True)`: your runs not yet ended.
 
-Sweeps (Stage 8.5): one remote run per point, at most `boxes` (1-3) at once:
+Sweeps: one remote run per point, at most `boxes` (1-3) at once:
 
     sw = cq.runtime.sweep(train, [{"lr": 1e-3}, {"lr": 3e-3}], boxes=2, key="lr-scan-1")
     for i, event in sw.events(): ...        # Ctrl+C detaches: the started runs go on

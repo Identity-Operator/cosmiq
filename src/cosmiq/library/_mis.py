@@ -1,5 +1,5 @@
-"""`cosmiq.library.mis` (Stage 8.3, docs/library.md): maximum independent sets on the unit-disk
-graph of a register, after Pichler et al. 2018 and Ebadi et al. 2022.
+"""`cosmiq.library.mis`: maximum independent sets on the unit-disk graph of a register, after
+Pichler et al. 2018 and Ebadi et al. 2022.
 
 - `program`: the standard adiabatic sweep, inside cosmiq-ref-1's limits;
 - `postprocess`: greedy repair, then greedy fill, so every shot becomes a maximal independent
@@ -7,8 +7,8 @@ graph of a register, after Pichler et al. 2018 and Ebadi et al. 2022.
 - `exact_size` and `count_sets`: exact answers by exhaustive search, up to 24 vertices;
 - `report`: how close a set of shots came.
 
-The quality claim covers the default sweep at 4 µs on kings graphs of 8-12 atoms, noise off
-(exit L3). Other durations and graphs run, ungraded."""
+The quality claim covers the default sweep at 4 µs on kings graphs of 8-12 atoms, noise off.
+Other durations and graphs run, ungraded."""
 
 import math
 from dataclasses import dataclass
@@ -43,7 +43,7 @@ __all__ = [
 ]
 
 DURATION = 4.0
-"""The graded sweep's length, µs (exit L3)."""
+"""The graded sweep's length, µs."""
 RAMP = 0.3
 r""":math:`\Omega`'s ramp up and down, µs; :math:`\Delta` holds at its ends meanwhile."""
 DELTA_START = -2 * math.pi * 5.0
@@ -52,7 +52,7 @@ DELTA_END = 2 * math.pi * 4.5
 r""":math:`\Delta` after the sweep, rad/µs (:math:`2\pi \cdot 4.5\,\mathrm{MHz}`): below a kings
 edge's :math:`V` at the default spacing, above the tails of the interaction beyond it."""
 LIMIT = 24
-"""The largest graph `exact_size`, `count_sets` and `report` take (exit L4)."""
+"""The largest graph `exact_size`, `count_sets` and `report` take."""
 
 
 def program(
@@ -158,7 +158,7 @@ class Counts:
     @property
     def p0(self) -> float:
         """maximum / maximal: the chance a uniformly random maximal independent set is maximum
-        (exit L3(b)'s baseline)."""
+        (the baseline the sweep's quality test compares against)."""
         return self.maximum / self.maximal
 
 

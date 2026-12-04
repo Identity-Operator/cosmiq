@@ -1,13 +1,12 @@
-r"""`cosmiq.library.reservoir` (Stage 8.3, docs/library.md): a windowed reservoir with a ridge
-readout, after Fujii & Nakajima 2017 and Bravo et al. 2022, and the NARMA2 task (Atiya & Parlos
-2000).
+r"""`cosmiq.library.reservoir`: a windowed reservoir with a ridge readout, after Fujii & Nakajima
+2017 and Bravo et al. 2022, and the NARMA2 task (Atiya & Parlos 2000).
 
 A sample is a window of the last `window` inputs. Each input sets the global detuning for one
 segment of `segment` µs, under a constant :math:`\Omega`, so a window is one program of window
 :math:`\times` segment µs (the device's 5 µs at most). Its features are the exact
 :math:`\langle n_i \rangle` and :math:`\langle n_i n_j \rangle` (:math:`i < j`) at the end, or
 their estimates from shots. A ridge regression reads them out. No quantum benefit is claimed:
-exit L6 reports polynomial baselines beside it."""
+its tests report polynomial baselines beside it."""
 
 import itertools
 import math
@@ -39,7 +38,7 @@ class Reservoir:
       parameter ("params.omega").
     - `detuning`: the (low, high) :math:`\Delta`, rad/µs, that the ends of `input_range` map
       onto, linearly (:math:`\pm 2\pi \cdot 0.5\,\mathrm{MHz}` by default: a wider range wraps
-      the phase, exit L6's first draw). Between segments :math:`\Delta` moves linearly over
+      the phase, as an early test showed). Between segments :math:`\Delta` moves linearly over
       `ramp` µs.
 
     Noise off, on the full-space emulator."""
@@ -141,8 +140,8 @@ def windows(series: object, window: int) -> torch.Tensor:
 
 def poly_features(window: object, degree: int) -> torch.Tensor:
     """Every monomial of each window's values of total degree 1 to `degree`, [B, C] float64 (no
-    constant: `Ridge` fits its own intercept), for `window` of shape [B, window]. The baselines
-    of exit L6."""
+    constant: `Ridge` fits its own intercept), for `window` of shape [B, window]: the
+    polynomial baselines."""
     x = torch.as_tensor(np.asarray(window, dtype=np.float64))
     if x.ndim != 2:
         raise ValueError(f"windows must be [B, window], got {tuple(x.shape)}")

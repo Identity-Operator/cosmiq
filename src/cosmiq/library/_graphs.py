@@ -1,5 +1,5 @@
-r"""`cosmiq.library.graphs` (Stage 8.3, docs/library.md): graphs on atoms, and the lattices
-whose unit-disk graph the device's interaction makes.
+r"""`cosmiq.library.graphs`: graphs on atoms, and the lattices whose unit-disk graph the device's
+interaction makes.
 
 A pair of atoms is an edge when its interaction is strong, :math:`V = C_6/r^6 \ge 2.5\,\Omega`, and
 a non-edge when it is weak, :math:`V \le 0.5\,\Omega`, at the drive's :math:`\Omega`. A register

@@ -130,12 +130,11 @@ CELLS: Mapping[tuple[str, str], Mapping[int, str]] = {
 REFUSED: Mapping[tuple[str, str, int], str] = {
     ("tri", "f", 9): (
         "against the full space on the device's 4 ns clock its densities missed the 1e-3 rule "
-        "(1.0022708198137997e-3, round 4's random pulse r2; exit B3.3)"
+        "(1.0022708198137997e-3, on a random pulse)"
     ),
     ("square", "f", 24): (
-        "its Jacobians against round 5's stored reference Jacobians weren't run (exit B3.2: the "
-        "CPU box ran out of memory, and 24 checkpointed backward passes per pulse didn't fit the "
-        "GPU session)"
+        "its Jacobians against the stored reference Jacobians weren't run (the CPU box ran out "
+        "of memory, and 24 checkpointed backward passes per pulse didn't fit the GPU session)"
     ),
 }
 """Cells of contracts §B2 that failed a 6b test or whose test wasn't run, refused by name
@@ -175,9 +174,9 @@ its base, the square 4x6 sweep, is refused on CUDA (`CUDA_REFUSED`), so it is re
 same; a step runs only inside its tested base (`CUDA_STEP_BASES`)."""
 CUDA_REFUSED: Mapping[tuple[str, str, int], str] = {
     ("square", "a", 24): (
-        "the GPU session ran no case of its own: its only square 4x6 case was round 5's P5 "
-        "sweep, whose branches all step the phase at 2 µs, so the sweep without a step was "
-        "compared only up to 2 µs"
+        "the GPU session ran no case of its own: its only square 4x6 case was the phase-step "
+        "test's sweep, whose branches all step the phase at 2 µs, so the sweep without a step "
+        "was compared only up to 2 µs"
     ),
 }
 """complex128 cells refused on CUDA by name (fix audit M1); they stay allowed on the CPU."""
@@ -268,10 +267,10 @@ FEATURE_SLEW = (200.0, 2000.0)
 FEATURE_LOCAL = (-DELTA_MAX, 0.0)
 """rad/µs: the static local detuning's range (`run5.DLOC_MAX`)."""
 FEATURES_REFUSED = (
-    "feature programs (class c) aren't open through the API: the tested ones (round 5's P2 "
-    "and P3) all had a φ ramp and per-atom Ω weights, and a cosmiq program can express "
-    "neither (the phase is piecewise-constant, R16, and the weights are the local "
-    "detuning's), so no cosmiq program matches a tested one"
+    "feature programs (class c) aren't open through the API: the tested ones all had a φ ramp "
+    "and per-atom Ω weights, and a cosmiq program can express neither (the phase is "
+    "piecewise-constant, R16, and the weights are the local detuning's), so no cosmiq program "
+    "matches a tested one"
 )
 """Why class c is refused (contracts §B2's c can't be met; written up for the lead)."""
 
@@ -606,12 +605,12 @@ def _unknown(shape: Shape) -> str:
             "both 4 µs (class d)"
         )
         if shape.spacing == KINGS_PAIRS[0][0]:
-            tested += ", and round 4's gradient layout (class f)"
+            tested += ", and the gradient layout (class f)"
     else:
         tested = (
             f"the sweep (Ω ramps 0 -> {OMEGA_MAX!r} over 0.5 µs, holds, ramps down over the last "
             f"0.5 µs; Δ linear from -40 to {DELTA_MAX!r}; 4 µs; class a), the constant drive "
-            f"(Ω = {OMEGA_MAX!r}, Δ = 0, 4 µs; class b) and round 4's gradient layout (Ω knots "
+            f"(Ω = {OMEGA_MAX!r}, Δ = 0, 4 µs; class b) and the gradient layout (Ω knots "
             "at 0, 0.5, 2, 3.5, 4 µs starting and ending at 0, Δ knots at 0, 2, 4 µs; class f)"
         )
     return f"this program isn't a tested class: {tested}; on 20 ns cells; {FEATURES_REFUSED}"
@@ -711,8 +710,8 @@ def _cuda_allowed(
     held = (program.kind, program.drive or "")
     if held != base:
         why = (
-            f": on CUDA it was tested only inside {BASE_NAMES[base]} (round 5's P5 at N = 24), "
-            f"not inside {BASE_NAMES.get(held, CLASS_NAMES[program.kind])}"
+            f": on CUDA it was tested only inside {BASE_NAMES[base]} (the phase-step test at "
+            f"N = 24), not inside {BASE_NAMES.get(held, CLASS_NAMES[program.kind])}"
         )
         checks.hit("BLK_CUDA", label=label, why=why, **inside)
         return False

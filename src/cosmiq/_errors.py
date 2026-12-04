@@ -56,7 +56,7 @@ class Violation:
     """
 
     rule: str
-    """The rule id from the plan's table: "R6", "R13", "RF", ..."""
+    """The rule id: "R6", "R13", "RF", ..."""
     message: str
     """One line saying what's wrong."""
     device: str | None = None
@@ -251,7 +251,7 @@ _TABLE: tuple[Refusal, ...] = (
     Refusal(
         "BLK_READOUT_CUDA",
         "UNTESTED",
-        "T3 readout errors in space='blockade' were tested on the CPU, not on CUDA; fix: "
+        "readout errors in space='blockade' were tested on the CPU, not on CUDA; fix: "
         "device='cpu', or noise=None",
         CapabilityError,
     ),
@@ -966,8 +966,8 @@ def through(unverified: bool) -> Iterator[None]:
 
 
 class UnverifiedWarning(UserWarning):
-    """A call through `Emulator(..., unverified="reason")` bypassed at least one refusal
-    (contracts C5.4): no accuracy claim applies to its result.
+    """A call through `Emulator(..., unverified="reason")` bypassed at least one refusal:
+    no accuracy claim applies to its result.
 
     - `codes`, `refusals`, `hits`: what it bypassed;
     - `reason`: the emulator's `unverified`;

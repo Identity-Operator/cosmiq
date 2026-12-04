@@ -68,8 +68,8 @@ DENSITY_ONLY = (
     "compared with complex128 in densities)"
 )
 NO_ESTIMATE = (
-    "no error estimate: space='blockade' shows none (round 5's P4 found the self-check isn't a "
-    "bound, D64); its accuracy is the tested cell's, in docs/emulator.md"
+    "no error estimate: space='blockade' shows none (its self-check was found not to be an "
+    "error bound); its accuracy is the tested cell's, in Claims and limits"
 )
 MAX_MEMORY_NOTE = "max_memory= not applied: the guard is for bypassing calls only"
 """A tested call through an unverified emulator with max_memory= (D75, re-check N1)."""
@@ -232,7 +232,7 @@ def run(
             maps=any(_nonzero(v) for v in readout),
         )
         guard = (
-            f"memory guard (N1): about {estimate} bytes estimated for this call, within the "
+            f"memory guard: about {estimate} bytes estimated for this call, within the "
             f"{budget}-byte budget"
         )
     # 6. Every row's regime check and jump rule before any row runs (a refused row k must not
@@ -364,7 +364,7 @@ def _check_noise(model: NoiseModel, cuda: bool, checks: Checks | None = None) ->
     with envelope._collecting(checks) as own:
         if model.hardware:
             why = (
-                "noise='hardware' is refused in space='blockade': only T3 readout errors were "
+                "noise='hardware' is refused in space='blockade': only readout errors were "
                 "tested there, and the path would drop the rest"
             )
             own.fail("BLK_NOISE", why=why)
@@ -373,9 +373,9 @@ def _check_noise(model: NoiseModel, cuda: bool, checks: Checks | None = None) ->
         )
         if acting:
             why = (
-                f"space='blockade' takes T3 readout errors only (spam.false_positive, "
-                f"spam.false_negative); this noise also has {', '.join(acting)} (T0, T1 and T2 "
-                "weren't tested in the subspace, and the path would drop them)"
+                f"space='blockade' takes readout errors only (spam.false_positive, "
+                f"spam.false_negative); this noise also has {', '.join(acting)} (no other noise "
+                "was tested in the subspace, and the path would drop it)"
             )
             own.fail("BLK_NOISE", why=why)
         if cuda and any(model.active(key) for key in READOUT_KEYS):
@@ -554,5 +554,5 @@ def _notes(
             "tested ones; the other pairs are not claimed"
         )
     if any(isinstance(o, _Projector) for o in chosen):
-        notes.append("projector(): not claimed (round 5 set no pass rule for projectors)")
+        notes.append("projector(): not claimed (the tests set no pass rule for projectors)")
     return notes

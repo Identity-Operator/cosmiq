@@ -157,8 +157,8 @@ def shots_to_braket_bits(
     shots: Shots, *, loss: Literal["error", "fold"] = "error"
 ) -> dict[str, Any]:
     """{"pre_sequence": [[...]], "post_sequence": [[...]]} with Braket's meaning (post 1 =
-    ground). An atom lost mid-sequence can't be represented, so loss="error" (the default,
-    D11) raises CapabilityError; "fold" writes it as Rydberg. Empty sites map exactly.
+    ground). An atom lost mid-sequence can't be represented, so loss="error" (the default)
+    raises CapabilityError; "fold" writes it as Rydberg. Empty sites map exactly.
 
     When the shots carry their `pre` and `post` images, those are written as they are;
     otherwise every site counts as filled, and post comes from the labels."""
@@ -174,7 +174,7 @@ def shots_to_braket_bits(
         raise CapabilityError(
             f"{were} lost during the sequence (first: shot {shot}, atom {atom}); Braket's "
             f"bits read a lost atom as Rydberg, so they can't show it. Pass loss='fold' to "
-            f"write lost atoms as Rydberg, as the hardware would (D11)"
+            f"write lost atoms as Rydberg, as the hardware would"
         )
     if shots.post is not None:
         post = shots.post

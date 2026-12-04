@@ -124,7 +124,7 @@ def execute(
 ) -> dict[str, Any]:
     """Run one `cosmiq.job/1` (a dict, or its JSON text) and return its `cosmiq.result/1`, or
     the error object `{"error": {"code", "message", "details"}}`. Never raises for a bad job
-    or a failed run (docs/remote.md). `lease` is the site's `{"seed": "<decimal 63-bit>",
+    or a failed run (see the Remote jobs guide). `lease` is the site's `{"seed": "<decimal 63-bit>",
     "max_atoms": n}`, which a vQPU job needs (and any other job ignores)."""
     started = time.perf_counter()
     fix = (

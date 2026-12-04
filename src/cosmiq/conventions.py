@@ -1,7 +1,7 @@
-"""The conventions every cosmiq object follows, written once (D9, D10, D11).
+"""The conventions every cosmiq object follows, written once.
 
 Documents and results record `CONVENTIONS.version`, so a reader always knows what the bits
-and signs mean. docs/conventions.md explains each field.
+and signs mean. The Conventions page explains each field.
 """
 
 from dataclasses import dataclass
@@ -21,7 +21,7 @@ class Conventions:
     bit_meaning: tuple[tuple[int, str], ...]
     atom_order: str
     state_order: str
-    """How a state vector or probability vector is indexed (D32)."""
+    """How a state vector or probability vector is indexed."""
     units: tuple[tuple[str, str], ...]
 
 

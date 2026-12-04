@@ -492,8 +492,8 @@ def _too_large(size: int) -> RefusedError:
 
 
 def load_checkpoint(source: str | os.PathLike[str] | bytes) -> Checkpoint:
-    """Decode a checkpoint, from a file or from its bytes, onto the CPU. R1.5's rules are
-    checked in order: size, magic, version, sha256, header, total size, leaves; the first that
+    """Decode a checkpoint, from a file or from its bytes, onto the CPU. Its checks run
+    in order: size, magic, version, sha256, header, total size, leaves; the first that
     fails names the refusal (CHECKPOINT_TOO_LARGE, _TRUNCATED, _MAGIC, _VERSION, _SHA256,
     _HEADER, _LEAF)."""
     if isinstance(source, bytes):

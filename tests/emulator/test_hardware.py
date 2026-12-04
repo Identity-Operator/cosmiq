@@ -88,7 +88,7 @@ def test_hardware_reads_coherence_and_ramp_and_device_leaves_them_opt_in() -> No
     assert not device.hardware
     for key in _noise.HARDWARE_READS:
         assert device.unused[key].startswith(_noise.OPT_IN)
-    assert "Stage 6" in device.unused["coherence.dephasing_rate"]
+    assert "T2 by quantum jumps" in device.unused["coherence.dephasing_rate"]
     assert "ramp filter" in device.unused["ramp.rabi_correction_100ns"]
     # include= still selects among the default groups; hardware reads its groups too.
     laser = NoiseModel.from_spec(REF, include={"laser"}, hardware=True)

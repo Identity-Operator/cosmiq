@@ -1,4 +1,4 @@
-"""The PennyLane plugin (Stages 3 and 4b; docs/pennylane.md): the devices "cosmiq.emulator"
+"""The PennyLane plugin (see the PennyLane guide): the devices "cosmiq.emulator"
 (this machine) and "cosmiq.remote" (your own box, through a `cq.remote` session), and the
 `RydbergEvolution` operation. Needs the extra, `pip install "cosmiq[pennylane]"`.
 

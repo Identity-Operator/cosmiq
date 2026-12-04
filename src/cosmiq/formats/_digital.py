@@ -160,7 +160,7 @@ def check_job(job: Any) -> None:
     box's fixed physics. Raises ValueError naming the field and the rule."""
     from cosmiq.formats import _jobs  # here: _jobs imports this module for its models
 
-    rule = "the virtual QPU owns its physics (gaps/C §5.10)"
+    rule = "the virtual QPU owns its physics"
     if not job.is_vqpu:
         raise ValueError(
             f"payload.digital: a digital job runs on the virtual QPU (a vqpu:* target), not "

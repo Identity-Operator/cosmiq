@@ -77,7 +77,7 @@ HARDWARE_READS: Mapping[str, str] = MappingProxyType(
 
 OPT_IN = "opt-in: noise='hardware'"
 _LATER = {
-    "coherence": f"{OPT_IN} (T2 by quantum jumps, forward only: T2 gradients wait for Stage 6)",
+    "coherence": f"{OPT_IN} (T2 by quantum jumps)",
     "ramp": f"{OPT_IN} (the ramp filter on the amplitude)",
 }
 """Why a model without `hardware` leaves a group out."""
@@ -152,7 +152,8 @@ class NoiseModel:
 
     `hardware=True` (what `noise="hardware"` builds) also reads `coherence.*` (T2, by quantum
     jumps) and `ramp.*` (the ramp filter), and makes `loss.sequence_probability` act during
-    the sequence; such a model runs forward only. Without it, those keys are refused in a model
+    the sequence; such a model takes gradients only under `method="density_matrix"` or
+    `gradient="trajectory"`. Without it, those keys are refused in a model
     by hand and kept in `unused`, with the reason, by `from_spec`.
     """
 
@@ -215,7 +216,7 @@ class NoiseModel:
     @property
     def hardware(self) -> bool:
         """True for `noise="hardware"`'s model: T2, the ramp filter and loss during the
-        sequence act (forward only)."""
+        sequence act."""
         return self._hardware
 
     @classmethod
@@ -432,7 +433,7 @@ def _checked(key: object, value: object) -> Value:
             raise FormatError(f"{key} must be a float or a 0-d float tensor")
         if value.requires_grad and key not in DIFFERENTIABLE:
             why = (
-                "positions aren't differentiated in Stage 2"
+                "positions aren't differentiated"
                 if key == "thermal.position_sigma"
                 else "it picks discrete outcomes, so no gradient reaches it"
             )

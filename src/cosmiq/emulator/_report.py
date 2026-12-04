@@ -95,15 +95,15 @@ class EmulationReport:
     """The engine's account, per chunk (kept live: a backward pass can replace an entry)."""
     verified: bool = True
     """False when this call bypassed a refusal through `Emulator(..., unverified=...)`: then no
-    accuracy claim of any kind applies to its result (Stage 6c-1). A tested call through an
-    unverified emulator is verified."""
+    accuracy claim of any kind applies to its result. A tested call through an unverified
+    emulator is verified."""
     bypassed: tuple[str, ...] = ()
     """The refusal codes the call bypassed, in the order it met them."""
     reason: str | None = None
     """The emulator's `unverified=` reason, when the call bypassed a refusal."""
     tensor: TensorReport | None = None
     """`space="tensor"`'s account (bond dimension, discarded weight, cells), None in the other
-    spaces (Stage 8.2)."""
+    spaces."""
 
     @property
     def engines(self) -> tuple[EngineInfo, ...]:

@@ -223,6 +223,6 @@ class Ledger:
 def _over(what: str) -> NoReturn:
     raise RemoteError(
         f"this would pass the session's cap, so nothing was sent: {what} (the caps are this "
-        "session's, in this process; docs/remote.md, 'Caps')",
+        "session's, in this process; see 'Caps' in the Remote jobs guide)",
         code=CODE,
     )

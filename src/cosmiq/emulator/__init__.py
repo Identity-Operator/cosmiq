@@ -1,12 +1,8 @@
 """The emulator: run a cosmiq program and get its final state, probabilities, expectation
-values and shots, with exact gradients (Stage 2; docs/emulator.md).
+values and shots, with exact gradients (see the Emulator guide).
 
 `unverified_bypass_count()` is the number of calls in this process that ran past a refusal
-through an `Emulator(..., unverified=...)` (Stage 6c-1); `UnverifiedWarning` is what each such
-call warns.
-
-The front end (`Emulator`, `NoiseModel`, the observables) and the engine (`_engine.evolve`)
-meet at `_contracts.Problem`.
+through an `Emulator(..., unverified=...)`; `UnverifiedWarning` is what each such call warns.
 """
 
 from cosmiq._errors import UnverifiedWarning
