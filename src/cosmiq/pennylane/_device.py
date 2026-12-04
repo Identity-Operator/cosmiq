@@ -94,7 +94,7 @@ class _Cotangents(tuple[npt.NDArray[np.float64], ...]):
 @single_tape_support
 class EmulatorDevice(Device):
     """cosmiq's emulator as a PennyLane device: RydbergEvolution blocks between ideal
-    single-qubit gates, on one state vector (docs/pennylane.md).
+    single-qubit gates, on one state vector (see the PennyLane guide).
 
     - `wires`: the atoms, in register order (a block's wires must be these, in order);
     - `shots`: deprecated here, as on every PennyLane device: give the QNode its shots;
@@ -559,7 +559,7 @@ def _check_gradient(gradient: Any, device_vjp: bool) -> None:
         if gradient is qml.gradients.param_shift:
             raise DeviceError(
                 f"parameter-shift on RydbergEvolution is not supported: an analog block has no "
-                f"shift rule (D5), and PennyLane would fall back to its finite differences; {fix}"
+                f"shift rule, and PennyLane would fall back to its finite differences; {fix}"
             )
         raise DeviceError(
             f"diff_method={gradient.__name__!r} on RydbergEvolution is not supported: "

@@ -78,7 +78,7 @@ def whole(value: object, name: str, low: int) -> None:
 
 
 class SamplerV2(BaseSamplerV2):
-    """Qiskit's `SamplerV2` on the digital path, on this machine (docs/qiskit.md).
+    """Qiskit's `SamplerV2` on the digital path, on this machine (see the Qiskit guide).
 
     - `device`: "cosmiq-ref-1" or "cosmiq-ref-1-ideal"; `register`: the atoms, qubit q on atom
       q (at most 16).
@@ -90,8 +90,8 @@ class SamplerV2(BaseSamplerV2):
 
     Circuits must be native (`cosmiq.qiskit.target`), measured at the end only.
 
-    With `session=` (a vqpu:* session or `cq.remote.local()`) it's the remote sampler instead
-    (Stage 8.1b, `cosmiq.qiskit._remote`): `SamplerV2(session=..., register=..., device=None,
+    With `session=` (a vqpu:* session or `cq.remote.local()`) it's the remote sampler instead:
+    `SamplerV2(session=..., register=..., device=None,
     seed=None, default_shots=None)`, whose default is the target's maximum, 1,000 shots."""
 
     def __new__(cls, *args: Any, session: object = None, **kwargs: Any) -> "SamplerV2":

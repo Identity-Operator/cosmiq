@@ -57,7 +57,7 @@ def available() -> list[str]:
 
 
 def strictest() -> DeviceSpec:
-    """The strict envelope (D12): every bundled device's limits at once (the smallest
+    """The strict envelope: every bundled device's limits at once (the smallest
     maxima, the largest minima), as a fresh copy. `check(..., strict=True)` checks against
     it, except for its grids."""
     return cached_strictest().model_copy(deep=True)
@@ -98,7 +98,7 @@ def envelope(specs: list[DeviceSpec]) -> DeviceSpec:
             id=STRICT_ID,
             kind="virtual",
             capabilities_version="2.0.0",  # moves with the bundled limits (D44)
-            description=f"The strict envelope (D12): the limits of {refs}, all at once.",
+            description=f"The strict envelope: the limits of {refs}, all at once.",
         ),
         species=specs[0].species,
         geometry=Geometry(

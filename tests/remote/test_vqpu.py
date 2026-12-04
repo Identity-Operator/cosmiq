@@ -312,7 +312,7 @@ def test_noise_hardware_on_an_emulator_job_is_forward_only() -> None:
     assert "coherence.t1_rydberg" in answer["reports"][0]["noise_used"]
     gradient = job(noise="hardware")
     gradient["gradient"] = {"kind": "jacobian"}
-    assert "forward-only until Stage 6" in failed(execute(gradient), "invalid_job")
+    assert "forward-only in a job" in failed(execute(gradient), "invalid_job")
 
 
 # --- the job process -------------------------------------------------------------------------

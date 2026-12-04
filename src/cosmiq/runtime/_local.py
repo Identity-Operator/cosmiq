@@ -72,7 +72,7 @@ def runtime(
     include: Sequence[str] = (),
     deps: object = _NO_DEPS,
 ) -> Callable[[Callable[P, R]], "Runtime[P, R]"]:
-    """Make a module-level training function a runtime, shipped as source (contracts R4.1):
+    """Make a module-level training function a runtime, shipped as source:
 
         @cq.runtime(target="emu:gpu", max_minutes=60, include=["mymodels"])
         def train(cfg): ...
@@ -137,10 +137,11 @@ class Runtime(Generic[P, R]):
         - `run_dir`: where the run's files go (default: a new temporary directory);
         - `resume_from`: a stopped or lost run's directory, to go on from its last committed
           checkpoint;
-        - `rehearse`: a `vqpu:*` target, to rehearse the run against the virtual QPU
-          (docs/runtime.md, "Rehearsal"): its `cq.remote.session(rehearse)` jobs run here, each
-          checked as the site checks it and booked with the site's projected seconds; no job
-          leaves this machine, and nothing is priced. `LocalRun.rehearsal` holds the report;
+        - `rehearse`: a `vqpu:*` target, to rehearse the run against the virtual QPU (see
+          "Practice runs before the virtual QPU" in the runtime guide): its
+          `cq.remote.session(rehearse)` jobs run here, each checked as the site checks it and
+          booked with the site's projected seconds; no job leaves this machine, and nothing is
+          priced. `LocalRun.rehearsal` holds the report;
         - `rehearse_seed`: the root seed of the jobs' shots, an int in [0, 2**63) (default:
           drawn, and recorded in the report);
         - `rehearse_snapshot`: the target's numbers: None fetches them (one `GET /v1/targets`),
@@ -167,7 +168,7 @@ class Runtime(Generic[P, R]):
         rehearse: object = None,
         resume_from: object = None,
     ) -> "RemoteRun":
-        """Run the function on your own GPU box (Stage 7b, docs/runtime.md): pack its source
+        """Run the function on your own GPU box (see the runtime guide): pack its source
         against the site's pinned image, upload it, and queue the run, with `cfg` (a JSON object,
         at most 64 KiB). Returns at once, with the run `queued`; it prints the run's id.
 

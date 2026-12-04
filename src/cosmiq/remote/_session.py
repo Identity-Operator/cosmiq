@@ -344,7 +344,7 @@ class RemoteJob:
 
 @dataclass(frozen=True)
 class SessionStatus:
-    """A session as the site sees it (contracts §3.1, `SessionView`). `state` is
+    """A session as the site sees it. `state` is
     `provisioning`, `booting`, `ready`, `stopping`, `stopped` or `failed`; `marks` are the
     boot marks, (mark, ISO time); times are ISO 8601 UTC strings."""
 
@@ -964,7 +964,7 @@ def session(
     max_jobs: int | None = None,
 ) -> RemoteSession:
     """Open (or reuse) a session on your own box and wait until it's ready, logging its boot
-    marks on the "cosmiq.remote" logger (D45: no job runs without one).
+    marks on the "cosmiq.remote" logger (no job runs without a session).
 
     - `target`: "emu:cpu" or "emu:gpu"; or the virtual QPU, "vqpu:cosmiq-ref-1" (or its
       "-ideal" and "-future" siblings);
@@ -976,12 +976,12 @@ def session(
     - `url`: the site, else `COSMIQ_URL`, else https://identityoperator.com.
 
     The box is billed in minutes, as Code Studio's are; a job that runs again after its worker
-    was lost costs the minutes it takes again (docs/remote.md).
+    was lost costs the minutes it takes again (see the Remote jobs guide).
 
     A "vqpu:*" session is the virtual QPU's shared queue: it takes no `max_minutes`,
     `idle_minutes` or `tier` (TypeError), starts nothing and sends nothing until a run.
 
-    Its caps (Stage 8.5; an `emu:*` session takes none: TypeError): `max_vqpu_seconds` (the
+    Its caps (an `emu:*` session takes none: TypeError): `max_vqpu_seconds` (the
     site's projected seconds, `job_overhead_s + shots_total / shot_rate_hz`, on the shot clock
     read when the session opens), `max_shots` (shots x rows) and `max_jobs`. A job that would
     pass one is refused before it's sent (RemoteError "vqpu_budget"); `budget()` shows them. They
@@ -1036,9 +1036,7 @@ def session(
                 "box is bounded by max_minutes)"
             )
     if max_minutes is None:
-        raise TypeError(
-            f"session({target!r}) needs max_minutes= (D45: a box runs for a bound time)"
-        )
+        raise TypeError(f"session({target!r}) needs max_minutes= (a box runs for a bounded time)")
     max_minutes = _minutes(max_minutes, "max_minutes")
     body: dict[str, Any] = {"target": target, "max_minutes": max_minutes}
     if idle_minutes is not None:

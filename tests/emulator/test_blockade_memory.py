@@ -458,6 +458,6 @@ def test_the_guard_notes_a_call_that_bypassed() -> None:
         )
     assert result.report.bypassed == ("BLK_SIZE",)
     notes = " ".join(result.report.notes)
-    assert "memory guard (N1): about " in notes
+    assert "memory guard: about " in notes
     assert "bytes estimated for this call, within the " in notes
     assert math.isfinite(float(result.expectations["density"].sum()))

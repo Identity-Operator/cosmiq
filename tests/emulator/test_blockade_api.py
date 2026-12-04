@@ -133,7 +133,8 @@ def test_t3_readout_is_refused_on_cuda() -> None:
     _blockade_api._check_noise(NoiseModel.none(), True)
     _blockade_api._check_noise(T3, False)
     with pytest.raises(
-        CapabilityError, match=r"T3 readout errors .* tested on the CPU, not on CUDA"
+        CapabilityError,
+        match=r"readout errors in space='blockade' were tested on the CPU, not on CUDA",
     ):
         _blockade_api._check_noise(T3, True)
 

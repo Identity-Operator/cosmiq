@@ -10,9 +10,10 @@ from cosmiq._errors import CosmiqError
 class RemoteError(CosmiqError):
     """A remote request or job that failed.
 
-    - `code`: the server's code: a job's (`invalid_job`, `run_error`, `timeout`, ...; contracts
-      §4.4) or an HTTP error's (`NO_SESSION`, `RATE_LIMITED`, ...), or the client's own
-      (`network`, `tls`, `bad_response`, `session_failed`, `cancelled`, `expired`, ...);
+    - `code`: the server's code: a job's (`invalid_job`, `run_error`, `timeout`, ...; the remote
+      protocol reference lists them all) or an HTTP error's (`NO_SESSION`, `RATE_LIMITED`,
+      ...), or the client's own (`network`, `tls`, `bad_response`, `session_failed`,
+      `cancelled`, `expired`, ...);
     - `job_id`: the job's id, when a job failed;
     - `status`: the job's status ("failed", "cancelled", "expired") when a job failed, the
       HTTP status for a refused request, else None.

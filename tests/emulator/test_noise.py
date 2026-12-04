@@ -66,7 +66,7 @@ def test_from_spec_reads_the_stage_2_keys_and_lists_the_rest() -> None:
         "ramp.rabi_correction_100ns",
         "ramp.rabi_correction_200ns",
     }
-    assert "Stage 6" in model.unused["coherence.t1_rydberg"]
+    assert model.unused["coherence.t1_rydberg"] == "opt-in: noise='hardware' (T2 by quantum jumps)"
     assert model.unused["ramp.rabi_correction_52ns"].startswith("opt-in: noise='hardware'")
     assert model.unused["coherence.t1_rydberg"].startswith("opt-in: noise='hardware'")
     assert not model.hardware
@@ -186,7 +186,7 @@ def test_only_some_noise_values_take_a_gradient() -> None:
         with pytest.raises(FormatError, match=f"{key} can't require grad"):
             NoiseModel({key: trainable})
         assert NoiseModel({key: torch.tensor(value, dtype=F64)}).active(key)  # a constant
-    with pytest.raises(FormatError, match="positions aren't differentiated in Stage 2"):
+    with pytest.raises(FormatError, match="positions aren't differentiated; fix: pass a float"):
         NoiseModel({"thermal.position_sigma": torch.tensor(0.2, requires_grad=True)})
     for key in _noise.DIFFERENTIABLE:
         value = 30.0 if key == "laser.waist" else 0.1

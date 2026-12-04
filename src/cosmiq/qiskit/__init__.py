@@ -1,4 +1,4 @@
-"""Qiskit on the digital path (Stage 8.1a; docs/qiskit.md): a `Target` for a device's digital
+"""Qiskit on the digital path (see the Qiskit guide): a `Target` for a device's digital
 profile on a register, and local `SamplerV2` and `EstimatorV2` primitives. Needs the extra,
 `pip install "cosmiq[qiskit]"`.
 

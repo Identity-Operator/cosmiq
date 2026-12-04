@@ -1,4 +1,4 @@
-"""Quantum error correction with atom loss in decoding (Stage 8.4; docs/qec.md): Stim's surface
+"""Quantum error correction with atom loss in decoding (see the QEC guide): Stim's surface
 and repetition memory circuits, loss as a heralded erasure, and our own matching decoder,
 loss-blind or loss-aware, with plug-in seams for other codes and decoders. Needs the extra,
 `pip install "cosmiq[qec]"` (Stim and networkx).

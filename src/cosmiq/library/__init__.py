@@ -1,4 +1,4 @@
-"""The algorithm library (Stage 8.3, docs/library.md): textbook methods on cosmiq's programs.
+"""The algorithm library (see its guide): textbook methods on cosmiq's programs.
 
     from cosmiq.library import graphs, iqp, mis, reservoir
 

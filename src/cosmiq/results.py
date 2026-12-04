@@ -1,7 +1,6 @@
-"""Measured shots (WP7, agent B). Nothing produces them until Stage 2's emulator; their JSON
-format arrives in Stage 4 (D26).
+"""Measured shots: what a run in shot mode returns, one `Shots` per batch row.
 
-Labels are uint8: 0 ground, 1 Rydberg, 2 lost (D10, D11). `pre` and `post` are the raw
+Labels are uint8: 0 ground, 1 Rydberg, 2 lost. `pre` and `post` are the raw
 occupancy images (1 = atom seen) when the backend has them: a lost atom and a Rydberg atom
 both read dark in `post`, which is why the labels carry loss separately.
 """

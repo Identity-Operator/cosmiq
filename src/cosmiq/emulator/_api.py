@@ -148,7 +148,7 @@ class EmulationResult:
 
 
 class Emulator(torch.nn.Module):
-    r"""A state-vector emulator of the device a schedule targets (Stage 2, docs/emulator.md).
+    r"""A state-vector emulator of the device a schedule targets (see the Emulator guide).
 
         emu = cq.Emulator()                      # CPU, complex128
         result = emu.run(program(), observables=[density()])
@@ -160,15 +160,15 @@ class Emulator(torch.nn.Module):
     - `samples_only`: shots only, read as the analog hardware would (a lost atom reads 1);
     - `observable`: what `forward` returns, so `nn.Sequential(program, emulator)` works;
     - `space`: "full" (the :math:`2^N` state space) or "blockade", the blockade fast mode: allowed
-      only on the registers, programs and observables round 5 tested (docs/emulator.md),
-      everything else refused; `blockade="kings"` blockades the diagonals of a square lattice;
-      or "tensor" (Stage 8.2), an MPS run by two-site TDVP, allowed only on the chains,
-      programs and sizes its exits tested (docs/emulator.md), everything else refused.
+      only on the registers, programs and observables that were tested (see Claims and
+      limits), everything else refused; `blockade="kings"` blockades the diagonals of a square
+      lattice; or "tensor", an MPS run by two-site TDVP, allowed only on the chains, programs
+      and sizes that were tested, everything else refused.
     - `bond_dim`: space="tensor"'s bond dimension: None (the cell's tested :math:`\chi`), or that
       :math:`\chi`, 32 at :math:`N \le 12` and 64 at :math:`N = 16` (the tested values).
-    - `unverified`: None, or the reason you run past refusals for lack of evidence (Stages 6c-1
-      and 6c-2, docs/emulator.md "Unverified mode"): an untested or failed cell then warns
-      (`cq.UnverifiedWarning`) and runs, and its report says `verified=False`. In
+    - `unverified`: None, or the reason you run past refusals for lack of evidence (see
+      "Running outside the tested range" in the Emulator guide): an untested or failed cell
+      then warns (`cq.UnverifiedWarning`) and runs, and its report says `verified=False`. In
       `space="blockade"`, the cells outside its table; in the full space, the density matrix
       above 12 atoms (its gradient above 10), the trajectory gradient above 6 atoms or in
       complex64, and either off the CPU. Hard refusals stay hard, and remote sessions,
@@ -264,7 +264,7 @@ class Emulator(torch.nn.Module):
 
     @property
     def unverified(self) -> str | None:
-        """The reason given to `unverified=`, or None: read-only (contracts C5.1)."""
+        """The reason given to `unverified=`, or None: read-only."""
         return self._unverified
 
     @property
@@ -327,7 +327,8 @@ class Emulator(torch.nn.Module):
           on its grid.
         - `observables`: what to measure, in expectation (exact over K trajectories).
         - `shots`: sample this many per row (shot mode).
-        - `noise`: None (ideal), "device" (every Stage 2 tier of the calibration),
+        - `noise`: None (ideal), "device" (every noise source in the calibration, except the
+          three "hardware" adds),
           "hardware" ("device" plus T2 by quantum jumps, the ramp filter and loss during the
           sequence: forward only, on `split`), or a `NoiseModel`.
         - `trajectories`: K. Expectation mode: 100 by default. Shot mode: one per shot up to
@@ -515,7 +516,7 @@ class Emulator(torch.nn.Module):
     ) -> torch.Tensor:
         r""":math:`\partial L/\partial\,\mathrm{slots}`, [B, n_slots] float64 on the CPU, for
         :math:`L = \sum_\mathrm{name} \sum \mathrm{cotangent} \cdot \mathrm{value}` over
-        `observables` (plan §4.9): the server side of a gradient. The client multiplies it by
+        `observables`: the server side of a gradient. The client multiplies it by
         its document's Jacobian (:math:`\partial\,\mathrm{slots}/\partial\,\mathrm{parameters}`)
         to get its parameters' gradient.
 

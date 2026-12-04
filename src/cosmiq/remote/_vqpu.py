@@ -54,8 +54,7 @@ CLOCKS = ("fast", "realistic")
 MAX_SECONDS = _jobs.VQPU_MAX_SECONDS
 """A vQPU job's `limits.max_seconds`: the site's cap on one (contracts §A9)."""
 HONESTY = (
-    "the virtual QPU behaves like hardware and owns its physics (gaps/C §5.10): a run takes "
-    "shots= and clock= only"
+    "the virtual QPU behaves like hardware and owns its physics: a run takes shots= and clock= only"
 )
 
 
@@ -244,8 +243,8 @@ def verify(
     the `job` sent, that job's target; that its `key_id` is one of `keys` (a target's
     `TargetStatus.keys`, or the list itself) and valid at its `released_at`; the ed25519
     signature over its canonical JSON (needs `cosmiq[verify]`: an ImportError naming it
-    otherwise); that its `result_digest` is the view's result's; for a digital job (Stage 8.1b:
-    the `job` sent is digital, or the result's `vqpu` block names a `profile_version`), that it
+    otherwise); that its `result_digest` is the view's result's; for a digital job (the
+    `job` sent is digital, or the result's `vqpu` block names a `profile_version`), that it
     names the result's `profile_version`; and, given the `job` (its document or
     canonical text), that its `job_digest` is that job's. Returns the receipt; any
     failure, on any input, raises RemoteError("bad_receipt")."""

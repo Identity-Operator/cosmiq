@@ -314,7 +314,7 @@ class Sweep:
         )
 
     def stop(self) -> None:
-        """Start nothing more, and stop each started run that hasn't ended (7b's
+        """Start nothing more, and stop each started run that hasn't ended (its
         `RemoteRun.stop()`: at its next step boundary)."""
         with self._cond:
             self._halted = self._stopped = True

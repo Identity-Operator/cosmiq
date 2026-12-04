@@ -42,7 +42,7 @@ Mechanism = tuple[frozenset[int], frozenset[int]]
 
 
 class Problem:
-    """What a decoder is given (D88's neutral seam, so qLDPC codes and decoders fit later):
+    """What a decoder is given (a neutral interface, so qLDPC codes and decoders fit later):
 
     - `circuit` and `erasures`: the memory circuit and its erasure locations;
     - `dem`: its detector error model *without* decomposition (`approximate_disjoint_errors`,

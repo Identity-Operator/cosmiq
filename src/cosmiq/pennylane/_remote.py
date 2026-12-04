@@ -108,7 +108,7 @@ class _Entry:
 @simulator_tracking
 @single_tape_support
 class RemoteDevice(EmulatorDevice):
-    """The local device's circuits on your own box (docs/pennylane.md): RydbergEvolution
+    """The local device's circuits on your own box (see the PennyLane guide): RydbergEvolution
     blocks between ideal single-qubit gates, run where your session runs, in analytic mode.
 
     - `wires`: the atoms, in register order (a block's wires must be these, in order);

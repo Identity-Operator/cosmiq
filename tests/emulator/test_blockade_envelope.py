@@ -257,7 +257,7 @@ def test_kings_programs_and_their_refusals() -> None:
         classify(kings, sweep())
     assert "gradient layout" not in str(info.value)
     first = shape_of("kings", 12, 4.8)
-    with pytest.raises(CapabilityError, match=r"and round 4's gradient layout \(class f\)"):
+    with pytest.raises(CapabilityError, match=r"and the gradient layout \(class f\)"):
         classify(first, constant())
     assert classify(first, layout([3.4, 2.0, 1.5, -99.0, 0.0, 25.5])) == Program("f")
     with pytest.raises(CapabilityError, match=r"Δ knots must be in \[-99.2104, 25.5\]"):
@@ -536,8 +536,8 @@ def test_the_refusals_name_the_limit() -> None:
         env.allowed(shape_of("tri", 9), Program("f"), False, False)
     with pytest.raises(
         CapabilityError,
-        match=r"gradient layout \(class f\) on square 4x6 is refused: its Jacobians against round "
-        r"5's stored reference Jacobians weren't run",
+        match=r"gradient layout \(class f\) on square 4x6 is refused: its Jacobians against the "
+        r"stored reference Jacobians weren't run",
     ):
         env.allowed(shape_of("square", 24), Program("f"), False, False)
     with pytest.raises(
@@ -570,7 +570,7 @@ def test_the_named_refusals_hold_on_every_device_and_precision(single: bool, cud
     with pytest.raises(
         CapabilityError,
         match=r"^\[BLK_UNRUN\] the gradient layout \(class f\) on square 4x6 is refused: its "
-        r"Jacobians against round 5's stored reference Jacobians weren't run",
+        r"Jacobians against the stored reference Jacobians weren't run",
     ):
         env.allowed(shape_of("square", 24), Program("f"), single, cuda)
 
@@ -586,8 +586,9 @@ def test_the_cuda_refusals_name_the_limit() -> None:
         CapabilityError,
         match=r"^\[BLK_CUDA\] the sweep \(class a\) on square 4x6 is refused on CUDA: the GPU "
         r"session ran no "
-        r"case of its own: its only square 4x6 case was round 5's P5 sweep, whose branches all "
-        r"step the phase at 2 µs, so the sweep without a step was compared only up to 2 µs; "
+        r"case of its own: its only square 4x6 case was the phase-step test's sweep, whose "
+        r"branches all step the phase at 2 µs, so the sweep without a step was compared only up "
+        r"to 2 µs; "
         r"fix: device='cpu'$",
     ):
         env.allowed(square, A, False, True)
@@ -608,7 +609,7 @@ def test_the_cuda_refusals_name_the_limit() -> None:
             CapabilityError,
             match=r"^\[BLK_CUDA\] one phase step \(class e\) on (chain 24|tri 4x6): on CUDA it "
             r"was tested "
-            r"only inside the constant drive \(class b\) \(round 5's P5 at N = 24\), not "
+            r"only inside the constant drive \(class b\) \(the phase-step test at N = 24\), not "
             r"inside the sweep \(class a\); fix: device='cpu'$",
         ):
             env.allowed(shape, Program("a", -0.3, env.SWEEP), False, True)
