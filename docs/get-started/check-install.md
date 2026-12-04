@@ -77,7 +77,3 @@ The `pennylane`, `qiskit` and `qec` extras aren't available on Intel Macs
 ## Next
 
 [Your first program](first-program.md).
-
-## The tests
-
-Contributors: see [Contributing](../project/contributing.md) for how to run the test suite.
