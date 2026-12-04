@@ -7,6 +7,7 @@ import hashlib
 import json
 import platform
 import sys
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -81,7 +82,27 @@ def runs() -> dict[str, Any]:
 
 
 def environment() -> str:
-    return f"{sys.platform}-{platform.machine()}-torch{torch.__version__.split('+')[0]}"
+    """Where the pins hold bitwise: the platform, the CPU's vendor on Linux, and torch. The
+    vendor because torch's CPU kernels take another path on Intel than on AMD: on CI's runners,
+    Intel Xeons give other last bits for `device.correlation` and `device.stderr` than AMD
+    EPYCs (with AVX2 or AVX-512 alike), on every Python and NumPy, and AMD's match the gate
+    box's pins."""
+    vendor = _cpu_vendor()
+    machine = f"{platform.machine()}-{vendor}" if vendor else platform.machine()
+    return f"{sys.platform}-{machine}-torch{torch.__version__.split('+')[0]}"
+
+
+def _cpu_vendor() -> str:
+    """`vendor_id` from /proc/cpuinfo (GenuineIntel, AuthenticAMD), or "" where there's none."""
+    try:
+        text = Path("/proc/cpuinfo").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    for line in text.splitlines():
+        key, _, value = line.partition(":")
+        if key.strip() == "vendor_id":
+            return value.strip()
+    return ""
 
 
 if __name__ == "__main__":

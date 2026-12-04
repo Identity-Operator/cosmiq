@@ -214,8 +214,9 @@ def test_narma2_follows_its_recurrence() -> None:
     assert float(u.max()) < 0.5
     assert y[0] == y[1] == 0.0
     for t in range(1, 29):
+        # The expected value as a float: pytest 9.2's approx iterates a tensor it's given.
         assert float(y[t + 1]) == pytest.approx(
-            0.4 * y[t] + 0.4 * y[t] * y[t - 1] + 0.6 * u[t] ** 3 + 0.1, abs=1e-15
+            float(0.4 * y[t] + 0.4 * y[t] * y[t - 1] + 0.6 * u[t] ** 3 + 0.1), abs=1e-15
         )
     assert torch.equal(reservoir.narma2(30, seed=5)[0], u)
     with pytest.raises(ValueError, match="length must be"):

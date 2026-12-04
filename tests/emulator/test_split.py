@@ -636,9 +636,12 @@ def test_a_gradient_run_on_hard_problems_keeps_an_honest_estimate(name: str) -> 
 def test_a_gradient_run_imports_neither_dynamo_nor_sympy() -> None:
     # torch.utils.checkpoint imports torch._dynamo on its first call (about 1 s with torch 2.2
     # here), and autograd.grad's grad_outputs torch.fx's symbolic shapes with sympy (0.6 s):
-    # uᵢ's pieces rebuild their graphs without either.
+    # uᵢ's pieces rebuild their graphs without either. What `import torch` itself loads isn't
+    # the run's (torch 2.5's import loads sympy): the run and cosmiq's imports add neither.
     code = (
         "import sys, torch\n"
+        "names = ('torch._dynamo', 'sympy')\n"
+        "print(*(name in sys.modules for name in names))\n"
         "from cosmiq.emulator._contracts import EngineOptions, Problem\n"
         "from cosmiq.emulator._engine import evolve\n"
         "omega = torch.full((1, 3, 2), 5.0, dtype=torch.float64, requires_grad=True)\n"
@@ -646,12 +649,14 @@ def test_a_gradient_run_imports_neither_dynamo_nor_sympy() -> None:
         "p = Problem(0.004, omega, torch.zeros(1, 3, dtype=torch.float64), zero,"
         " torch.tensor([[[0.0, 0.0], [6.0, 0.0]]], dtype=torch.float64), 5420158.53)\n"
         "torch.autograd.grad(evolve(p, EngineOptions()).state.abs().sum(), [omega])\n"
-        "print('torch._dynamo' in sys.modules, 'sympy' in sys.modules)\n"
+        "print(*(name in sys.modules for name in names))\n"
     )
     out = subprocess.run(  # noqa: S603 (our own interpreter and code)
         [sys.executable, "-c", code], capture_output=True, text=True, check=True, timeout=120
     )
-    assert out.stdout.strip() == "False False"
+    with_torch, after_the_run = out.stdout.strip().splitlines()
+    assert after_the_run == with_torch, (with_torch, after_the_run)
+    assert after_the_run.split()[0] == "False"  # no torch imports dynamo by itself
 
 
 def sweep_problem(seed: int, k: int) -> Problem:

@@ -65,6 +65,7 @@ HOOKS = (
     "__copy__",
     "__deepcopy__",
     "__setstate__",
+    "__replace__",  # copy.replace's: Python 3.13's dataclasses add it to every dataclass
 )
 """Dunder methods that are Python's machinery, not API."""
 

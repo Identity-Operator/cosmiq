@@ -1,8 +1,8 @@
 """`noise="device"` and noiseless runs are bitwise what they were before Stage 5a (D58, exit 2):
 the values of `_pinned.runs()` (densities, correlations, standard errors, shots, a gradient
 through the device noise) were computed on main at cfea9ec, before any change, on each pinned
-environment. Elsewhere (another torch, another machine) the shots must still match exactly and
-the floats within 1e-12."""
+environment. Elsewhere (another torch, another machine, another CPU vendor) the shots must
+still match exactly and the floats within 1e-12."""
 
 import math
 
@@ -27,7 +27,7 @@ PINNED = {
         "device.gradient": "43a0a80490c4060bcd64112a",
         "device.gradient[0]": "0x1.3a5613c5e9dacp-6",
     },
-    "linux-x86_64-torch2.14.1": {
+    "linux-x86_64-AuthenticAMD-torch2.14.1": {
         "noiseless.density": "9bc4842b1ecdeba498436e99",
         "noiseless.correlation": "0702270265a15c80ccd6d32f",
         "noiseless.density[0]": "0x1.790616b7c5ab1p-3",
@@ -58,7 +58,7 @@ def test_device_and_noiseless_runs_are_bitwise_unchanged(found: dict[str, str]) 
     if pinned is not None:
         assert found == pinned
         return
-    reference = PINNED["linux-x86_64-torch2.14.1"]
+    reference = PINNED["linux-x86_64-AuthenticAMD-torch2.14.1"]
     for key in SHOTS:  # discrete: the same on any machine
         assert found[key] == reference[key], key
     for key in FLOATS:

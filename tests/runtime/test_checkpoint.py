@@ -557,8 +557,9 @@ def test_a_leaf_that_doesnt_decode_is_refused_by_name(monkeypatch: pytest.Monkey
 
 
 def test_too_many_dimensions_are_refused_writing() -> None:
-    with pytest.raises(RefusedError, match="CHECKPOINT_TYPE"):
-        checkpoint({"a": [np.zeros([1] * 33)]})
+    if np.lib.NumpyVersion(np.__version__) >= "2.0.0":  # NumPy 1 makes no array past 32
+        with pytest.raises(RefusedError, match="CHECKPOINT_TYPE"):
+            checkpoint({"a": [np.zeros([1] * 33)]})
     with pytest.raises(RefusedError, match="CHECKPOINT_TYPE"):
         checkpoint({"t": [torch.zeros([1] * 33)]})
 
