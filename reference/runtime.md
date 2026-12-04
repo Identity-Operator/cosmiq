@@ -1,6 +1,6 @@
 # The runtime, in detail
 
-The rules behind [the runtime](../runtime.md): how a run is packed and started, what its
+The rules behind [the runtime](../docs/runtime.md): how a run is packed and started, what its
 checkpoints and events hold, how a practice run books its jobs, and how a remote run behaves on
 its box. The guide covers using them; this page is for checking an edge case, or building a
 box or a tool that reads runs.

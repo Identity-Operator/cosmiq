@@ -32,13 +32,3 @@ export
 remote
 runtime
 ```
-
-For people building a box, a site or another client: [the remote protocol](reference/remote-protocol.md)
-and [the runtime in detail](reference/runtime.md).
-
-```{toctree}
-:hidden:
-
-reference/remote-protocol
-reference/runtime
-```

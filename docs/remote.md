@@ -210,10 +210,10 @@ ones you're likely to meet:
 
 Transient errors are retried safely: a retried submit never creates a duplicate job. Every
 request is logged at DEBUG on `cosmiq.remote.http`, without the key or any body. The full list
-of codes, and the retry rules, are in [the protocol reference](reference/remote-protocol.md).
+of codes, and the retry rules, are in [the protocol reference](https://github.com/Identity-Operator/cosmiq/blob/main/reference/remote-protocol.md).
 
 ## Limits
 
 Jobs, results, rows and shots have size limits, and a job's run time is capped by its session
 ([Named limits](claims/limits.md#runs-and-remote-jobs)). The formats, the box's worker and the
-receipt's exact encoding are in [the protocol reference](reference/remote-protocol.md).
+receipt's exact encoding are in [the protocol reference](https://github.com/Identity-Operator/cosmiq/blob/main/reference/remote-protocol.md).

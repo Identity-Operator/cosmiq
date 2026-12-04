@@ -104,7 +104,7 @@ run starts, not halfway through. The refusals you're most likely to meet:
 | `PACK_TOO_MANY_FILES`, `PACK_TOO_LARGE` | the package is too big ([Named limits](claims/limits.md#runs-and-remote-jobs)) |
 
 The full rules, the list of excluded names and the package format are in
-[the runtime reference](reference/runtime.md).
+[the runtime reference](https://github.com/Identity-Operator/cosmiq/blob/main/reference/runtime.md).
 
 ## Steps, saves and stops
 
@@ -154,7 +154,7 @@ ckpt = cq.runtime.load_checkpoint(path)
 ```
 
 A damaged file is refused by name, never decoded halfway. The format is in
-[the runtime reference](reference/runtime.md#checkpoints).
+[the runtime reference](https://github.com/Identity-Operator/cosmiq/blob/main/reference/runtime.md#checkpoints).
 
 ## What is claimed
 
@@ -222,7 +222,7 @@ again = train.local(  # the same practice run, repeated offline
 A practice run's jobs are refused as a real session's would be, with the same errors. An
 emulator call that bypasses a refusal anywhere in the run refuses the practice run
 (`REHEARSAL_UNVERIFIED`). Queue waits, maintenance windows, plan limits and any price aren't
-modelled ([the full list](reference/runtime.md#what-a-practice-run-doesnt-model)), and its
+modelled ([the full list](https://github.com/Identity-Operator/cosmiq/blob/main/reference/runtime.md#what-a-practice-run-doesnt-model)), and its
 shots are never the virtual QPU's own.
 
 ## Remote runs, on your own GPU box
@@ -267,7 +267,7 @@ latest checkpoints for a week.
 site outage at the very end of a run can leave it `failed` with `RESULT_MISSING`. Either way,
 resume it from its last checkpoint. What was tested is in
 [the evidence](claims/runtime-evidence.md#remote-runs); the box's own budgets and the full list
-of refusals are in [the runtime reference](reference/runtime.md#remote-runs).
+of refusals are in [the runtime reference](https://github.com/Identity-Operator/cosmiq/blob/main/reference/runtime.md#remote-runs).
 
 ## Sweeps
 

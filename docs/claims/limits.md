@@ -72,7 +72,7 @@ What cosmiq doesn't do, doesn't claim, or hasn't measured, collected from the gu
 - **Sweeps** were tested against simulated sites only, not on real boxes.
 - **A remote run** whose box dies is declared lost within about 160 s; a site outage longer than
   the run's last 30 s at its end leaves it `failed` with `RESULT_MISSING`
-  ([the runtime reference](../reference/runtime.md#named-limits)).
+  ([the runtime reference](https://github.com/Identity-Operator/cosmiq/blob/main/reference/runtime.md#named-limits)).
 
 The size limits of a remote job:
 

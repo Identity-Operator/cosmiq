@@ -1,6 +1,6 @@
 # The remote protocol
 
-How [remote jobs](../remote.md) travel: the job and result formats, the virtual QPU's jobs and
+How [remote jobs](../docs/remote.md) travel: the job and result formats, the virtual QPU's jobs and
 receipts, the client's retries, and the worker process on a box. You need this page only to
 build a box, a site or another client; the guide covers using them.
 
@@ -214,7 +214,7 @@ against their models; `formats.schema("job" | "result")` gives the JSON Schemas,
   vjp job's cotangents are nested numbers or `ndarray` objects (`f8`, shaped like their values;
   cosmiq sends ndarrays), finite either way. A newer version is refused with "upgrade cosmiq to
   ≥ X", X being the writer's version.
-- **The size caps** ([Named limits](../claims/limits.md#runs-and-remote-jobs)) are checked on
+- **The size caps** ([Named limits](../docs/claims/limits.md#runs-and-remote-jobs)) are checked on
   the UTF-8 bytes before the JSON is parsed: `loads` reads the top-level `"format"` with a
   cheap scan first.
 - **A circuits job** (the remote PennyLane device) has `"payload": {"circuits": [...]}` instead
