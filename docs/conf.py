@@ -9,9 +9,11 @@ Build it (the docs group, every extra, warnings as errors; the tutorials run at 
 The site's sources are docs/*.md (used as they are), the pages written for the site, and the
 tutorial scripts in docs/tutorials/.
 
-Environment: COSMIQ_DOCS_VERSION picks the version picker's entry ("current", the default, for
-/cosmiq/; "0.1" for the frozen /cosmiq/0.1/), COSMIQ_DOCS_BASEURL the site's address, and
-COSMIQ_DOCS_EXECUTE myst-nb's execution mode ("force", the default, runs every tutorial).
+The site is one version, the current release's, at docs.identityoperator.com/cosmiq/: no version
+menu and no older copies.
+
+Environment: COSMIQ_DOCS_BASEURL is the site's address, and COSMIQ_DOCS_EXECUTE myst-nb's
+execution mode ("force", the default, runs every tutorial).
 """
 
 import os
@@ -100,7 +102,7 @@ cosmiq_notebooks_url = html_baseurl + "notebooks/"
 """Where each tutorial's script and Colab copy are served: <build>/notebooks/ (cosmiq_docs)."""
 
 # Code Studio's link-in route, /<locale>/studio/new: `source` is the tutorial's script on this
-# site (<build>/notebooks/<stem>.py, so /cosmiq/notebooks/ or /cosmiq/<version>/notebooks/),
+# site (<build>/notebooks/<stem>.py, so /cosmiq/notebooks/),
 # which Code Studio fetches into a new project holding that one file, named after it; `title`
 # names the project. Code Studio accepts only https://docs.identityoperator.com/cosmiq/[<version>/]
 # notebooks/<stem>.py, exactly so: no query, no port, a numeric version, a stem of letters,
@@ -118,9 +120,9 @@ colab_url_template = (
 
 # -- HTML: the PyData theme (BSD-3-Clause), in identityoperator.com's design ------------------
 # The site copies identityoperator.com's look: _static/cosmiq.css restyles the theme with the
-# website's tokens, Inter and its code blocks, and three templates in _templates/ give the header
-# the website's version button and red call to action (cosmiq-version.html, cosmiq-cta.html) and
-# the website's dark footer (cosmiq-footer.html).
+# website's tokens, Inter and its code blocks, and the templates in _templates/ give the header
+# the website's theme toggle and red call to action (cosmiq-theme-toggle.html, cosmiq-cta.html)
+# and the website's dark footer (cosmiq-footer.html).
 
 html_theme = "pydata_sphinx_theme"
 html_title = "cosmiq"
@@ -143,17 +145,6 @@ html_show_sourcelink = False
 html_use_index = False
 html_domain_indices = False
 
-cosmiq_versions = [
-    {
-        "name": f"{version} (current)",
-        "version": "current",
-        "url": "https://docs.identityoperator.com/cosmiq/",
-        "preferred": True,
-    },
-    {"name": "0.1", "version": "0.1", "url": "https://docs.identityoperator.com/cosmiq/0.1/"},
-]
-"""The version picker's entries, written to _static/switcher.json (cosmiq_docs)."""
-
 html_theme_options = {
     "logo": {
         "image_light": "_static/logo.png",
@@ -161,20 +152,14 @@ html_theme_options = {
         "alt_text": "Identity Quantum Computing: cosmiq",
         "text": "cosmiq",
     },
-    # The website's header: the wordmark; the links; then the version (where the website has its
-    # language button), the website's own sun/moon toggle and the red "Open Studio". No GitHub icon:
-    # the website's header has none ("Edit on GitHub" stays on each page).
+    # The website's header: the wordmark; the links; then the website's own sun/moon toggle and
+    # the red "Open Studio". No version menu: the site is one version. No GitHub icon: the
+    # website's header has none ("Edit on GitHub" stays on each page).
     "navbar_start": ["navbar-logo"],
-    "navbar_end": ["cosmiq-version", "cosmiq-theme-toggle", "cosmiq-cta"],
+    "navbar_end": ["cosmiq-theme-toggle", "cosmiq-cta"],
     "footer_start": ["cosmiq-footer"],
     "footer_center": [],
     "footer_end": [],
-    "switcher": {
-        # The current site's list is the one every version reads, so old versions learn of new.
-        "json_url": "https://docs.identityoperator.com/cosmiq/_static/switcher.json",
-        "version_match": os.environ.get("COSMIQ_DOCS_VERSION", "current"),
-    },
-    "check_switcher": False,  # the site isn't served yet; the build stays offline about it
     "header_links_before_dropdown": 5,  # the rest under "More", as the website's Resources menu
     "use_edit_page_button": True,
     "icon_links": [

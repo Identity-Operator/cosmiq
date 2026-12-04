@@ -16,7 +16,6 @@
 import hashlib
 import importlib
 import inspect
-import json
 import re
 import shutil
 import types
@@ -591,14 +590,6 @@ def page_context(
         context["theme_use_edit_page_button"] = False
 
 
-def write_switcher(app: Sphinx, exception: Exception | None) -> None:
-    """_static/switcher.json, the version picker's list, from conf.py's cosmiq_versions."""
-    if exception is not None or app.builder.format != "html":
-        return
-    path = Path(app.outdir) / "_static" / "switcher.json"
-    path.write_text(json.dumps(app.config.cosmiq_versions, indent=2) + "\n", encoding="utf-8")
-
-
 def napoleon_without_inline_types(app: Sphinx) -> None:
     """napoleon, except that it never reads an attribute's, a property's or a value's first line
     as Google style's inline type. Our docstrings are prose: on "Where the state lived: "cpu",
@@ -626,7 +617,6 @@ def setup(app: Sphinx) -> dict[str, Any]:
     app.add_config_value("code_studio_url_template", "", "html", str)
     app.add_config_value("colab_url_template", "", "html", str)
     app.add_config_value("cosmiq_notebooks_url", "", "html", str)
-    app.add_config_value("cosmiq_versions", [], "html", list)
     app.add_directive("cosmiq-md", MarkdownDocstring)
     app.add_directive("cosmiq-refusal-table", RefusalTable)
     app.add_directive("cosmiq-deprecated-api", DeprecatedApi)
@@ -638,5 +628,4 @@ def setup(app: Sphinx) -> dict[str, Any]:
     app.connect("doctree-read", add_run_buttons)
     app.connect("html-page-context", page_context)
     app.connect("build-finished", write_notebooks)
-    app.connect("build-finished", write_switcher)
     return {"version": "1", "parallel_read_safe": False, "parallel_write_safe": True}

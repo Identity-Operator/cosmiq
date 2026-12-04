@@ -408,37 +408,8 @@ html body .search-button-field:hover {
   margin-left: auto;
 }
 
-/* The version picker, styled as the website's language button (Globe + "EN"). */
-html body button.btn.version-switcher__button {
-  background: transparent;
-  border: 0;
-  border-radius: 0.5rem;
-  box-shadow: none;
-  color: var(--io-fg-secondary);
-  font-size: 0.875rem;
-  font-weight: 400;
-  line-height: 1.25rem;
-  margin: 0;
-  padding: 0.5rem 0.625rem;
-}
-
-html body button.btn.version-switcher__button:hover,
-html body button.btn.version-switcher__button[aria-expanded="true"] {
-  box-shadow: none;
-  background: var(--io-raised);
-  border: 0;
-  color: var(--io-fg);
-}
-
-.version-switcher__button .caret,
-.version-switcher__button::after {
-  margin-left: 0.25rem;
-  opacity: 0.7;
-}
-
-/* Dropdowns (version, colour mode): bg-card border-line rounded-lg shadow-xl. */
+/* Dropdowns ("More"): bg-card border-line rounded-lg shadow-xl. */
 .dropdown-menu,
-.version-switcher__menu,
 .bd-header ul.navbar-nav .dropdown .dropdown-menu {
   background: var(--io-card);
   border: 1px solid var(--io-line);
@@ -450,7 +421,6 @@ html body button.btn.version-switcher__button[aria-expanded="true"] {
 }
 
 .dropdown-item,
-.version-switcher__menu a.list-group-item,
 .theme-change-button {
   background: transparent;
   border: 0;
@@ -461,7 +431,6 @@ html body button.btn.version-switcher__button[aria-expanded="true"] {
 
 .dropdown-item:hover,
 .dropdown-item:focus,
-.version-switcher__menu a.list-group-item:hover,
 .theme-change-button:hover {
   background: var(--io-raised);
   color: var(--io-fg);
@@ -469,24 +438,9 @@ html body button.btn.version-switcher__button[aria-expanded="true"] {
 }
 
 .dropdown-item.active,
-.dropdown-item:active,
-.version-switcher__menu a.list-group-item.active {
+.dropdown-item:active {
   background: var(--io-raised);
   color: var(--io-primary);
-}
-
-.version-switcher__menu a.list-group-item.active {
-  box-shadow: none;
-  font-weight: 500;
-}
-
-.version-switcher__menu a.list-group-item:not(:last-child) {
-  border-bottom: 0;
-}
-
-.version-switcher__menu,
-html body .version-switcher__menu {
-  font-size: 0.875rem;
 }
 
 /* The red call to action: px-3.5 py-2 rounded-lg text-sm font-semibold text-white bg-primary. */
@@ -527,12 +481,6 @@ a.cosmiq-cta svg {
 
   .bd-header ul.navbar-nav {
     column-gap: 1.25rem;
-  }
-}
-
-@media (max-width: 1179.98px) {
-  .bd-header .navbar-header-items__end .navbar-item:has(.version-switcher__container) {
-    display: none;
   }
 }
 
@@ -2431,9 +2379,8 @@ nav.bd-links .toctree-toggle i {
   width: 0.875rem;
 }
 nav.bd-links .toctree-toggle i::before { content: none !important; }
-/* "More" and the version: ChevronDown w-3.5, turned over while open (Header.tsx). */
-.bd-header ul.navbar-nav > li.nav-item.dropdown > .dropdown-toggle::after,
-html body button.btn.version-switcher__button::after {
+/* "More": ChevronDown w-3.5, turned over while open (Header.tsx). */
+.bd-header ul.navbar-nav > li.nav-item.dropdown > .dropdown-toggle::after {
   background-color: currentColor;
   border: 0 !important;
   content: "";
@@ -2447,16 +2394,7 @@ html body button.btn.version-switcher__button::after {
   vertical-align: middle;
   width: 0.875rem;
 }
-/* The version button lines its chevron up as "More" does (a flex row, centred, the same gap):
-   inline, `vertical-align: middle` sat it 1.25px below "v0.1", whose digits are cap height. */
-html body button.btn.version-switcher__button {
-  align-items: center;
-  display: inline-flex;
-  gap: 0.25rem;
-}
-.bd-header ul.navbar-nav > li.nav-item.dropdown > .dropdown-toggle[aria-expanded="true"]::after,
-html body button.btn.version-switcher__button[aria-expanded="true"]::after { transform: rotate(180deg); }
-.version-switcher__button .caret { display: none !important; }
+.bd-header ul.navbar-nav > li.nav-item.dropdown > .dropdown-toggle[aria-expanded="true"]::after { transform: rotate(180deg); }
 
 /* -- "Skip to main content" (shown on keyboard focus): a website button, not the theme's bar. */
 html body #pst-skip-link a {
