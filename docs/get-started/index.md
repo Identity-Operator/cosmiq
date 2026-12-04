@@ -1,13 +1,13 @@
 # Get started
 
-Install cosmiq, run a first program, and check that everything works.
+Install cosmiq, check that everything works, and run a first program.
 
 ```{toctree}
 :maxdepth: 1
 
 install
-first-program
 check-install
+first-program
 ```
 
 Then read [the quickstart](../quickstart.md) for programs, devices and the checks, or start a

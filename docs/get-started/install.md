@@ -56,4 +56,4 @@ uv add "cosmiq[pennylane]"   # with an extra
 
 ## Next
 
-[Your first program](first-program.md), then [check your install](check-install.md).
+[Check your install](check-install.md), then [your first program](first-program.md).

@@ -75,4 +75,4 @@ for name, value in g.value.items():
 directions, each run twice, so 10,000 shots in all. `seed=1` makes the result repeatable. Each
 estimate comes with its standard error, after the ±.
 
-Next: [check your install](check-install.md), or the [tutorials](../tutorials/index.md).
+Next: [the quickstart](../quickstart.md), or the [tutorials](../tutorials/index.md).

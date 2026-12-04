@@ -74,6 +74,10 @@ print(type(device).__name__)
 The `pennylane`, `qiskit` and `qec` extras aren't available on Intel Macs
 ([Installation](install.md)), so there the last cell fails with `ModuleNotFoundError`.
 
+## Next
+
+[Your first program](first-program.md).
+
 ## The tests
 
 Contributors: see [Contributing](../project/contributing.md) for how to run the test suite.
