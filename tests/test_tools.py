@@ -85,6 +85,17 @@ def every_kind(
     """A function with a parameter of every kind."""
 
 
+class Unsigned:
+    """A callable whose signature `inspect` can't read (a TypeError, as for a builtin without
+    one). A builtin can't stand in: Python 3.13 gave `object.__init_subclass__`, the one this
+    used, a signature, `()`."""
+
+    __signature__ = 0
+
+    def __call__(self) -> None:
+        """Never called."""
+
+
 def test_parameters_are_written_with_their_kind_and_default_and_read_back() -> None:
     text = api_snapshot._parameters(every_kind, 0)
     assert text == "(a, b=..., /, c=..., *args, d, e=..., **kw)"
@@ -104,7 +115,7 @@ def test_parameters_are_written_with_their_kind_and_default_and_read_back() -> N
     )
     assert api_snapshot._parameters(lambda *, x: None, 0) == "(*, x)"
     assert api_snapshot._parameters(len, 0) == "(obj, /)"
-    assert api_snapshot._parameters(object.__init_subclass__, 0) == "(?)"  # no signature
+    assert api_snapshot._parameters(Unsigned(), 0) == "(?)"  # no signature
     assert parse_line("cosmiq.g: function(?)").parameters == ()
     assert parse_line("cosmiq.A.x: field=...") == Entry("cosmiq.A.x", "field", default=True)
     assert parse_line("cosmiq.A") == Entry("cosmiq.A", None)  # format 1: a name only

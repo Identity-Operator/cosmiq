@@ -3,7 +3,10 @@
 # minimum supported versions; Code Studio's exact pins; our exports checked by the upstreams'
 # own schemas and simulators; PennyLane's device suite; the clean-wheel install. Pull requests
 # also run the DCO sign-off, API-removal and release-note checks (CONTRIBUTING.md).
-# Everything but minimum-versions installs the pennylane extra. macOS runs one Python only.
+# The test and api jobs install every extra and the qiskit-check and qec-check groups, as the
+# release gate does (tools/linux.sh); lint and the other single-purpose jobs install what each
+# needs. Triton (the triton-interpret job) and CUDA (the GPU session) aren't on hosted runners:
+# coverage omits the Triton kernel module. macOS runs one Python only.
 # Exit M's two N = 13 cells (about 6.4 GB and up to 20 minutes each) run on the release gate's
 # box (tools/check_all.sh sets COSMIQ_EXIT_M=1), not on hosted runners: COSMIQ_EXIT_M=0 here.
 name: CI
@@ -48,12 +51,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: ci/setup.sh ${{ matrix.python }} --extra pennylane
+      - run: ci/setup.sh ${{ matrix.python }} --extra pennylane --extra qiskit --extra qec --group qiskit-check --group qec-check
       - run: uv run pytest --cov --cov-report=term --cov-report=json
       - run: uv run python -m tools.check_coverage coverage.json
 
   # The oldest versions pyproject.toml allows on Linux. (Intel macOS, with torch 2.2, can't be
-  # tested on hosted runners; the founders' machine covers it.)
+  # tested on hosted runners; the founders' machine covers it.) cryptography is the verify
+  # extra's and the dev group's (the receipt tests in tests/remote/), at its oldest; coverage
+  # is test tooling (tests/runtime/test_checkpoint.py pauses it while timing).
   minimum-versions:
     runs-on: ubuntu-latest
     steps:
@@ -65,7 +70,8 @@ jobs:
           --index-url https://download.pytorch.org/whl/cpu "torch==2.5.*"
       - run: >-
           uv pip install --python .venv-min/bin/python
-          "numpy==1.24.*" "pydantic==2.8.*" pytest pytest-socket -e .
+          "numpy==1.24.*" "pydantic==2.8.*" "cryptography==42.*" pytest pytest-socket coverage
+          -e .
       - run: .venv-min/bin/python -m pytest -p no:cacheprovider
 
   # Code Studio's run image: Python 3.12 with its pinned torch, pydantic, PennyLane, Pulser.
@@ -80,7 +86,7 @@ jobs:
           --index-url https://download.pytorch.org/whl/cpu "torch==2.8.0"
       - run: >-
           uv pip install --python .venv-cs/bin/python -c ci/code-studio-constraints.txt
-          torch pydantic pennylane pulser pytest pytest-socket -e .
+          torch pydantic pennylane pulser pytest pytest-socket coverage -e .
       - run: .venv-cs/bin/python -m pytest -p no:cacheprovider
 
   # PennyLane's own device test suite against cosmiq.emulator, analytic and with shots, with
@@ -124,7 +130,7 @@ jobs:
         with:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@v5
-      - run: ci/setup.sh 3.12 --extra pennylane
+      - run: ci/setup.sh 3.12 --extra pennylane --extra qiskit --extra qec --group qiskit-check --group qec-check
       - run: uv run python -m tools.api_snapshot
       - if: github.event_name == 'pull_request'
         # The base ref's checker, which snapshots this branch's code with the base's own

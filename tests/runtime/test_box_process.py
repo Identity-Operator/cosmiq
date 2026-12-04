@@ -158,10 +158,15 @@ def test_a_submitted_run_end_to_end_with_r4s_gate_item(
     assert [e["seq"] for e in stdout] == [e["seq"] for e in events]
     assert run.result()["steps"] == 6
     creates = site.objects_of(run.id)
-    uploaded = sorted(o["step"] for o in creates)
+    committed = site.committed(run.id)
     skipped = [e["step"] for e in events if e["type"] == "upload_skipped"]
-    assert sorted(uploaded + skipped) == [1, 3, 5]  # a save still waiting may be replaced
-    assert uploaded[-1] == 5
+    # Each save is committed or replaced by a newer one (a save still waiting may be), never
+    # both. A save replaced while its create was in flight has an object at the site that is
+    # never committed (RemoteUploader: "a newer save replaces one still waiting for its
+    # create"): on CI's slower runners step 3's create answered after step 5 was saved.
+    assert sorted(committed + skipped) == [1, 3, 5], (creates, skipped)
+    assert {o["step"] for o in creates} - set(committed) <= set(skipped), (creates, skipped)
+    assert committed[-1] == 5
     assert all(o["count"] >= 1 for o in creates)
     assert len([e for e in events if e["type"] == "unverified"]) == 1
     assert events[-1]["unverified"] is True

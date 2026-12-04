@@ -5,6 +5,7 @@ runtime holds no pickle."""
 import ast
 import copy
 import enum
+import gc
 import hashlib
 import io
 import json
@@ -483,10 +484,24 @@ def untraced() -> Iterator[None]:
 def timed_load(data: bytes) -> float:
     """The process's CPU seconds for one load (time.process_time), not wall time: on a loaded
     shared host, wall time broke the 6x rule twice (8.1a's gate, and 8.6's: 6.69), from time
-    the process spent waiting (8.6 code audit M1, principle 11). The thresholds are unchanged."""
-    began = time.process_time()
-    load_checkpoint(data)
-    return time.process_time() - began
+    the process spent waiting (8.6 code audit M1, principle 11). The thresholds are unchanged.
+
+    With the cyclic garbage collector off, as `timeit` times: a full collection walks every
+    object the whole test process holds, so its cost is the session's, not this file's, and it
+    comes every so many allocations, so the 4-MiB loads can't escape it as the least of five
+    1-MiB loads can. On CI's Python 3.11 it broke the 6x rule (6.17): the 1-MiB loads split
+    0.14 s / 0.37 s and the 4-MiB 0.85 s / 1.11 s, the same 0.24 s step. Reference counting
+    still frees what each load drops."""
+    gc.collect()
+    was_on = gc.isenabled()
+    gc.disable()
+    try:
+        began = time.process_time()
+        load_checkpoint(data)
+        return time.process_time() - began
+    finally:
+        if was_on:
+            gc.enable()
 
 
 def test_a_long_key_over_a_long_list_loads_in_linear_time() -> None:
