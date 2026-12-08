@@ -53,7 +53,15 @@ from cosmiq.emulator._contracts import (
     Problem,
 )
 from cosmiq.emulator._noise import Draws, NoiseModel, Value
-from cosmiq.emulator._observables import Observable, Readout, block_bytes, prepare, refuse_large
+from cosmiq.emulator._observables import (
+    Observable,
+    Readout,
+    block_bytes,
+    kept_bits_bytes,
+    prepare,
+    refuse_large,
+)
+from cosmiq.emulator._precision import storage_dtype
 from cosmiq.emulator._report import UNVERIFIED_NOTE, EmulationReport
 from cosmiq.results import Shots
 
@@ -702,6 +710,8 @@ class Emulator(torch.nn.Module):
         kept += sum(o._held_bytes(n_atoms) for o in observables)
         if bit_reads:
             kept += block_bytes(n_atoms, total)
+        if grad and bit_reads:  # each one's table, kept for its backward (a single chunk)
+            kept += bit_reads * kept_bits_bytes(n_atoms)
         table = max((o._table_bytes(n_atoms) for o in observables), default=0)
         n_cells = int(samples.t.shape[0])
         if density:  # its limits name themselves before any chunk is sized (contracts §A1)
@@ -778,7 +788,9 @@ class Emulator(torch.nn.Module):
                     return (state, None, ())
                 p = _density.populations(state) if density else _squared(state)
                 present = None if not varies else presence[r0:r1]
-                reading = Readout(p, n_atoms, present, *readout)
+                # A checkpointed run keeps every chunk's graph until the backward, so its bit
+                # blocks aren't kept on it (`KEEP_BITS_BYTES`).
+                reading = Readout(p, n_atoms, present, *readout, keep_bits=not checkpointed)
                 values = tuple(evaluate(reading) for _, evaluate in evaluators)
                 score = evolution.score
                 if score is not None:  # gradient="trajectory": its score-function term
@@ -921,9 +933,12 @@ class Emulator(torch.nn.Module):
         elif need(total) <= budget:
             return total
         elif need(1) > budget:
-            # neither takes complex64
+            # Neither density_matrix nor a trajectory gradient takes complex64, and a run the
+            # estimate already took in complex64 (precision='single', or auto on CUDA) has no
+            # half to gain.
             complex128 = options.method == "density_matrix" or options.gradient == "trajectory"
-            single = "" if complex128 else " (precision='single' would take about half)"
+            halves = not complex128 and storage_dtype(options.precision, device) == torch.complex128
+            single = " (precision='single' would take about half)" if halves else ""
             why = (
                 f"one trajectory of {n_atoms} atoms needs about {_size(need(1))}, above the "
                 f"{_size(max(budget, 0))} budget{single}"

@@ -8,6 +8,7 @@ from typing import Any
 import numpy as np
 import pytest
 import torch
+import torch.autograd.forward_ad as fwad
 from torch.autograd.gradcheck import gradcheck, gradgradcheck
 
 from cosmiq._errors import FormatError
@@ -379,17 +380,21 @@ def compare(
     return out
 
 
+@pytest.mark.parametrize("keep", [True, False], ids=["blocks kept", "blocks remade"])
 @pytest.mark.parametrize("block", [None, 256], ids=["0.1.0 blocks", "small blocks"])
 @pytest.mark.parametrize("spam", SPAM_CASES)
 @pytest.mark.parametrize("masked", [False, True], ids=["all filled", "empty sites"])
 def test_the_blocks_equal_0_1_0_bit_for_bit(
-    block: int | None, spam: str, masked: bool, monkeypatch: pytest.MonkeyPatch
+    keep: bool, block: int | None, spam: str, masked: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Plan v0.1.1 §2's rule: densities and correlations, values and gradients (p, and ε, ε'
     when they require grad), N = 1-12, batch 1 and 3, bitwise equal to 0.1.0's code. The small
-    block size splits every size above 3 atoms into several blocks."""
+    block size splits every size above 3 atoms into several blocks. Both backward paths: the
+    forward's blocks kept (a table under KEEP_BITS_BYTES), and made again (above it)."""
     if block is not None:
         monkeypatch.setattr(_observables, "_BLOCK", block)
+    if not keep:
+        monkeypatch.setattr(_observables, "KEEP_BITS_BYTES", 0)
     for atoms in range(1, 13):
         for rows in (1, 3):
             for name, equal, diff in compare(atoms, rows, masked, spam):
@@ -417,6 +422,64 @@ def test_gradcheck_through_the_readout_with_errors_and_empty_sites() -> None:
     )
     assert gradcheck(f, inputs)
     assert gradgradcheck(f, inputs)
+
+
+@pytest.mark.parametrize("pairs", [False, True], ids=["density", "pairs"])
+def test_kept_blocks_are_made_once_and_remade_ones_twice(
+    pairs: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Audit §7: under KEEP_BITS_BYTES the backward pass reuses the forward's bit blocks, so
+    each block is made once; above it, or when the readout may not keep them (a checkpointed
+    chunk), each is made again in the backward pass. The gradients are the same bits."""
+    atoms = 6
+    made: list[int] = []
+    bits_of = _observables._bits
+
+    def spy(start: int, stop: int, shifts: torch.Tensor) -> torch.Tensor:
+        made.append(start)
+        return bits_of(start, stop, shifts)
+
+    monkeypatch.setattr(_observables, "_bits", spy)
+    monkeypatch.setattr(_observables, "_BLOCK", 64)  # several blocks
+    base = random_probabilities(2, atoms, seed=11)
+    grads = []
+    for keep_bits, cap in ((True, None), (False, None), (True, 0)):
+        if cap is not None:
+            monkeypatch.setattr(_observables, "KEEP_BITS_BYTES", cap)
+        made.clear()
+        p = base.clone().requires_grad_(True)
+        reading = Readout(p, atoms, keep_bits=keep_bits)
+        value = reading.raw_pairs if pairs else reading.raw_density
+        forward = len(made)
+        assert forward > 1
+        (grad,) = torch.autograd.grad(value.sum(), p)
+        kept = keep_bits and cap is None
+        assert len(made) == (forward if kept else 2 * forward), (keep_bits, cap)
+        grads.append(grad)
+    assert all(torch.equal(grads[0], g) for g in grads[1:])
+    assert _observables.kept_bits_bytes(20) == 8 * 20 * 2**20  # 160 MiB, kept
+    assert _observables.kept_bits_bytes(21) == 0  # 336 MiB, above the cap: remade
+
+
+def test_the_readout_refuses_a_strided_distribution() -> None:
+    """Audit m1: each block is a slice of |ψ|², and 0.1.0's numbers came from a contiguous
+    one; a copy could change the kernels, so a strided one is an internal error."""
+    p = random_probabilities(4, 3, seed=2)[::2]
+    assert not p.is_contiguous()
+    with pytest.raises(RuntimeError, match="internal: the readout's probabilities"):
+        Readout(p, 3).raw_density  # noqa: B018 (the property raises)
+
+
+@pytest.mark.parametrize("pairs", [False, True], ids=["density", "pairs"])
+def test_forward_mode_is_refused_through_the_bit_blocks(pairs: bool) -> None:
+    """Audit m2, as the docs say: forward-mode differentiation through density() and
+    correlation() raises (their Functions have no jvp), rather than giving a wrong tangent."""
+    p = random_probabilities(1, 3, seed=1)
+    with fwad.dual_level():
+        dual = fwad.make_dual(p, torch.ones_like(p))
+        reading = Readout(dual, 3)
+        with pytest.raises((NotImplementedError, RuntimeError), match="jvp"):
+            reading.raw_pairs if pairs else reading.raw_density  # noqa: B018 (the property raises)
 
 
 def test_the_bit_blocks_are_made_one_at_a_time() -> None:

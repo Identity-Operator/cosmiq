@@ -813,7 +813,7 @@ def test_a_diagonal_function_is_counted_before_it_is_called() -> None:
         return bits.sum(1).double()
 
     atoms, size = 4, 16
-    table = 8 * atoms * size + 3 * 8 * size
+    table = 8 * atoms * size + 2 * 8 * size  # the weights it keeps are held, not the table's
     schedule = flat(atoms=atoms)
     tight = Emulator(method="dense", max_memory=_memory.OVERHEAD + table)
     with pytest.raises(
@@ -870,3 +870,46 @@ def test_second_order_gradients_through_dense_and_density(monkeypatch: pytest.Mo
     assert torch.equal(new[0], old[0])
     assert torch.equal(new[1], old[1])
     assert float((new[2] - old[2]).norm()) <= 1e-14 * float(old[2].norm()), (new[2], old[2])
+
+
+def test_the_half_memory_hint_only_where_complex64_would_halve() -> None:
+    """A1 open item (b): "precision='single' would take about half" is said only when the
+    estimate took the run in complex128; a run already in complex64 has no half to gain."""
+    schedule = flat(atoms=4)
+    for precision, hint in (("double", True), ("auto", True), ("single", False)):
+        emulator = Emulator(precision=precision, max_memory=_memory.OVERHEAD + 1000)  # type: ignore[arg-type]
+        with pytest.raises(
+            MemoryError, match=r"\[ENG_MEMORY\] one trajectory of 4 atoms"
+        ) as caught:
+            emulator.run(schedule, spec=REF)
+        assert ("precision='single' would take about half" in str(caught.value)) is hint, precision
+
+
+def test_a_single_chunk_keeps_its_bit_blocks_and_a_checkpointed_one_does_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Audit §7: a gradient run in one chunk keeps density()'s bit blocks for the backward
+    pass; a checkpointed run keeps every chunk's graph until the backward, so its chunks make
+    them again there. The gradients are the same either way."""
+    prog = batch_program()
+    seen: list[bool] = []
+    reduce = _observables._reduce
+
+    def spy(p: torch.Tensor, n_atoms: int, *, pairs: bool, keep: bool = False) -> torch.Tensor:
+        seen.append(keep)
+        return reduce(p, n_atoms, pairs=pairs, keep=keep)
+
+    monkeypatch.setattr(_observables, "_reduce", spy)
+    whole = DENSE.run(prog(X), observables=[density()])
+    assert not whole.report.checkpointed
+    assert seen == [True]
+    expected = torch.autograd.grad(whole.expectations["density"].sum(), list(prog.parameters()))
+    seen.clear()
+    big_rows(monkeypatch)
+    chunked = Emulator(method="dense", max_memory=GIB // 2).run(prog(X), observables=[density()])
+    assert chunked.report.checkpointed
+    got = torch.autograd.grad(chunked.expectations["density"].sum(), list(prog.parameters()))
+    assert seen  # the forwards and the backward's recomputes
+    assert not any(seen)
+    for a, b in zip(got, expected, strict=True):  # chunks sum in another order
+        torch.testing.assert_close(a, b)

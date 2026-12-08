@@ -32,6 +32,13 @@ LARGE_BYTES = 2 * 2**30
 _BLOCK = 2**22
 """Elements of the [R, block, N] product built at once for correlations."""
 
+KEEP_BITS_BYTES = 256 << 20
+"""With a gradient, `density()`'s and `correlation()`'s bit blocks are kept for the backward
+pass when their whole table, 8·N·2^N bytes, is at most this (up to 20 atoms: 160 MiB at 20),
+so the backward doesn't make them again; above it they're made again, block by block, which is
+what lets 27 atoms fit (plan v0.1.1 §2). Each such observable then holds one table until its
+backward (`kept_bits_bytes`, counted by the emulator's memory check)."""
+
 Evaluate = Callable[["Readout"], tuple[torch.Tensor, torch.Tensor | None]]
 """A bound observable: per-trajectory numerators and weights (None: weight 1)."""
 
@@ -47,12 +54,17 @@ class Readout:
         present: torch.Tensor | None = None,
         false_positive: Value = 0.0,
         false_negative: Value = 0.0,
+        keep_bits: bool = True,
     ) -> None:
         self.probabilities = probabilities
         self.n_atoms = n_atoms
         self.present = present
         self.false_positive = false_positive
         self.false_negative = false_negative
+        self.keep_bits = keep_bits
+        """Whether a gradient's bit blocks may be kept for the backward pass, under
+        `KEEP_BITS_BYTES`: False where the graph outlives the chunk (a checkpointed run keeps
+        every chunk's graph until the backward)."""
 
     @property
     def maps(self) -> bool:
@@ -62,12 +74,20 @@ class Readout:
     @functools.cached_property
     def raw_density(self) -> torch.Tensor:
         """[R, N]: P(atom i in r), before the readout map."""
-        return _reduce(self.probabilities, self.n_atoms, pairs=False)
+        return _reduce(self._contiguous(), self.n_atoms, pairs=False, keep=self.keep_bits)
 
     @functools.cached_property
     def raw_pairs(self) -> torch.Tensor:
         """[R, N, N]: P(atoms i and j both in r), before the readout map."""
-        return _reduce(self.probabilities, self.n_atoms, pairs=True)
+        return _reduce(self._contiguous(), self.n_atoms, pairs=True, keep=self.keep_bits)
+
+    def _contiguous(self) -> torch.Tensor:
+        """|ψ|², which must be contiguous: each block is a slice of it, and 0.1.0's numbers
+        came from the slices of a contiguous array (`_squared` and `_density.populations` make
+        one). A copy here could change which kernels run, so it's refused, not copied."""
+        if not self.probabilities.is_contiguous():
+            raise RuntimeError("internal: the readout's probabilities aren't contiguous")
+        return self.probabilities
 
     @functools.cached_property
     def density(self) -> torch.Tensor:
@@ -253,11 +273,12 @@ class _Diagonal(Observable):
 
     def _table_bytes(self, n_atoms: int) -> int:
         # A function of the bits: the int64 [2^N, N] table, its index, and the function's
-        # output and its float64 copy, taken as [2^N] float64 each (plan v0.1.1 M3).
+        # output, taken as [2^N] float64 (plan v0.1.1 M3). The kept float64 weights are
+        # `_held_bytes`, counted with what the run holds.
         if not callable(self.weights):
             return 0
         size = 1 << n_atoms
-        return 8 * size * n_atoms + 3 * 8 * size
+        return 8 * size * n_atoms + 2 * 8 * size
 
     def _held_bytes(self, n_atoms: int) -> int:
         return 8 << n_atoms  # the [2^N] float64 weights on the run's device
@@ -335,7 +356,9 @@ def diagonal(weights_or_fn: Any, *, name: str = "diagonal") -> Observable:
     tensor, which may require grad), or a function of the bits, `fn(bits) -> [2^N]`, where
     `bits` is a :math:`[2^N, N]` int64 tensor (row :math:`b` is basis state :math:`b`, atom 0
     first). The function is called once per run, after the memory check, which counts that
-    table (:math:`8 \cdot N \cdot 2^N` bytes) and refuses the run when it doesn't fit."""
+    table (:math:`8 \cdot N \cdot 2^N` bytes) and refuses the run when it doesn't fit. What the
+    function builds for itself (for example `(bits * w).sum(1)`'s product, another table) isn't
+    counted."""
     return _Diagonal(name, weights_or_fn)
 
 
@@ -377,6 +400,13 @@ def _bits(start: int, stop: int, shifts: torch.Tensor) -> torch.Tensor:
     return table.to(torch.float64)
 
 
+def kept_bits_bytes(n_atoms: int) -> int:
+    """The bytes one of `density()` and `correlation()` keeps through a gradient run: its whole
+    float64 bit table when that's at most `KEEP_BITS_BYTES`, otherwise none."""
+    table = 8 * n_atoms << n_atoms
+    return table if table <= KEEP_BITS_BYTES else 0
+
+
 def block_bytes(n_atoms: int, rows: int) -> int:
     """The most bytes the readout's bit blocks hold at once beyond its [rows, 2^N] arrays,
     forward or backward: two blocks of at most `_BLOCK` entries (the bits and their int64
@@ -397,10 +427,13 @@ def _width(rows: int, n_atoms: int, pairs: bool) -> int:
     return rows * n_atoms if pairs else 1
 
 
-def _reduce(p: torch.Tensor, n_atoms: int, *, pairs: bool) -> torch.Tensor:
-    """`_Reduce` on p, tracked (as 0.1.0's blocks were) when autograd records this call."""
+def _reduce(p: torch.Tensor, n_atoms: int, *, pairs: bool, keep: bool = False) -> torch.Tensor:
+    """`_Reduce` on p, tracked (as 0.1.0's blocks were) when autograd records this call; with
+    `keep`, its bit blocks are kept for the backward pass when the table is small enough
+    (`kept_bits_bytes`)."""
     tracked = torch.is_grad_enabled() and p.requires_grad
-    out: torch.Tensor = _Reduce.apply(p, n_atoms, pairs, tracked)  # type: ignore[no-untyped-call,unused-ignore]  # typed in torch >= 2.5 stubs
+    keep = keep and tracked and kept_bits_bytes(n_atoms) > 0
+    out: torch.Tensor = _Reduce.apply(p, n_atoms, pairs, tracked, keep)  # type: ignore[no-untyped-call,unused-ignore]  # typed in torch >= 2.5 stubs
     return out
 
 
@@ -408,7 +441,9 @@ class _Reduce(torch.autograd.Function):
     """p [R, 2^N] -> the raw densities [R, N] (`pairs` False) or pairs [R, N, N], over the
     bit blocks (plan v0.1.1 §2, `_BitReduce`): 0.1.0's arithmetic (the same blocks, the same
     expression per block, summed in the same order), but each block is made, used and freed,
-    and nothing is saved for the backward pass, which makes the blocks again (`_Transposed`).
+    and no tensor is saved for the backward pass, which makes the blocks again (`_Transposed`).
+    With `keep` (a table of at most `KEEP_BITS_BYTES`), the blocks are kept on `ctx` instead,
+    as constants, and the backward reuses them: the same tensors, so the same numbers.
 
     The forward and the backward run each block's expression as 0.1.0 did under autograd
     (a leaf that requires grad, and `torch.autograd.grad` for the block's share of p's
@@ -419,9 +454,10 @@ class _Reduce(torch.autograd.Function):
 
     @staticmethod
     def forward(  # type: ignore[override,unused-ignore]
-        ctx: Any, p: torch.Tensor, n_atoms: int, pairs: bool, tracked: bool
+        ctx: Any, p: torch.Tensor, n_atoms: int, pairs: bool, tracked: bool, keep: bool
     ) -> torch.Tensor:
         ctx.n_atoms, ctx.pairs = n_atoms, pairs
+        kept: list[tuple[int, torch.Tensor]] | None = [] if keep else None
         rows = p.shape[0]
         total = p.new_zeros((rows, n_atoms, n_atoms) if pairs else (rows, n_atoms))
         for start, bits in _bit_blocks(n_atoms, p.device, _width(rows, n_atoms, pairs)):
@@ -432,25 +468,41 @@ class _Reduce(torch.autograd.Function):
             else:
                 term = _term(block, bits, pairs)
             total = total + term
+            if kept is not None:
+                kept.append((start, bits))
             del bits, block, term
+        ctx.blocks = kept
         return total
 
     @staticmethod
-    def backward(ctx: Any, grad: torch.Tensor) -> tuple[torch.Tensor, None, None, None]:  # type: ignore[override,unused-ignore]
-        transposed: torch.Tensor = _Transposed.apply(grad, ctx.n_atoms, ctx.pairs)  # type: ignore[no-untyped-call,unused-ignore]  # typed in torch >= 2.5 stubs
-        return transposed, None, None, None
+    def backward(ctx: Any, grad: torch.Tensor) -> tuple[torch.Tensor, None, None, None, None]:  # type: ignore[override,unused-ignore]
+        blocks, ctx.blocks = ctx.blocks, None  # freed once used; a second backward remakes them
+        transposed: torch.Tensor = _Transposed.apply(grad, ctx.n_atoms, ctx.pairs, blocks)  # type: ignore[no-untyped-call,unused-ignore]  # typed in torch >= 2.5 stubs
+        return transposed, None, None, None, None
 
 
 class _Transposed(torch.autograd.Function):
     """`_Reduce`'s transpose: a cotangent of its output -> the cotangent of p, [R, 2^N],
-    block by block into one buffer (0.1.0 summed a full [R, 2^N] per block)."""
+    block by block into one buffer (0.1.0 summed a full [R, 2^N] per block). `blocks` are
+    the forward's kept bit blocks, or None to make them again."""
 
     @staticmethod
-    def forward(ctx: Any, grad: torch.Tensor, n_atoms: int, pairs: bool) -> torch.Tensor:  # type: ignore[override,unused-ignore]
+    def forward(  # type: ignore[override,unused-ignore]
+        ctx: Any,
+        grad: torch.Tensor,
+        n_atoms: int,
+        pairs: bool,
+        blocks: list[tuple[int, torch.Tensor]] | None = None,
+    ) -> torch.Tensor:
         ctx.n_atoms, ctx.pairs = n_atoms, pairs
         rows = grad.shape[0]
         out = grad.new_zeros(rows, 2**n_atoms)
-        for start, bits in _bit_blocks(n_atoms, grad.device, _width(rows, n_atoms, pairs)):
+        source: Iterable[tuple[int, torch.Tensor]] = (
+            blocks
+            if blocks is not None
+            else _bit_blocks(n_atoms, grad.device, _width(rows, n_atoms, pairs))
+        )
+        for start, bits in source:
             stop = start + len(bits)
             # 0.1.0's slice of p: its shape and strides (the values don't enter a linear map's
             # gradient).
@@ -462,8 +514,8 @@ class _Transposed(torch.autograd.Function):
         return out
 
     @staticmethod
-    def backward(ctx: Any, grad: torch.Tensor) -> tuple[torch.Tensor, None, None]:  # type: ignore[override,unused-ignore]
-        return _reduce(grad, ctx.n_atoms, pairs=ctx.pairs), None, None
+    def backward(ctx: Any, grad: torch.Tensor) -> tuple[torch.Tensor, None, None, None]:  # type: ignore[override,unused-ignore]
+        return _reduce(grad, ctx.n_atoms, pairs=ctx.pairs), None, None, None
 
 
 def _bits_of(bitstring: Any) -> tuple[int, ...]:
