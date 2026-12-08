@@ -760,10 +760,12 @@ def test_the_density_term() -> None:
     )
     grad = _memory.density(4, 2, requires_grad=True, backend="torch-kron", n_cells=10, n_sub=3)
     # With a gradient (6c-2's follow-up): the n_t + 1 kept, rho(T)'s cotangent, n_sub layers of
-    # inputs and the temporaries, the phase and the tables; the per-cell arrays and a piece.
+    # inputs and the temporaries, the phase and the tables, and the loss channel's quarter row
+    # (issue #4); the per-cell arrays and a piece.
     layers = len(_kron.groups(8))
     ten = kron.buffer_bytes(2, C128, 1, 10, backward=False)  # a block of the 10 cells
     backward = (11 + 1 + 3 * layers + _memory.DENSITY_ARRAYS) * 2 * m + 2 * m + ten
+    backward += 2 * m // _memory.DENSITY_LOSS_GRAD
     per_cell = 10 * 2 * 8 * _memory.U_BYTES[1] + 10 * 2 * 4 * _memory.INPUT_BYTES[1]
     assert grad == backward + per_cell + _memory.PIECE_BYTES[1] * 2 * 4 * 10
     assert grad > _memory.density(

@@ -492,9 +492,9 @@ def test_a_runs_readout_is_inside_the_estimate(atoms: int) -> None:
         results.append(json.loads(out.strip().splitlines()[-1]))
     path = os.environ.get("COSMIQ_READOUT_PEAKS_OUT")
     if path:  # the box run's evidence, unrounded (plan v0.1.1 §2)
-        with open(path, "a", encoding="utf-8") as out:
+        with open(path, "a", encoding="utf-8") as sink:
             for cfg, result in zip(configs, results, strict=True):
-                out.write(json.dumps({"probe": "readout", "cfg": cfg, **result}) + "\n")
+                sink.write(json.dumps({"probe": "readout", "cfg": cfg, **result}) + "\n")
     for cfg, result in zip(configs, results, strict=True):
         assert result["finite"], cfg
         assert result["measured"] <= result["estimate"], (cfg, result)

@@ -331,7 +331,7 @@ def readings(
     """Density and correlation as `kind` reads them (with the evaluate step's weights), and the
     leaves a gradient reaches (p, then ε and ε' when they require grad)."""
     leaves = [p]
-    rates: tuple[Any, Any] = (0.0, 0.0)
+    rates: tuple[Any, ...] = (0.0, 0.0)
     if spam == "on":
         rates = (0.03, 0.11)
     elif spam == "grad":
@@ -363,7 +363,7 @@ def compare(
     for kind in (Readout, Readout010):
         p = base.clone().requires_grad_(True)
         values, leaves = readings(kind, p, atoms, present, spam, device)
-        loss = sum((v * w).sum() for v, w in zip(values, weights, strict=True))
+        loss = torch.stack([(v * w).sum() for v, w in zip(values, weights, strict=True)]).sum()
         grads = torch.autograd.grad(loss, leaves)
         constant = "on" if spam != "off" else "off"
         with torch.no_grad():
@@ -372,7 +372,8 @@ def compare(
     out = []
     names = ["density", "correlation", "grad p", "grad eps", "grad eps'"][: len(results[0]) - 2]
     names += ["density (no grad)", "correlation (no grad)"]
-    for name, new, old in zip(names, *results, strict=True):
+    for name, new_value, old_value in zip(names, *results, strict=True):
+        new, old = new_value.detach(), old_value.detach()
         diff = float((new - old).norm() / old.norm()) if old.norm() > 0 else float(new.norm())
         out.append((name, torch.equal(new, old), diff))
     return out

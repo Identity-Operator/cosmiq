@@ -256,11 +256,11 @@ class _Diagonal(Observable):
         # output and its float64 copy, taken as [2^N] float64 each (plan v0.1.1 M3).
         if not callable(self.weights):
             return 0
-        size = 2**n_atoms
+        size = 1 << n_atoms
         return 8 * size * n_atoms + 3 * 8 * size
 
     def _held_bytes(self, n_atoms: int) -> int:
-        return 8 * 2**n_atoms  # the [2^N] float64 weights on the run's device
+        return 8 << n_atoms  # the [2^N] float64 weights on the run's device
 
     def bind(self, n_atoms: int, batch: int, device: torch.device) -> Evaluate:
         if callable(self.weights):
@@ -382,7 +382,7 @@ def block_bytes(n_atoms: int, rows: int) -> int:
     forward or backward: two blocks of at most `_BLOCK` entries (the bits and their int64
     temporary; for correlations, the [rows, block, N] product and, in the backward pass, its
     gradient) and the block's int64 index."""
-    size = 2**n_atoms
+    size = 1 << n_atoms
     return 2 * 8 * min(_BLOCK, rows * size * n_atoms) + 8 * min(size, _BLOCK)
 
 
@@ -418,7 +418,7 @@ class _Reduce(torch.autograd.Function):
     is the other: gradients of any order."""
 
     @staticmethod
-    def forward(  # type: ignore[override]
+    def forward(  # type: ignore[override,unused-ignore]
         ctx: Any, p: torch.Tensor, n_atoms: int, pairs: bool, tracked: bool
     ) -> torch.Tensor:
         ctx.n_atoms, ctx.pairs = n_atoms, pairs
@@ -436,7 +436,7 @@ class _Reduce(torch.autograd.Function):
         return total
 
     @staticmethod
-    def backward(ctx: Any, grad: torch.Tensor) -> tuple[torch.Tensor, None, None, None]:  # type: ignore[override]
+    def backward(ctx: Any, grad: torch.Tensor) -> tuple[torch.Tensor, None, None, None]:  # type: ignore[override,unused-ignore]
         transposed: torch.Tensor = _Transposed.apply(grad, ctx.n_atoms, ctx.pairs)  # type: ignore[no-untyped-call,unused-ignore]  # typed in torch >= 2.5 stubs
         return transposed, None, None, None
 
@@ -446,7 +446,7 @@ class _Transposed(torch.autograd.Function):
     block by block into one buffer (0.1.0 summed a full [R, 2^N] per block)."""
 
     @staticmethod
-    def forward(ctx: Any, grad: torch.Tensor, n_atoms: int, pairs: bool) -> torch.Tensor:  # type: ignore[override]
+    def forward(ctx: Any, grad: torch.Tensor, n_atoms: int, pairs: bool) -> torch.Tensor:  # type: ignore[override,unused-ignore]
         ctx.n_atoms, ctx.pairs = n_atoms, pairs
         rows = grad.shape[0]
         out = grad.new_zeros(rows, 2**n_atoms)
@@ -462,7 +462,7 @@ class _Transposed(torch.autograd.Function):
         return out
 
     @staticmethod
-    def backward(ctx: Any, grad: torch.Tensor) -> tuple[torch.Tensor, None, None]:  # type: ignore[override]
+    def backward(ctx: Any, grad: torch.Tensor) -> tuple[torch.Tensor, None, None]:  # type: ignore[override,unused-ignore]
         return _reduce(grad, ctx.n_atoms, pairs=ctx.pairs), None, None
 
 
