@@ -1,0 +1,14 @@
+---
+features:
+  - |
+    ``cq.Emulator(cells="cf4")`` runs a fourth-order cell model: each cell of ``dt`` is sampled
+    at its two Gauss points and run as two sub-cells of ``dt/2`` (the fourth-order
+    commutator-free Magnus step), so the cell model's error against a continuous pulse falls
+    as dt⁴ instead of dt². It is opt-in; the default stays ``cells="midpoint"``, bit for bit.
+    The report keeps your ``dt`` and cell count and notes the sub-cells. On the sdk-0.1 bench's
+    knots problem its gradient meets a continuous-time reference within 1e-5 (relative) at
+    ``dt`` of 2 and 5 ns, not at 10 ns (midpoint cells at 2 ns: 1.5871919143569824e-3 at
+    N = 4); other programs aren't claimed. It isn't built for ``space="blockade"`` or
+    ``"tensor"``, ``noise="hardware"``, ``method="density_matrix"`` or
+    ``gradient="trajectory"`` (refused with ``CF4_SCOPE``), and a phase that moves within a cell
+    is refused with ``CF4_PHASE``. Remote jobs and ``cq.remote.local()`` don't carry it.

@@ -1,0 +1,14 @@
+---
+features:
+  - |
+    ``method="dense"`` exponentiates the cells in batches (one ``matrix_exp`` per chunk of
+    cells), within 1e-13 of the per-cell product.
+upgrade:
+  - |
+    ``method="auto"`` now runs ``method="dense"`` for up to 4 atoms on the CPU (with
+    ``gradient="auto"`` or ``"none"``, no named backend, a precision other than ``"single"``,
+    no fixed substeps, and when dense fits ``max_memory``). Such a run is exact for the cell
+    model: its ``report.error_estimate`` is None, its gradient is plain autograd (no adjoint
+    certificate; ``cq.gradients.estimate`` reports ``"autograd"``), and its results change
+    within the old ``tol``, so seeded shots can change too. ``method="split"`` keeps 0.1's
+    path.

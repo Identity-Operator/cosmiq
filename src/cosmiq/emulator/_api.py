@@ -185,12 +185,20 @@ class Emulator(torch.nn.Module):
       and sizes that were tested, everything else refused.
     - `bond_dim`: space="tensor"'s bond dimension: None (the cell's tested :math:`\chi`), or that
       :math:`\chi`, 32 at :math:`N \le 12` and 64 at :math:`N = 16` (the tested values).
+    - `cells`: "midpoint" (each channel at its cell's midpoint), or "cf4": each cell sampled at
+      its two Gauss points and run as two sub-cells of dt/2, the fourth-order commutator-free
+      Magnus step (opt-in; full space only; not with noise="hardware", the density matrix or
+      the trajectory gradient; the phase constant within each cell).
+    - `threads`: the CPU's intra-op threads for each run: "auto" lowers torch's count for small
+      registers while no count was set by the user, and restores it afterwards; "torch" leaves
+      torch's count; an int k runs at k. Full space only; CUDA runs are left alone.
     - `unverified`: None, or the reason you run past refusals for lack of evidence (see
       "Running outside the tested range" in the Emulator guide): an untested or failed cell
       then warns (`cq.UnverifiedWarning`) and runs, and its report says `verified=False`. In
       `space="blockade"`, the cells outside its table; in the full space, the density matrix
       above 12 atoms (its gradient above 10), the trajectory gradient above 6 atoms or in
-      complex64, and either off the CPU. Hard refusals stay hard, and remote sessions,
+      complex64, either off the CPU, and precision="single" with a tol below its rounding floor
+      (ENG_TOL_SINGLE). Hard refusals stay hard, and remote sessions,
       `cq.remote.local()`, PennyLane and `cq.gradients.estimate` refuse such an emulator.
       Read-only; logged at WARNING when built and when unpickled. No accuracy claim of any kind
       applies to a result that bypassed a refusal.

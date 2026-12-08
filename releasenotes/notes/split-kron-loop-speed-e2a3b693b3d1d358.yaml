@@ -1,0 +1,6 @@
+---
+other:
+  - |
+    The split method builds its Kronecker operands in fewer operations within a run, and steps
+    its forward loop by block and cell. Results and gradients are bitwise equal to 0.1.1's at
+    the same substeps and order.
