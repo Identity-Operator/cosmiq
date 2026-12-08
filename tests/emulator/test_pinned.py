@@ -10,7 +10,15 @@ import pytest
 
 from emulator import _pinned
 
+NOT_REPINNED = {
+    "darwin-x86_64-torch2.2.2": "not re-pinned for 0.2.0: method='auto' now runs dense at N <= 4 "
+    "(B2), which moves these floats, and there is no macOS box to regenerate them (no compute "
+    "on the Macs); 0.2.0 is pinned bitwise on Linux (torch 2.14.1, AMD) only",
+}
+"""Pinned environments whose block predates 0.2.0: the bitwise test skips there; the
+same-shots test still compares their shots."""
 PINNED = {
+    # Not re-pinned for 0.2.0 (NOT_REPINNED): cosmiq 0.1's values.
     "darwin-x86_64-torch2.2.2": {
         "noiseless.density": "7f49e5e6e23c765dc737df66",
         "noiseless.correlation": "16112ecc9d1f4764bd8a3600",
@@ -53,6 +61,10 @@ def found() -> dict[str, str]:
     return _pinned.runs()
 
 
+@pytest.mark.skipif(
+    _pinned.environment() in NOT_REPINNED,
+    reason=NOT_REPINNED.get(_pinned.environment(), ""),
+)
 def test_device_and_noiseless_runs_are_bitwise_unchanged(found: dict[str, str]) -> None:
     pinned = PINNED.get(_pinned.environment())
     if pinned is not None:

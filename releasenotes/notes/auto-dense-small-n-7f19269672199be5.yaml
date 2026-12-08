@@ -12,3 +12,7 @@ upgrade:
     certificate; ``cq.gradients.estimate`` reports ``"autograd"``), and its results change
     within the old ``tol``, so seeded shots can change too. ``method="split"`` keeps 0.1's
     path.
+other:
+  - |
+    0.2.0's results are pinned bitwise on Linux (torch 2.14.1, AMD); macOS isn't re-measured
+    (the macOS pins are 0.1's, and their bitwise test is skipped there).
