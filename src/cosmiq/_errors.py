@@ -495,6 +495,34 @@ _TABLE: tuple[Refusal, ...] = (
         alternative="a larger tol",
     ),
     Refusal(
+        "ENG_TOL_SINGLE",
+        "FAILED",
+        "precision='single' can't show tol={tol!r} met: complex64's rounding over {cells} cells "
+        "of {atoms} atoms is at least {floor:.2e} on any path these options allow; fix: "
+        "precision='double', or a tol of at least {floor:.2e}",
+        FormatError,
+        measured=5.578978378950605e-05,
+        rule=1e-05,
+        record="sdk-0.1 results/gpu/t2.jsonl: RTX 3090, precision='single', P-a N = 14, dt 1 ns, "
+        "tol 1e-5 (also 1.3514391077606991e-05 at N = 14 and 2.6608745032352665e-05 at N = 16, "
+        "dt 2 ns, and 2.858860985910372e-05 at N = 18, dt 5 ns)",
+    ),
+    Refusal(
+        "CF4_SCOPE",
+        "NOT_IMPLEMENTED",
+        "cells='cf4' {why}",
+        FormatError,
+        alternative="cells='midpoint'",
+    ),
+    Refusal(
+        "CF4_PHASE",
+        "NOT_IMPLEMENTED",
+        "cells='cf4' needs the phase constant within each cell: row {row}'s phase is {early!r} "
+        "and {late!r} at cell {cell}'s two Gauss points",
+        FormatError,
+        alternative="a PWC phase on the dt grid, or cells='midpoint'",
+    ),
+    Refusal(
         "ENG_CONVERGE",
         "INVALID",
         "krylov couldn't resolve cell {cell} in {pieces} pieces",

@@ -84,6 +84,7 @@ def estimate(
     phase_arrays: int = 2,
     rotation_weights: int = 1,
     slots: int = CHECKPOINT_SLOTS,
+    sub_cells: int = 1,
 ) -> int:
     """Peak bytes for one `evolve` and its backward pass, from the arrays each phase holds:
 
@@ -102,7 +103,10 @@ def estimate(
     counts as `slots` marks; `density_matrix`'s n_sub, `density`) refine it when they're
     known; `phase_arrays` and
     `rotation_weights` are the split scheme's distinct phases (2 for Strang, each [P, D]) and
-    rotation weights (1 for Strang)."""
+    rotation weights (1 for Strang). `sub_cells`: engine cells per user cell (2 under
+    cells="cf4"), so the per-cell terms count n_cells·sub_cells cells."""
+    if n_cells is not None:
+        n_cells *= sub_cells
     if method == "density_matrix":
         return OVERHEAD + density(
             n_atoms,

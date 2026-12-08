@@ -38,6 +38,7 @@ from cosmiq.emulator import (
     _hardware,
     _memory,
     _noise,
+    _precision,
     _provenance,
     _sampling,
     _tensor_api,
@@ -207,6 +208,8 @@ class Emulator(torch.nn.Module):
         blockade: Literal["kings"] | None = None,
         unverified: str | None = None,
         bond_dim: int | None = None,
+        cells: Literal["midpoint", "cf4"] = "midpoint",
+        threads: int | Literal["auto", "torch"] = "auto",
     ) -> None:
         super().__init__()
         reason = _reason(unverified)
@@ -221,11 +224,16 @@ class Emulator(torch.nn.Module):
                 ("method", method, _METHODS),
                 ("backend", backend, _BACKENDS),
                 ("gradient", gradient, _GRADIENTS),
+                ("cells", cells, ("midpoint", "cf4")),
             ):
                 if value not in allowed:
                     raise FormatError(f"{name} must be one of {', '.join(allowed)}; got {value!r}")
             if tol is not None:
                 tol = _positive(tol, "tol")
+            if not (threads in ("auto", "torch") or (type(threads) is int and threads >= 1)):
+                raise FormatError(
+                    f"threads must be 'auto', 'torch' or an int >= 1, not {threads!r}"
+                )
             if not isinstance(samples_only, bool):
                 raise FormatError(f"samples_only must be True or False, not {samples_only!r}")
             if observable is not None and not isinstance(observable, Observable):
@@ -241,7 +249,9 @@ class Emulator(torch.nn.Module):
                 isinstance(max_memory, bool) or not isinstance(max_memory, int) or max_memory < 1
             ):
                 raise FormatError(f"max_memory is a number of bytes >= 1, not {max_memory!r}")
-            self.options = EngineOptions(method, backend, precision, gradient, tol, max_memory)
+            self.options = EngineOptions(
+                method, backend, precision, gradient, tol, max_memory, cells=cells, threads=threads
+            )
             _density.check_options(self.options)
             # TRAJ_C64 (6c-2 §1.4): strict, it raises here, as before; unverified, it's stored
             # and replayed into each call, which then reports it.
@@ -256,6 +266,10 @@ class Emulator(torch.nn.Module):
                 refuse("TRAJ_SCOPE", why=why)
             if space not in _SPACES:
                 raise FormatError(f"space must be one of {', '.join(_SPACES)}; got {space!r}")
+            if space != "full" and threads != "auto":
+                raise FormatError("threads= is for space='full'")
+            if space != "full" and cells == "cf4":
+                refuse("CF4_SCOPE", why=f"isn't built for space={space!r}")
             if space == "blockade":
                 _blockade_api.check_options(
                     self.options, samples_only, blockade, reason is not None
@@ -649,6 +663,11 @@ class Emulator(torch.nn.Module):
         start: float,
         checks: Checks,
     ) -> EmulationResult:
+        if self.options.cells == "cf4" and model.hardware:
+            refuse(
+                "CF4_SCOPE",
+                why="isn't built for noise='hardware' (ramps, T2 and losses act per cell)",
+            )
         samples = schedule.sample(step)
         device = self.device or samples.amplitude.device
         _refuse_mps(device)
@@ -719,6 +738,19 @@ class Emulator(torch.nn.Module):
             _engine.check_cpu(device, "method='density_matrix'", checks)
         if trajectory and grad:
             _engine.check_cpu(device, "gradient='trajectory'", checks)
+        options = self.options
+        if options.precision == "single" and options.tol is not None and options.method != "dense":
+            cells_run = n_cells * (2 if options.cells == "cf4" else 1)
+            floor = _precision.single_floor(
+                n_atoms,
+                cells_run,
+                krylov=options.method in ("auto", "krylov") and not grad,
+                per_atom=options.backend in ("torch-ref", "triton"),
+            )
+            if options.tol < floor:
+                checks.hit(
+                    "ENG_TOL_SINGLE", tol=options.tol, floor=floor, atoms=n_atoms, cells=cells_run
+                )
         # The pre-run phase ends here (6c-2 §1.3): a strict call has raised at its first hit
         # (the full space's Checks is eager); an unverified one passes the engine what it hit.
         hits = checks.close()

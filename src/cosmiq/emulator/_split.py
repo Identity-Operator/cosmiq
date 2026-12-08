@@ -96,6 +96,18 @@ Blanes-Moan against dense) on 160 random problems (N = 2-8, 5-300 cells, 1-10 ns
 smooth and random drives), and of their Richardson constants at N = 10-20 (25 cells, chains
 at 6 µm, 2-row grids at 5 µm). 90% of the n it predicts were within 0.57-1.55x of the measured
 (order 4: 0.5-1.5x)."""
+FINE_AT_ONE: dict[int, float] = {2: 1.35, 4: 1.71}
+"""C1-a's margin m per order: at a trusted (1, 2) pair whose coarse run misses tol, the fine
+run's estimate is m·‖ψ₁ - ψ₂‖/(2^p - 1) plus its rounding, and it's kept when that meets tol.
+m is 12% above the worst of two measurements, rounded up. (1) FEWEST's: on TRUNCATION_MARGIN's
+1,998 problems the fine run of a (1, 2) pair needed margins of 1.52 (order 4) and 1.20
+(Strang), so 1.52 x 1.12 = 1.71 and 1.20 x 1.12 = 1.35. (2) The 0.2.0 calibration's: on 2,200
+problems (N = 2-8; TRUNCATION_MARGIN's family plus 200 at large τ·Ω) against the exact cell
+model (bench/v0.2.0/calib/CALIB.md), the worst ratio of the fine run's error to its unmargined
+estimate was 1.204448105169476 (order 4, 1,795 rows) and 1.0160237195826345 (Strang, 1,736
+rows), which alone would give 1.35 and 1.14. P-a at N = 10-14 (held out, order 4): 0
+under-estimates, largest ratio 0.9984393714923656. An order without an entry doesn't use the
+rule."""
 REF_CHUNK = 1 << 14
 """Amplitudes per piece of `torch-ref`'s backward reductions."""
 PER_ATOM_BACKENDS = ("torch-ref", "triton")
@@ -826,6 +838,8 @@ class Choice:
     capped: bool = False
     """True when meeting tol needs more than the cap's substeps: n_sub is then the next run's
     n, which didn't run, and nothing is kept."""
+    fine_at_one: bool = False
+    """True when the kept run is a (1, 2) pair's fine run, reported with FINE_AT_ONE's margin."""
 
 
 def rounding_rate(
@@ -888,6 +902,7 @@ def control(
     least: int = 1,
     smallest: bool = False,
     cap: int | None = None,
+    fine_at_one: float | None = None,
 ) -> Choice:
     """The run to keep and its estimate, from probe pairs (c, n) run on this very problem
     (`pair_for`): `run(n)` gives ψ(T) at n substeps of a method of order p = `order`.

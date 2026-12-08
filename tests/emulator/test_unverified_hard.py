@@ -112,6 +112,21 @@ def tensor_guard() -> Any:
     return _tensor_tdvp.evolve(mpo, drive, drive * 0, dt=0.02, chi=1, checkpointed=False)
 
 
+def cf4_phase() -> None:
+    """0.2.0: CF4_PHASE's site (agent 1's `blend` calls it; no emulator call reaches it on base),
+    with a phase that moves between cell 0's two Gauss points."""
+    from cosmiq._schedule import Samples
+    from cosmiq.emulator import _cells
+
+    def at(phase: float) -> Samples:
+        zeros = torch.zeros(1, 1, dtype=F64)
+        p = torch.full((1, 1), phase, dtype=F64)
+        t = torch.zeros(1, dtype=F64)
+        return Samples(0.004, t, zeros, zeros, p, None, None)
+
+    _cells.check_phase(at(0.0), at(0.1))
+
+
 GRADIENT = [OM, 10.0, 7.0, -40.0, 36.5, 113.0]
 HOT = layout([3.4, 3.4, 3.4, -99.0, 25.5, 25.5])
 """Kings 3x4 at 4.8 µm: min G/(Ω·w) = 8.79 < κ (the 6b API test's)."""
@@ -297,6 +312,9 @@ HARD: list[tuple[str, Callable[[pytest.MonkeyPatch], Callable[[], Any]]]] = [
     ),
     ("API_MPS", plain(lambda: full(device="mps"))),
     ("ENG_TOL_FLOOR", plain(lambda: full(tol=1e-20).run(short(2), spec=REF))),
+    # 0.2.0 (contracts §4): cells="cf4" outside its scope, and a phase that moves in a cell.
+    ("CF4_SCOPE", plain(lambda: blockade(cells="cf4"))),
+    ("CF4_PHASE", site(cf4_phase)),
     ("ENG_CONVERGE", krylov_unresolved),
     ("ENG_MEMORY", plain(lambda: full(max_memory=1000).run(short(4), spec=REF))),
     ("ENG_NSUB", n_sub_limit),

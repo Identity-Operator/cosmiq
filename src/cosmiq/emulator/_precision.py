@@ -86,6 +86,15 @@ def rounding_error(atoms: int, steps: int, dtype: torch.dtype, kappa: float = RO
     return kappa * math.sqrt(atoms) * torch.finfo(real_dtype(dtype)).eps * steps
 
 
+def single_floor(n_atoms: int, n_cells: int, *, krylov: bool, per_atom: bool) -> float:
+    """The smallest error estimate a complex64 run of `n_cells` engine cells can report: its
+    rounding term alone, at one substep (or one Krylov exponential) a cell, with the smallest κ
+    of the paths left open: KRYLOV_ROUNDING when krylov may run, else PER_ATOM_ROUNDING (a
+    per-atom backend, Strang) or ROUNDING (torch-kron, Strang)."""
+    kappa = KRYLOV_ROUNDING if krylov else (PER_ATOM_ROUNDING if per_atom else ROUNDING)
+    return rounding_error(n_atoms, n_cells, torch.complex64, kappa)
+
+
 def column_step(rows: int) -> int:
     """Columns per chunk of a [rows, D] array, so that a chunk holds at most CHUNK
     amplitudes."""

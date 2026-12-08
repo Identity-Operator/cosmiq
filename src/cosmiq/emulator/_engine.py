@@ -49,12 +49,17 @@ N_SUB_MAX = {"cpu": 512, "cuda": 64}
 of `split`. Per device class. CPU (Intel i7, torch 2.2, N = 6-14, 4-6 µm): a Krylov cell
 costs as much as 100-1700 split substeps, while split needed only 18-96, so split wins
 throughout and Krylov is kept for extreme interactions. CUDA: set by the GPU session."""
+N_DENSE = 4
+"""method="auto" runs `dense` on the CPU up to this many atoms (0.2.0 B2; bench/v0.2.0/calib/
+CALIB.md: the batched prototype beat split auto at N = 2-4 without and with a gradient, and lost
+with a gradient at N = 5). Not read yet: the routing is agent 3's (contracts §2.7)."""
 
 C128 = torch.complex128
 _METHODS = ("auto", "split", "krylov", "dense", "density_matrix")
 _BACKENDS = ("auto", "torch-ref", "torch-kron", "triton")
 _PRECISIONS = ("auto", "single", "double")
 _GRADIENTS = ("auto", "adjoint", "checkpoint", "none", "trajectory")
+_CELLS = ("midpoint", "cf4")
 
 
 def evolve(
@@ -225,6 +230,7 @@ def memory_estimate(
         checkpoint=requires_grad and options.gradient == "checkpoint",
         phase_arrays=max(len(s.phase_weights) for s in schemes),
         rotation_weights=max(len(s.rotation_weights) for s in schemes),
+        sub_cells=2 if options.cells == "cf4" else 1,
     )
 
 
@@ -454,6 +460,7 @@ def _split_or_krylov(
         least=least,
         smallest=grad,
         cap=limit // scheme.stages if routed else None,
+        fine_at_one=None if probes or problem.open else _split.FINE_AT_ONE.get(scheme.order),
     )
     ours = runs[len(probes) :]
     if ours:
@@ -474,6 +481,12 @@ def _split_or_krylov(
     seconds = spent + choice.seconds - reused
     coarse, fine = choice.pair
     notes.append(f"n_sub {choice.n_sub}: of the probe pair at {coarse} and {fine}")
+    if choice.fine_at_one:
+        margin = _split.FINE_AT_ONE[scheme.order]
+        notes.append(
+            f"the fine run at 2 substeps reported with the margin {margin:g}"
+            " (its coarse run at 1 missed tol)"
+        )
     layers = choice.n_sub * scheme.stages
     if not choice.meets:
         why = _above(dtype, layers * problem.n_cells, "steps", choice.error, tol)
@@ -918,9 +931,19 @@ def _check_options(options: EngineOptions, gate: Accepted = STRICT) -> None:
         ("backend", options.backend, _BACKENDS),
         ("precision", options.precision, _PRECISIONS),
         ("gradient", options.gradient, _GRADIENTS),
+        ("cells", options.cells, _CELLS),
     ):
         if value not in allowed:
             raise FormatError(f"{name} must be one of {', '.join(allowed)}; got {value!r}")
+    threads = options.threads
+    if not (threads in ("auto", "torch") or (type(threads) is int and threads >= 1)):
+        raise FormatError(f"threads must be 'auto', 'torch' or an int >= 1, got {threads!r}")
+    if options.cells == "cf4" and options.method == "density_matrix":
+        refuse(
+            "CF4_SCOPE", why="isn't built for method='density_matrix' (its channels act per cell)"
+        )
+    if options.cells == "cf4" and options.gradient == "trajectory":
+        refuse("CF4_SCOPE", why="isn't built for gradient='trajectory' (its record is per cell)")
     if options.max_memory is not None and not options.max_memory > 0:
         raise FormatError(
             f"max_memory must be a positive number of bytes, got {options.max_memory!r}"
@@ -971,6 +994,8 @@ def _check_open(
     if options.backend == "triton":
         why = "backend='triton' doesn't run damping or a per-cell callback (noise='hardware')"
         refuse("ENG_OPEN", why=why)
+    if options.cells == "cf4":
+        refuse("CF4_SCOPE", why="doesn't run damping or a per-cell callback (noise='hardware')")
     if grad:
         _trajectory.check(problem, gate)
 
