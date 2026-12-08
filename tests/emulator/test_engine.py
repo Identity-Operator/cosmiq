@@ -1,4 +1,8 @@
-"""`evolve` and `memory_estimate`: option checks, the automatic choices and what they report."""
+"""`evolve` and `memory_estimate`: option checks, the automatic choices and what they report.
+
+Most problems here have 2-4 atoms, where `method="auto"` runs `dense` on the CPU since 0.2.0
+(B2): these tests are about auto's split and krylov path, so they run with N_DENSE = 0 (no
+routing). The routing has its own tests (test_dense.py)."""
 
 import math
 import warnings
@@ -7,14 +11,19 @@ from typing import Any
 import pytest
 import torch
 
-from cosmiq import CosmiqDeprecationWarning
-from cosmiq._errors import FormatError
+from cosmiq._errors import Accepted, FormatError
 from cosmiq.emulator import _adjoint, _engine, _memory, _precision, _split, _triton
 from cosmiq.emulator._contracts import EngineOptions, Problem
 from cosmiq.emulator._engine import evolve, memory_estimate
 
 F64, C64, C128 = torch.float64, torch.complex64, torch.complex128
 C6 = 5420158.53
+
+
+@pytest.fixture(autouse=True)
+def split_auto(monkeypatch: pytest.MonkeyPatch) -> None:
+    """auto's 0.1.0 path at every N: no routing to dense (`_engine._routed`)."""
+    monkeypatch.setattr(_engine, "N_DENSE", 0)
 
 
 def chain(
@@ -75,7 +84,8 @@ def test_gradient_none_and_krylov_are_fine_without_autograd() -> None:
 
 
 def test_dense_reports_itself() -> None:
-    evolution = evolve(chain(3), EngineOptions(method="dense", precision="single"))
+    options = EngineOptions(method="dense", precision="single", threads="torch")
+    evolution = evolve(chain(3), options)
     info = evolution.info
     assert (info.method, info.backend, info.dtype, info.n_sub) == (
         "dense",
@@ -393,19 +403,33 @@ def test_a_long_single_run_reports_its_rounding(method: str) -> None:
     p = long_run(cells=cells)
     exact = evolve(p, EngineOptions(method="dense")).state
     options = EngineOptions(method=method, precision="single", tol=tol)  # type: ignore[arg-type]
-    with pytest.warns(CosmiqDeprecationWarning) as caught:
+    with pytest.warns(UserWarning, match="is above tol") as caught:
         single = evolve(p, options)
     info = single.info
     assert info.dtype == "complex64"
-    # The run goes on past tol (0.1.1, plan §5a) and warns, naming the release that refuses it.
+    # The run goes on past tol and warns. Since 0.2.0 the front end refuses a tol below
+    # complex64's floor (ENG_TOL_SINGLE); the engine's warning is a plain UserWarning, no
+    # deprecation.
     [warning] = caught
+    assert type(warning.message) is UserWarning
     assert warning.filename == __file__  # at the caller's frame
     unit = "steps" if method == "split" else "cells"
-    assert str(warning.message) == (
+    plain = (
         f"the error estimate ({info.error_estimate:.2e}) is above tol ({tol:g}): complex64's"
         f" rounding over {_count(info, p):,} {unit}; the result isn't shown to meet tol; use"
-        " precision='double' or a larger tol. From cosmiq 0.2.0, precision='single' with a tol"
-        " it can't show met is refused; Emulator(..., unverified=...) will bypass that refusal"
+        " precision='double' or a larger tol"
+    )
+    assert str(warning.message) == plain
+    # A call that bypassed ENG_TOL_SINGLE (unverified=: the front end's gate holds the code)
+    # says so, still as a UserWarning.
+    bypassed = Accepted(frozenset({"ENG_TOL_SINGLE"}))
+    with pytest.warns(UserWarning, match="is above tol") as caught:
+        evolve(p, options, bypassed)
+    [warning] = caught
+    assert type(warning.message) is UserWarning
+    assert warning.filename == __file__
+    assert str(warning.message) == plain + (
+        " (ENG_TOL_SINGLE, refused below complex64's floor, was bypassed with unverified=)"
     )
     assert info.error_estimate is not None
     actual = float((single.state.to(C128) - exact).norm())
@@ -565,8 +589,9 @@ def test_torch_ref_single_estimates_cover_its_rounding(
     monkeypatch.setattr(_engine, "ORDERS", (order,))
     p = corner(atoms, cells, dt, seed)
     options = EngineOptions(method="split", backend="torch-ref", precision="single", tol=tol)
-    with pytest.warns(CosmiqDeprecationWarning, match=r"From cosmiq 0\.2\.0, precision='single'"):
+    with pytest.warns(UserWarning, match="is above tol") as caught:
         single = evolve(p, options)
+    assert [type(w.message) for w in caught] == [UserWarning]
     info = single.info
     assert (info.backend, info.dtype, info.order) == ("torch-ref", "complex64", order)
     assert info.error_estimate is not None
@@ -787,6 +812,7 @@ def test_order_4_falls_back_to_strang_when_only_strang_fits(
 ) -> None:
     p = chain(3, cells=10)
     assert evolve(p, EngineOptions(tol=1e-9)).info.order == 4  # order 4's ground
+    exact = evolve(p, EngineOptions(method="dense")).state  # before the budget shrinks
     fourth = _engine._need(p, "split", "torch-kron", C128, False, _split.FOURTH)
     strang = _engine._need(p, "split", "torch-kron", C128, False)
     assert strang < fourth
@@ -797,7 +823,6 @@ def test_order_4_falls_back_to_strang_when_only_strang_fits(
     info = evolution.info
     assert info.order == 2
     assert any(n.startswith("order 2 (Strang): order 4 would need about") for n in info.notes)
-    exact = evolve(p, EngineOptions(method="dense")).state
     assert info.error_estimate is not None
     assert float((evolution.state - exact).norm(dim=-1).max()) <= info.error_estimate <= 1e-9
     monkeypatch.setattr(_memory, "default_max_memory", lambda device: strang - 1)

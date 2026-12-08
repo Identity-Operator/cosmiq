@@ -15,7 +15,7 @@ from collections.abc import Sequence
 
 import torch
 
-from cosmiq.emulator import _kron, _split
+from cosmiq.emulator import _dense, _kron, _split
 from cosmiq.emulator._precision import CHUNK
 
 OVERHEAD = 64 << 20
@@ -36,6 +36,15 @@ INPUT_BYTES = 16, 32
 PIECE_BYTES = 320, 512
 """Bytes per entry of a piece of uᵢ's closed form (`_split.U_PIECE`): its temporaries (≤ 250
 measured) and, with a gradient, its recomputed graph and that graph's backward (≤ 420)."""
+DENSE_EXP = 16
+"""`dense`: arrays of a chunk's bytes (`_dense.chunk_cells`) live while torch's batched matrix_exp
+runs, its input and output included. Its degree-18 Taylor step with scaling and squaring holds
+the input, its scaled copy, two stacks of five powers and their combinations, and the output
+(13); the scaled H being built is one more. Its backward exponentiates the 2D x 2D blocks
+[[Aᴴ, G], [0, Aᴴ]] (`_dense.GRAD_BLOCK` times the bytes) the same way."""
+DENSE_H_BYTES = 192, 256
+"""`dense`: bytes per (row, cell, atom) for the cells' 2 x 2 hᵢ (`single_atom_h`: the complex128
+output and the stacks it's built from) and, with a gradient, what autograd keeps of them."""
 DENSITY_ARRAYS = 4
 """`density_matrix`: [D²] complex128 arrays per row its forward holds (contracts §A1): rho, the
 runner's two work buffers, and the phases' share (the error control's kept probe, or its
@@ -124,9 +133,7 @@ def estimate(
     grad = int(requires_grad)
     inputs = (n_cells or 0) * batch * n_atoms * INPUT_BYTES[grad]
     if method == "dense":
-        matrix = batch * size * size * 16
-        saved = 2 * matrix * (n_cells or 1) if requires_grad else 0
-        return OVERHEAD + v + 8 * matrix + saved + 3 * batch * size * 16 + inputs
+        return OVERHEAD + _dense_bytes(n_atoms, batch, rows, requires_grad, n_cells) + v + inputs
     wide = 16 * min(batch * size, CHUNK) if dtype == torch.complex64 else 0
     if method == "krylov":
         krylov = (KRYLOV_M_MAX + 3 + READOUT) * state + wide
@@ -156,6 +163,37 @@ def estimate(
     if checkpoint:
         backward += (2 + checkpoint_states(n_steps, slots)) * state + buffers(False)
     return OVERHEAD + max(forward, backward) + per_cell
+
+
+def _dense_bytes(
+    n_atoms: int, batch: int, rows: int, requires_grad: bool, n_cells: int | None
+) -> int:
+    """`dense`'s peak bytes beyond OVERHEAD, V and the drive's copies (`_dense.evolve_dense`):
+
+    - the forward: the cells' hᵢ (`DENSE_H_BYTES`), a chunk's `matrix_exp` (`DENSE_EXP` arrays
+      of the chunk's bytes; V repeated per cell when it's per row), and three states;
+    - with a gradient, what autograd keeps for every cell: its scaled H (matrix_exp's input),
+      its U (the matvec's) and the state it acted on; and the backward of the last chunk: the
+      cotangents of its U stacked (two chunks), and the exponential of its 2D x 2D blocks
+      (`_dense.GRAD_BLOCK` x `DENSE_EXP` chunks).
+
+    Without `n_cells`, a chunk is as many cells as `_dense.chunk_cells` allows and one cell is
+    kept."""
+    size = 1 << n_atoms
+    matrix = 16 * size * size  # one row's cell matrix, complex128
+    state = batch * size * 16
+    grad = int(requires_grad)
+    per_chunk = _dense.chunk_cells(n_atoms, batch, requires_grad)
+    cells = per_chunk if n_cells is None else min(n_cells, per_chunk)
+    chunk = cells * batch * matrix
+    repeated = 0 if rows == 1 else cells * batch * size * 8
+    built = (n_cells or 0) * batch * n_atoms * DENSE_H_BYTES[grad] + 3 * state + repeated
+    forward = DENSE_EXP * chunk + built
+    if not requires_grad:
+        return forward
+    saved = (n_cells or 1) * (2 * batch * matrix + state)
+    backward = (2 + _dense.GRAD_BLOCK * DENSE_EXP) * chunk + built
+    return saved + max(forward, backward)
 
 
 def density(

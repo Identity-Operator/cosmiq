@@ -8,7 +8,8 @@ import sys
 import pytest
 import torch
 
-from cosmiq.emulator import _memory, _precision, _split
+from cosmiq.emulator import _dense, _engine, _memory, _precision, _split
+from cosmiq.emulator._contracts import EngineOptions
 from cosmiq.emulator._memory import checkpoint_states, default_max_memory, estimate
 
 C64, C128 = torch.complex64, torch.complex128
@@ -132,8 +133,21 @@ def test_dense_and_krylov() -> None:
         dtype=C128,
         n_cells=10,
     )
+    matrix, state, v = 16 << 16, 2 * 256 * 16, 256 * 8 + 128 * 8  # N = 8, B = 2
+    # Without grad or n_cells: a full chunk (64 MiB of exponentials: 32 cells of 2 rows) in
+    # matrix_exp, and three states.
+    full = _dense.chunk_cells(8, 2, False)
+    assert full * 2 * matrix == _dense.DENSE_CHUNK_BYTES
+    assert dense == _memory.OVERHEAD + v + _memory.DENSE_EXP * full * 2 * matrix + 3 * state
+    # With grad, a chunk holds a quarter of the cells (8: all 10 don't fit), every cell keeps
+    # its scaled H, its U and its state, and the backward exponentiates 4x blocks.
+    chunk = _dense.chunk_cells(8, 2, True) * 2 * matrix
+    assert chunk == _dense.DENSE_CHUNK_BYTES // 4
+    saved = 10 * (2 * 2 * matrix + state)
+    built = 10 * 2 * 8 * _memory.DENSE_H_BYTES[1] + 3 * state
+    backward = (2 + _dense.GRAD_BLOCK * _memory.DENSE_EXP) * chunk + built
     inputs = 10 * 2 * 8 * _memory.INPUT_BYTES[1]
-    assert graph - dense == 2 * 2 * 256 * 256 * 16 * 10 + inputs
+    assert graph == _memory.OVERHEAD + v + saved + backward + inputs
     krylov = estimate(
         20, 1, shared_positions=True, requires_grad=False, method="krylov", backend="", dtype=C128
     )
@@ -501,3 +515,195 @@ def test_a_runs_readout_is_inside_the_estimate(atoms: int) -> None:
     # The readout map under ε's gradient keeps N more [D] arrays a trajectory, counted.
     plain, held = results[2]["extra"], results[3]["extra"]
     assert held - plain >= atoms * results[3]["row"]
+
+
+# --- 0.2.0: cf4's sub-cells (contracts §2.8, H5) ----------------------------------------------
+
+
+@pytest.mark.parametrize("grad", [False, True])
+@pytest.mark.parametrize("method", ["split", "dense", "krylov", "density_matrix"])
+def test_sub_cells_count_every_engine_cell(method: str, grad: bool) -> None:
+    """`sub_cells` engine cells a user cell: the per-cell terms count n_cells·sub_cells cells,
+    in every method's branch; without n_cells there's nothing to count."""
+    sizes: dict[str, object] = {
+        "shared_positions": True,
+        "requires_grad": grad,
+        "method": method,
+        "backend": "torch-kron",
+        "dtype": C128,
+    }
+
+    def at(atoms: int, batch: int, **kw: object) -> int:
+        return estimate(atoms, batch, **sizes, **kw)  # type: ignore[arg-type]
+
+    for atoms, batch, cells in ((4, 2, 30), (6, 3, 7), (8, 1, 100)):
+        assert at(atoms, batch, n_cells=cells, sub_cells=2) == at(atoms, batch, n_cells=2 * cells)
+        assert at(atoms, batch, n_cells=cells, sub_cells=3) == at(atoms, batch, n_cells=3 * cells)
+        assert at(atoms, batch, n_cells=cells, sub_cells=1) == at(atoms, batch, n_cells=cells)
+        assert at(atoms, batch, n_cells=cells, sub_cells=2) > at(atoms, batch, n_cells=cells)
+        assert at(atoms, batch, sub_cells=2) == at(atoms, batch)
+    # Checkpointing's steps are given as they are: sub_cells doesn't scale n_steps.
+    if method == "split" and grad:
+        marks = {"checkpoint": True, "n_steps": 100}
+        assert at(8, 1, n_cells=40, sub_cells=2, **marks) == at(8, 1, n_cells=80, **marks)
+
+
+@pytest.mark.parametrize("method", ["auto", "split", "dense", "krylov"])
+@pytest.mark.parametrize("grad", [False, True])
+def test_the_engines_estimate_under_cf4_is_midpoints_at_twice_the_cells(
+    method: str, grad: bool
+) -> None:
+    def at(cells: str, n_cells: int) -> int:
+        return _engine.memory_estimate(
+            5,
+            2,
+            shared_positions=False,
+            requires_grad=grad,
+            options=EngineOptions(method=method, cells=cells),  # type: ignore[arg-type]
+            device=torch.device("cpu"),
+            n_cells=n_cells,
+        )
+
+    for n_t in (1, 33, 500):
+        assert at("cf4", n_t) == at("midpoint", 2 * n_t)
+
+
+# --- 0.2.0 B2: dense's measured peak (contracts §5: at N = 8, 10 and N_DENSE) -----------------
+
+# As PROBE: a fresh single-threaded interpreter, the profiler's allocation records over the run
+# and its backward, against the dense branch of the model.
+DENSE_PROBE = r"""
+import gc, json, os, sys, tempfile
+import torch
+from torch.profiler import ProfilerActivity, profile
+from cosmiq.emulator import _dense, _engine, _memory
+from cosmiq.emulator._contracts import EngineOptions, Problem
+
+cfg = json.loads(sys.argv[1])
+torch.set_num_threads(1)
+if cfg.get("chunk"):
+    _dense.DENSE_CHUNK_BYTES = cfg["chunk"]
+F64 = torch.float64
+grad = cfg["grad"]
+
+
+def problem(atoms, cells, batch, shared):
+    g = torch.Generator().manual_seed(0)
+    rows = 1 if shared else batch
+    grid = torch.stack([7.0 * torch.arange(atoms, dtype=F64), torch.zeros(atoms, dtype=F64)], 1)
+    return Problem(
+        dt=cfg["dt"],
+        omega=(10 * torch.rand(batch, cells, atoms, generator=g, dtype=F64)).requires_grad_(grad),
+        phase=torch.rand(batch, cells, generator=g, dtype=F64),
+        detuning=10 * torch.rand(batch, cells, atoms, generator=g, dtype=F64) - 5,
+        positions=grid[None] + 0.05 * torch.randn(rows, atoms, 2, generator=g, dtype=F64),
+        c6=5420158.53,
+    )
+
+
+options = EngineOptions(method=cfg["method"], threads="torch")
+
+
+def run(p):
+    evolution = _engine.evolve(p, options)
+    loss = (evolution.state.abs() ** 2 * torch.arange(evolution.state.shape[1])).sum()
+    if grad:
+        loss.backward()
+    return evolution
+
+
+run(problem(2, 3, 1, True))
+gc.collect()
+p = problem(cfg["atoms"], cfg["cells"], cfg["batch"], cfg["shared"])
+with profile(activities=[ProfilerActivity.CPU], profile_memory=True) as prof:
+    evolution = run(p)
+with tempfile.TemporaryDirectory() as folder:
+    path = os.path.join(folder, "trace.json")
+    prof.export_chrome_trace(path)
+    with open(path) as f:
+        events = json.load(f)["traceEvents"]
+records = sorted((e for e in events if e.get("name") == "[memory]"), key=lambda e: e["ts"])
+live = top = 0
+for record in records:
+    live += record["args"]["Bytes"]
+    top = max(top, live)
+need = _engine._need(p, "dense", "", torch.complex128, grad)
+print(json.dumps({
+    "measured": top,
+    "estimate": need - _memory.OVERHEAD,
+    "method": evolution.info.method,
+    "chunk": _dense.chunk_cells(cfg["atoms"], cfg["batch"], grad),
+    "torch": torch.__version__,
+}))
+"""
+
+
+def dense_config(**kw: object) -> dict[str, object]:
+    base: dict[str, object] = {
+        "atoms": 4,
+        "batch": 2,
+        "cells": 300,
+        "shared": True,
+        "grad": False,
+        "method": "dense",
+        "dt": 0.004,
+    }
+    return {**base, **kw}
+
+
+DENSE_PEAKS = [
+    # N_DENSE, as method="auto" routes it: one chunk, then in chunks of 7 cells, per-row V.
+    dense_config(method="auto"),
+    dense_config(method="auto", grad=True),
+    dense_config(method="auto", shared=False, chunk=7 * 2 * (16 << 8)),
+    dense_config(method="auto", grad=True, shared=False, chunk=4 * 7 * 2 * (16 << 8)),
+    # N = 8 with the default chunk: 64 cells a chunk (2 chunks), 16 with a gradient.
+    dense_config(atoms=8, batch=1, cells=70),
+    dense_config(atoms=8, batch=1, cells=10, grad=True),
+    dense_config(atoms=8, batch=2, cells=12, grad=True, chunk=4 * 3 * 2 * (16 << 16)),
+]
+DENSE_PEAKS_N10 = [  # one cell is 16 MiB: four cells a chunk, one with a gradient
+    dense_config(atoms=10, batch=1, cells=5, dt=0.001),
+    dense_config(atoms=10, batch=1, cells=2, dt=0.001, grad=True),
+]
+
+
+def dense_peaks(configs: list[dict[str, object]]) -> None:
+    env = {**os.environ, "OMP_NUM_THREADS": "1"}
+    results = []
+    for first in range(0, len(configs), PARALLEL):
+        procs = [
+            subprocess.Popen(  # noqa: S603 (our own interpreter and code)
+                [sys.executable, "-c", DENSE_PROBE, json.dumps(cfg)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=env,
+            )
+            for cfg in configs[first : first + PARALLEL]
+        ]
+        for proc in procs:
+            out, err = proc.communicate(timeout=1800)
+            assert proc.returncode == 0, err
+            results.append(json.loads(out.strip().splitlines()[-1]))
+    path = os.environ.get("COSMIQ_DENSE_PEAKS_OUT")
+    if path:  # the box run's evidence, unrounded
+        with open(path, "a", encoding="utf-8") as sink:
+            for cfg, result in zip(configs, results, strict=True):
+                sink.write(json.dumps({"probe": "dense", "cfg": cfg, **result}) + "\n")
+    for cfg, result in zip(configs, results, strict=True):
+        assert result["method"] == "dense", (cfg, result)
+        assert result["measured"] <= result["estimate"], (cfg, result)
+
+
+def test_the_dense_estimate_bounds_the_measured_peak() -> None:
+    dense_peaks(DENSE_PEAKS)
+
+
+@pytest.mark.skipif(
+    os.environ.get("COSMIQ_EXIT_M") != "1",
+    reason="dense at N = 10 (contracts §5): about 2 GB and minutes at one thread; opt in with "
+    "COSMIQ_EXIT_M=1, which the gate box sets",
+)
+def test_the_dense_estimate_bounds_the_measured_peak_at_ten_atoms() -> None:
+    dense_peaks(DENSE_PEAKS_N10)

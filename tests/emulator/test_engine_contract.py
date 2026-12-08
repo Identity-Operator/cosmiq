@@ -2,6 +2,10 @@
 unchanged. They pin the physics of the cell model (the phase sign, the detuning sign, the
 interaction, the basis order) on `dense`, then hold every other method to `dense`, and every
 gradient to `dense` autograd and to finite differences.
+
+0.2.0 (B2): `method="auto"` runs `dense` on the CPU up to `_engine.N_DENSE` atoms, so the
+tests of the split's adjoint name `method="split"` (TIGHT), and auto's choice for a gradient
+is checked on both sides of N_DENSE.
 """
 
 import math
@@ -11,11 +15,12 @@ import pytest
 import torch
 
 from cosmiq._errors import FormatError
+from cosmiq.emulator import _engine
 from cosmiq.emulator._contracts import EngineOptions, Gradient, Problem
 from cosmiq.emulator._engine import evolve
 
 C6 = 5420158.53
-TIGHT = EngineOptions(precision="double", tol=1e-10)
+TIGHT = EngineOptions(method="split", precision="double", tol=1e-10)
 METHODS = [
     EngineOptions(method="split", backend="torch-ref", precision="double", tol=1e-10),
     EngineOptions(method="split", backend="torch-kron", precision="double", tol=1e-10),
@@ -246,7 +251,10 @@ def test_a_backward_pass_fills_in_the_certificate() -> None:
 
 def test_auto_never_picks_krylov_for_a_gradient() -> None:
     p = random_problem(3, 5, 1, per_row_positions=False, seed=7, grad=True)
-    assert evolve(p, EngineOptions(precision="double")).info.method == "split"
+    assert evolve(p, EngineOptions(precision="double")).info.method == "dense"  # N <= N_DENSE
+    atoms = _engine.N_DENSE + 1
+    q = random_problem(atoms, 5, 1, per_row_positions=False, seed=7, grad=True)
+    assert evolve(q, EngineOptions(precision="double")).info.method == "split"
 
 
 def test_krylov_refuses_inputs_that_require_grad() -> None:

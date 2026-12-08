@@ -10,9 +10,16 @@ from typing import Literal, cast
 
 import torch
 
-from cosmiq._deprecation import CosmiqDeprecationWarning
 from cosmiq._errors import STRICT, Accepted, FormatError, Gate, refuse
-from cosmiq.emulator import _density, _memory, _provenance, _split, _trajectory, _triton
+from cosmiq.emulator import (
+    _density,
+    _memory,
+    _provenance,
+    _split,
+    _threads,
+    _trajectory,
+    _triton,
+)
 from cosmiq.emulator._adjoint import Run, SplitFunction
 from cosmiq.emulator._contracts import (
     Backend,
@@ -52,7 +59,7 @@ throughout and Krylov is kept for extreme interactions. CUDA: set by the GPU ses
 N_DENSE = 4
 """method="auto" runs `dense` on the CPU up to this many atoms (0.2.0 B2; bench/v0.2.0/calib/
 CALIB.md: the batched prototype beat split auto at N = 2-4 without and with a gradient, and lost
-with a gradient at N = 5). Not read yet: the routing is agent 3's (contracts §2.7)."""
+with a gradient at N = 5). Below 2, no routing (`_routed`)."""
 
 C128 = torch.complex128
 _METHODS = ("auto", "split", "krylov", "dense", "density_matrix")
@@ -82,56 +89,106 @@ def evolve(
     - `gate`: the codes the front end's call bypassed through `unverified=` (6c-2), from its
       `Checks.close()`. The engine re-checks DM_SIZE, DM_GRAD_SIZE, TRAJ_SIZE, TRAJ_C64 and
       ENG_CPU against it, and refuses any it doesn't hold: `STRICT`, the default, holds none.
+    - `method="auto"` runs `dense` on the CPU up to N_DENSE atoms (`_routed`), with no error
+      estimate: the exact cell model.
+    - CPU threads: the call runs at `_threads.applied`'s count (`options.threads`), restored
+      when it returns or raises; the count it set is the last note.
     """
     options = EngineOptions() if options is None else options
     _check_options(options, gate)
-    start = time.perf_counter()
-    device = problem.omega.device
-    grad = _needs_grad(problem)
-    if options.method == "density_matrix":
-        return _evolve_density(problem, options, grad, start, gate)
-    if problem.channels is not None:
-        raise FormatError(
-            f"Problem.channels are method='density_matrix''s, not {options.method!r}'s"
-        )
-    dtype = storage_dtype(options.precision, device)
-    if problem.open:
-        _check_open(options, grad, problem, gate)
-    if grad and options.gradient == "trajectory":
-        if not problem.open:
+    with _threads.applied(
+        problem.n_atoms, problem.batch_size, options.threads, problem.omega.device
+    ) as note:
+        start = time.perf_counter()
+        device = problem.omega.device
+        grad = _needs_grad(problem)
+        if options.method == "density_matrix":
+            return _noted(_evolve_density(problem, options, grad, start, gate), note)
+        if problem.channels is not None:
             raise FormatError(
-                "gradient='trajectory' is for noise='hardware' (damping and a per-cell callback,"
-                " with its Record); this problem has neither"
+                f"Problem.channels are method='density_matrix''s, not {options.method!r}'s"
             )
-        return _evolve_trajectory(problem, options, start, gate)
-    if grad and options.gradient == "none":
-        raise FormatError("gradient='none', but some of the problem's inputs require grad")
-    if grad and options.method == "krylov":
-        refuse("ENG_KRYLOV_GRAD")
-    if options.method == "dense":
-        check_size(problem.n_atoms)
-    tol = default_tol(dtype) if options.tol is None else options.tol
-    # Under "auto", a tol only complex128 can reach moves the run to double, below.
-    floor_dtype = C128 if options.precision == "auto" else dtype
-    if not tol >= finest_tol(floor_dtype):
-        refuse(
-            "ENG_TOL_FLOOR", floor=finest_tol(floor_dtype), dtype=dtype_name(floor_dtype), tol=tol
+        dtype = storage_dtype(options.precision, device)
+        if problem.open:
+            _check_open(options, grad, problem, gate)
+        if grad and options.gradient == "trajectory":
+            if not problem.open:
+                raise FormatError(
+                    "gradient='trajectory' is for noise='hardware' (damping and a per-cell"
+                    " callback, with its Record); this problem has neither"
+                )
+            return _noted(_evolve_trajectory(problem, options, start, gate), note)
+        if grad and options.gradient == "none":
+            raise FormatError("gradient='none', but some of the problem's inputs require grad")
+        if grad and options.method == "krylov":
+            refuse("ENG_KRYLOV_GRAD")
+        if options.method == "dense":
+            check_size(problem.n_atoms)
+        tol = default_tol(dtype) if options.tol is None else options.tol
+        # Under "auto", a tol only complex128 can reach moves the run to double, below.
+        floor_dtype = C128 if options.precision == "auto" else dtype
+        if not tol >= finest_tol(floor_dtype):
+            refuse(
+                "ENG_TOL_FLOOR",
+                floor=finest_tol(floor_dtype),
+                dtype=dtype_name(floor_dtype),
+                tol=tol,
+            )
+        budget = _Memory.of(options, device)
+        notes: list[str] = []
+        if options.precision == "auto":
+            notes.append(f"precision auto: {dtype_name(dtype)} on {device.type}")
+        _reset_peak(device)
+        if _routed(problem, options, grad, device, budget.limit):
+            notes.append(
+                f"method auto: dense (N <= {N_DENSE} on the CPU: the exact cell model, no error"
+                " estimate)"
+            )
+            state = evolve_dense(problem)
+            info = _info("dense", None, torch.complex128, start, device, notes)
+            return _noted(Evolution(state, info), note)
+        if options.method == "dense":
+            _fits(problem, "dense", "", torch.complex128, grad, budget.limit)
+            if dtype != torch.complex128:
+                notes.append("dense always runs in complex128")
+            state = evolve_dense(problem)
+            info = _info("dense", None, torch.complex128, start, device, notes)
+            return _noted(Evolution(state, info), note)
+        if options.method == "krylov":
+            evolution = _krylov(problem, options, dtype, tol, budget, start, notes, gate=gate)
+            return _noted(evolution, note)
+        evolution = _split_or_krylov(
+            problem, options, dtype, tol, grad, budget, start, notes, gate=gate
         )
-    budget = _Memory.of(options, device)
-    notes: list[str] = []
-    if options.precision == "auto":
-        notes.append(f"precision auto: {dtype_name(dtype)} on {device.type}")
-    _reset_peak(device)
-    if options.method == "dense":
-        _fits(problem, "dense", "", torch.complex128, grad, budget.limit)
-        if dtype != torch.complex128:
-            notes.append("dense always runs in complex128")
-        state = evolve_dense(problem)
-        info = _info("dense", None, torch.complex128, start, device, notes)
-        return Evolution(state, info)
-    if options.method == "krylov":
-        return _krylov(problem, options, dtype, tol, budget, start, notes)
-    return _split_or_krylov(problem, options, dtype, tol, grad, budget, start, notes)
+        return _noted(evolution, note)
+
+
+def _noted(evolution: Evolution, note: str | None) -> Evolution:
+    """`evolution`, with the thread count `evolve` set (`_threads.applied`) as its last note."""
+    if note is not None:
+        evolution.info.notes = (*evolution.info.notes, note)
+    return evolution
+
+
+def _routed(
+    problem: Problem, options: EngineOptions, grad: bool, device: torch.device, limit: int
+) -> bool:
+    """B2 (contracts §2.7): `method="auto"` runs `dense` when all hold: N_DENSE ≥ 2, the CPU,
+    at most N_DENSE atoms, a closed problem, `gradient` and `backend` "auto", `precision` not
+    "single" (dense runs in complex128), no `n_sub`, and dense's memory within `limit`
+    (`max_memory`). Otherwise split's path, as in 0.1.0."""
+    return (
+        options.method == "auto"
+        and N_DENSE >= 2
+        and device.type == "cpu"
+        and problem.n_atoms <= N_DENSE
+        and not problem.open
+        and options.gradient == "auto"
+        and options.backend == "auto"
+        and options.precision != "single"
+        and options.n_sub is None
+        and _need(problem, "dense", "", torch.complex128, grad) <= limit
+    )
 
 
 def repeat(options: EngineOptions, info: EngineInfo) -> EngineOptions:
@@ -301,7 +358,7 @@ def _evolve_density(
         )
         if not choice.meets:
             notes.append(_above(C128, n_sub * cells, "steps", choice.error, tol))
-            _warn_above(options, C128, n_sub * cells, "steps", choice.error, tol)
+            _warn_above(options, C128, n_sub * cells, "steps", choice.error, tol, gate)
         kept = next(r for r in reversed(runs) if r.n == n_sub)
         # A gradient run's kept probe isn't the result: its run of its own is, under autograd.
         seconds = choice.seconds - (0.0 if grad else kept.seconds)
@@ -339,7 +396,8 @@ def _evolve_trajectory(
             detuning=problem.detuning.detach(),
             initial=None if problem.initial is None else problem.initial.detach(),
         )
-        info = evolve(detached, options, gate).info
+        # The record pass runs at the count this call set: it doesn't choose its own.
+        info = evolve(detached, replace(options, threads="torch"), gate).info
     if record.deferred:
         refuse("TRAJ_DEFERRAL")
     budget = _Memory.of(options, problem.omega.device)
@@ -381,9 +439,11 @@ def _split_or_krylov(
     notes: list[str],
     spent: float = 0.0,
     probes: tuple[Probe, ...] = (),
+    *,
+    gate: Accepted = STRICT,
 ) -> Evolution:
     """`spent` and `probes`: the error control's seconds and runs of an earlier attempt
-    (complex64, before double)."""
+    (complex64, before double). `gate`: `evolve`'s, for `_warn_above`."""
     atoms, device = problem.n_atoms, problem.omega.device
     estimator: _split.Backend = (
         _split.RefBackend(atoms) if options.backend == "torch-ref" else _split.KronBackend(atoms)
@@ -471,7 +531,9 @@ def _split_or_krylov(
             f" layers a cell > {limit}"
         )
         seconds = spent + choice.seconds
-        return _krylov(problem, options, dtype, tol, budget, start, notes, v, seconds, runs)
+        return _krylov(
+            problem, options, dtype, tol, budget, start, notes, v, seconds, runs, gate=gate
+        )
     # The kept run is a probe run: its own time is the forward's, not the error control's. An
     # open problem keeps none (its run is a separate one with damping and callback).
     kept = next(r for r in reversed(ours) if r.n == choice.n_sub)
@@ -500,17 +562,29 @@ def _split_or_krylov(
             and krylov
         ):
             notes.append(f"{why}; using krylov in {dtype_name(dtype)}")
-            return _krylov(problem, options, dtype, tol, budget, start, notes, v, spent_all, runs)
+            return _krylov(
+                problem, options, dtype, tol, budget, start, notes, v, spent_all, runs, gate=gate
+            )
         if (
             _to_double(options, dtype)
             and _need(problem, "split", estimator.name, C128, grad) <= budget.limit
         ):
             notes.append(f"{why}; using double")
             return _split_or_krylov(
-                problem, options, C128, tol, grad, budget, start, notes, spent_all, tuple(runs)
+                problem,
+                options,
+                C128,
+                tol,
+                grad,
+                budget,
+                start,
+                notes,
+                spent_all,
+                tuple(runs),
+                gate=gate,
             )
         notes.append(why)
-        _warn_above(options, dtype, layers * problem.n_cells, "steps", choice.error, tol)
+        _warn_above(options, dtype, layers * problem.n_cells, "steps", choice.error, tol, gate)
     if options.method == "auto":
         if grad:
             notes.append("method auto: split, since inputs require grad (n_sub uncapped)")
@@ -739,6 +813,8 @@ def _krylov(
     v: torch.Tensor | None = None,
     spent: float = 0.0,
     probes: Sequence[Probe] = (),
+    *,
+    gate: Accepted = STRICT,
 ) -> Evolution:
     _fits(problem, "krylov", "", dtype, False, budget.limit)
     if v is None:
@@ -749,9 +825,11 @@ def _krylov(
         why = _above(dtype, problem.n_cells, "cells", error, tol)
         if _to_double(options, dtype) and _need(problem, "krylov", "", C128, False) <= budget.limit:
             notes.append(f"{why}; using double")
-            return _krylov(problem, options, C128, tol, budget, start, notes, v, spent, probes)
+            return _krylov(
+                problem, options, C128, tol, budget, start, notes, v, spent, probes, gate=gate
+            )
         notes.append(why)
-        _warn_above(options, dtype, problem.n_cells, "cells", error, tol)
+        _warn_above(options, dtype, problem.n_cells, "cells", error, tol, gate)
     info = _info("krylov", None, dtype, start, problem.omega.device, notes)
     info.error_estimate, info.estimate_seconds = error, spent
     info.probes = tuple(probes)
@@ -787,20 +865,22 @@ def _above(dtype: torch.dtype, count: int, unit: str, error: float, tol: float) 
     )
 
 
-REFUSED_FROM = "0.2.0"
-"""The release from which `precision="single"` with an explicit tol it can't show met is refused
-(bypassable with `unverified=`): the founder's Q3 decision, 8 Dec 2026 (v0.1.1 plan §5)."""
-
-
 def _warn_above(
-    options: EngineOptions, dtype: torch.dtype, count: int, unit: str, error: float, tol: float
+    options: EngineOptions,
+    dtype: torch.dtype,
+    count: int,
+    unit: str,
+    error: float,
+    tol: float,
+    gate: Accepted = STRICT,
 ) -> None:
-    """A run that goes on with its error estimate above tol warns, beside its note: the
-    estimate only bounds the error from above (for complex64 it can run well above the actual
-    error), so the result isn't shown to meet tol. That is `precision="single"`; `"auto"` in
-    complex64 when complex128 doesn't fit max_memory; and complex128 at its rounding floor.
-    `precision="single"` with an explicit tol warns with CosmiqDeprecationWarning, naming
-    REFUSED_FROM; every other case with UserWarning. Emitted at the user's frame."""
+    """A run that goes on with its error estimate above tol warns (UserWarning), beside its
+    note: the estimate only bounds the error from above (for complex64 it can run well above
+    the actual error), so the result isn't shown to meet tol. That is `precision="single"`;
+    `"auto"` in complex64 when complex128 doesn't fit max_memory; and complex128 at its
+    rounding floor. Since 0.2.0 the front end refuses `precision="single"` with an explicit tol
+    below complex64's floor (ENG_TOL_SINGLE); a run that bypassed it (`gate` holds the code,
+    `unverified=`) says so. Emitted at the user's frame."""
     if dtype == torch.complex64 and options.precision == "auto":
         advice = "complex128 doesn't fit max_memory; use a larger max_memory or a larger tol"
     elif dtype == torch.complex64:
@@ -811,14 +891,12 @@ def _warn_above(
         f"the error estimate ({error:.2e}) is above tol ({tol:g}): {dtype_name(dtype)}'s"
         f" rounding over {count:,} {unit}; the result isn't shown to meet tol; {advice}"
     )
-    category: type[Warning] = UserWarning
-    if dtype == torch.complex64 and options.precision == "single" and options.tol is not None:
-        category = CosmiqDeprecationWarning
+    single = dtype == torch.complex64 and options.precision == "single"
+    if single and options.tol is not None and "ENG_TOL_SINGLE" in gate.codes:
         message += (
-            f". From cosmiq {REFUSED_FROM}, precision='single' with a tol it can't show met is"
-            " refused; Emulator(..., unverified=...) will bypass that refusal"
+            " (ENG_TOL_SINGLE, refused below complex64's floor, was bypassed with unverified=)"
         )
-    warnings.warn(message, category, stacklevel=2 + _provenance._frames())
+    warnings.warn(message, UserWarning, stacklevel=2 + _provenance._frames())
 
 
 def _info(
