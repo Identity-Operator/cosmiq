@@ -11,6 +11,7 @@ ENG_CPU is checked with the device mocked (W1): CUDA execution under the hatch w
 
 import copy
 import pickle
+import warnings
 from collections.abc import Callable
 from typing import Any
 
@@ -20,12 +21,14 @@ import torch
 
 import cosmiq as cq
 from cosmiq import FormatError, UnverifiedWarning
+from cosmiq._deprecation import CosmiqDeprecationWarning
 from cosmiq._errors import STRICT, Accepted, Checks, FormatRefusal, Hit, Refused
 from cosmiq.devices import get
 from cosmiq.emulator import (
     Emulator,
     _api,
     _engine,
+    _precision,
     _provenance,
     correlation,
     density,
@@ -749,3 +752,177 @@ def test_a_plain_error_after_a_hit_passes_as_it_is() -> None:
         emulator.run(short(4), spec=REF, noise="hardware", seed=-1)
     assert not isinstance(info.value, Refused)
     assert str(info.value) == "seed must be a whole number >= 0, not -1"
+
+
+# --- 0.2.0 B3: ENG_TOL_SINGLE (contracts §2.2, §5) -------------------------------------------
+# precision="single" with an explicit tol below `single_floor`, the smallest complex64 rounding
+# any path the options leave open would report over the engine's cells, is a FAILED hit in the
+# pre-run phase. At N = 2 (per cell √2·eps₃₂ = 1.69e-7 times κ) over 200 cells the floor is
+# 2.11e-6 with Krylov's κ, 3.37e-6 with torch-kron Strang's and 1.01e-5 with the per-atom one;
+# complex64's finest tol is 1.19e-6, so every tol here is one the engine itself takes.
+
+
+def lasting(n: int, duration: float) -> cq.Schedule:
+    """`short(n)`'s drive (Ω = 3 rad/µs, Δ = 1, 8 µm) for `duration` µs: 4 ns cells."""
+    drive = cq.GlobalDrive(cq.pwl([0.0, duration], [3.0, 3.0]), cq.constant(duration, 1.0))
+    return cq.Schedule.from_drive(cq.Register.chain(n, 8.0), cq.Drive(drive, None))
+
+
+def floor(cells: int, *, krylov: bool = False, per_atom: bool = False) -> float:
+    return _precision.single_floor(2, cells, krylov=krylov, per_atom=per_atom)
+
+
+def single_hit(call: Callable[[], Any]) -> Refused:
+    """The strict refusal: ENG_TOL_SINGLE alone, before any engine work (no `memory_estimate`
+    and no `evolve` call)."""
+    with pytest.raises(FormatRefusal) as info:
+        call()
+    error = info.value
+    assert error.codes == ("ENG_TOL_SINGLE",)
+    return error
+
+
+@pytest.fixture
+def engine_calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The engine's work, counted: each `_engine.evolve` and `memory_estimate` call."""
+    calls: list[str] = []
+    for name in ("evolve", "memory_estimate"):
+        real = getattr(_engine, name)
+
+        def counted(*args: Any, _real: Any = real, _name: str = name, **kwargs: Any) -> Any:
+            calls.append(_name)
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(_engine, name, counted)
+    return calls
+
+
+def runs_without_a_hit(emulator: Emulator, schedule: cq.Schedule) -> Any:
+    """A strict run that meets no ENG_TOL_SINGLE: verified, nothing bypassed. Its estimate may
+    still miss tol (a path's κ is at least the floor's), which the engine's 0.1.1 warning says;
+    that warning is agent 3's (`_engine._warn_above`), so it is ignored here."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", CosmiqDeprecationWarning)
+        result = emulator.run(schedule, spec=REF, observables=[density()])
+    assert (result.report.verified, result.report.bypassed) == (True, ())
+    return result
+
+
+def test_eng_tol_single_refuses_before_any_engine_work(engine_calls: list[str]) -> None:
+    tol = 2e-6
+    assert _precision.finest_tol(torch.complex64) < tol < floor(200)
+    emulator = Emulator(precision="single", method="split", tol=tol)
+    error = single_hit(lambda: emulator.run(lasting(2, 0.8), spec=REF, observables=[density()]))
+    assert engine_calls == []
+    assert error.hits[0].detail == {"tol": tol, "floor": floor(200), "atoms": 2, "cells": 200}
+    assert str(error) == (
+        "[ENG_TOL_SINGLE] precision='single' can't show tol=2e-06 met: complex64's rounding over "
+        f"200 cells of 2 atoms is at least {floor(200):.2e} on any path these options allow; fix: "
+        f"precision='double', or a tol of at least {floor(200):.2e}"
+    )
+    assert emulator.last_report is None
+
+
+def test_eng_tol_single_is_bypassed_warned_and_reported() -> None:
+    emulator = Emulator(precision="single", method="split", tol=2e-6, unverified=REASON)
+    with warnings.catch_warnings():
+        # The engine's 0.1.1 warning for an estimate above tol (agent 3's), beside the hatch's.
+        warnings.simplefilter("ignore", CosmiqDeprecationWarning)
+        result, warning = bypassed(
+            lambda: emulator.run(lasting(2, 0.8), spec=REF, observables=[density()]),
+            "ENG_TOL_SINGLE",
+        )
+    assert warning.codes == ("ENG_TOL_SINGLE",)
+    assert result.report.bypassed == ("ENG_TOL_SINGLE",)
+    reported(emulator, result, "ENG_TOL_SINGLE")
+    assert result.report.dtype == "complex64"
+    assert finite(result.expectations["density"])
+
+
+def test_a_tol_at_or_above_the_floor_runs_without_a_hit() -> None:
+    at = floor(200)
+    for tol in (at, 2 * at):
+        emulator = Emulator(precision="single", method="split", tol=tol)
+        result = runs_without_a_hit(emulator, lasting(2, 0.8))
+        assert result.report.dtype == "complex64"
+    # precision="auto" and "double" never meet it.
+    runs_without_a_hit(Emulator(precision="auto", tol=2e-6), lasting(2, 0.8))
+    runs_without_a_hit(Emulator(precision="double", tol=2e-6), lasting(2, 0.8))
+
+
+def test_dense_with_precision_single_never_meets_it() -> None:
+    """`method="dense"` runs in complex128 whatever the precision, so a tol far below the
+    complex64 floor isn't refused."""
+    emulator = Emulator(precision="single", method="dense", tol=2e-6)
+    result = runs_without_a_hit(emulator, lasting(2, 0.8))
+    assert result.report.dtype == "complex128"
+
+
+def test_the_floor_counts_the_engines_cells_under_cf4(engine_calls: list[str]) -> None:
+    """Under cells="cf4" the engine runs two sub-cells per cell: 0.4 µs is 100 of the user's
+    cells and 200 of the engine's, whose floor (3.37e-6) is above tol = 2e-6; on midpoint cells
+    the floor is 1.69e-6, below it."""
+    tol, schedule = 2e-6, lasting(2, 0.4)
+    assert floor(100) < tol < floor(200)
+    cf4 = Emulator(precision="single", method="split", tol=tol, cells="cf4")
+    error = single_hit(lambda: cf4.run(schedule, spec=REF, observables=[density()]))
+    assert engine_calls == []
+    assert error.hits[0].detail == {"tol": tol, "floor": floor(200), "atoms": 2, "cells": 200}
+    plain = runs_without_a_hit(Emulator(precision="single", method="split", tol=tol), schedule)
+    assert plain.report.n_cells == 100
+
+
+def test_the_floor_takes_the_smallest_kappa_the_options_leave_open() -> None:
+    """method="auto" without a gradient may run Krylov (κ 0.0625); with one it runs split
+    (Strang on torch-kron, κ 0.1); a named per-atom backend's κ is 0.3."""
+    schedule = lasting(2, 0.8)
+    tol = 2.5e-6
+    assert floor(200, krylov=True) < tol < floor(200)
+    runs_without_a_hit(Emulator(precision="single", tol=tol), schedule)
+    graded = lasting_with_grad(torch.tensor(3.0, dtype=F64, requires_grad=True))
+    error = single_hit(
+        lambda: Emulator(precision="single", tol=tol).run(graded, spec=REF, observables=[density()])
+    )
+    assert error.hits[0].detail["floor"] == floor(200)
+    tol = 5e-6
+    assert floor(200) < tol < floor(200, per_atom=True)
+    runs_without_a_hit(Emulator(precision="single", method="split", tol=tol), schedule)
+    error = single_hit(
+        lambda: Emulator(precision="single", method="split", backend="torch-ref", tol=tol).run(
+            schedule, spec=REF, observables=[density()]
+        )
+    )
+    assert error.hits[0].detail["floor"] == floor(200, per_atom=True)
+
+
+def lasting_with_grad(omega: torch.Tensor) -> cq.Schedule:
+    """`lasting(2, 0.8)` with Ω the leaf `omega`, which requires grad."""
+    drive = cq.GlobalDrive(cq.pwl([0.0, 0.8], [omega, omega]), cq.constant(0.8, 1.0))
+    return cq.Schedule.from_drive(cq.Register.chain(2, 8.0), cq.Drive(drive, None))
+
+
+def test_a_tol_below_complex64s_finest_is_refused_hard_after_the_bypass() -> None:
+    """tol = 1e-7 is below both the floor and complex64's finest tol (1.19e-6): the hit is
+    bypassed, then the engine's ENG_TOL_FLOOR (INVALID) refuses, after the point of record,
+    naming what the call had bypassed."""
+    emulator = Emulator(precision="single", method="split", tol=1e-7, unverified=REASON)
+    before = count()
+    with pytest.warns(UnverifiedWarning) as caught, pytest.raises(FormatRefusal) as info:
+        emulator.run(lasting(2, 0.8), spec=REF, observables=[density()])
+    assert count() == before + 1
+    found = [r.message for r in caught if isinstance(r.message, UnverifiedWarning)]
+    assert len(found) == 1
+    assert isinstance(found[0], UnverifiedWarning)
+    assert found[0].codes == ("ENG_TOL_SINGLE",)
+    lines = str(info.value).splitlines()
+    assert lines[0].startswith("[ENG_TOL_FLOOR] tol must be at least ")
+    assert lines[1:] == [
+        "not bypassable by unverified=: ENG_TOL_FLOOR",
+        "this call had bypassed: ENG_TOL_SINGLE",
+    ]
+    # Strictly, the pre-run hit comes first.
+    single_hit(
+        lambda: Emulator(precision="single", method="split", tol=1e-7).run(
+            lasting(2, 0.8), spec=REF, observables=[density()]
+        )
+    )

@@ -324,6 +324,13 @@ def test_extra_repr() -> None:
     full = Emulator(device="cpu", tol=1e-8, samples_only=True, max_memory=10**9)
     assert "device='cpu'" in repr(full)
     assert "tol=1e-08, samples_only=True, max_memory=1000000000" in repr(full)
+    # 0.2.0: cells= and threads= when not their defaults.
+    assert "cells" not in repr(DENSE)
+    assert "threads" not in repr(DENSE)
+    assert repr(Emulator(cells="cf4", threads=2)).endswith(
+        "gradient='auto', cells='cf4', threads=2)"
+    )
+    assert "threads='torch'" in repr(Emulator(threads="torch"))
 
 
 # --- vjp: server-side gradients (plan §4.9) ----------------------------------------------------
