@@ -818,7 +818,8 @@ def test_eng_tol_single_refuses_before_any_engine_work(engine_calls: list[str]) 
     assert str(error) == (
         "[ENG_TOL_SINGLE] precision='single' can't show tol=2e-06 met: complex64's rounding over "
         f"200 cells of 2 atoms is at least {floor(200):.2e} on any path these options allow; fix: "
-        f"precision='double', or a tol of at least {floor(200):.2e}"
+        f"precision='double', or a tol of at least {floor(200):.2e}: measured "
+        "5.578978378950605e-05 against the rule 1e-05"
     )
     assert emulator.last_report is None
 

@@ -711,7 +711,11 @@ class Emulator(torch.nn.Module):
             trajectories=k,
             root=0 if root is None else root,
         )
-        cells = _Cells.build(samples, draws, register.positions, device, initial, halves=cf4)
+        cells = (
+            _Cells.build(samples, draws, register.positions, device, initial, halves=True)
+            if cf4
+            else _Cells.build(samples, draws, register.positions, device, initial)
+        )
         hardware = _Hardware.of(
             model, draws, shots, k, cells, n_cells=samples.t.shape[0], density=density
         )

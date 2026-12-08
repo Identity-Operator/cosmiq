@@ -277,7 +277,7 @@ def test_a_constant_drive_runs_as_on_midpoint_cells() -> None:
 
 FORWARD: dict[str, Callable[[], cq.Schedule]] = {
     "pwc phase": lambda: schedule(
-        cq.pwl([0.0, 0.05, 0.15, 0.2], [0.0, 12.0, 12.0, 0.0]),
+        cq.pwl([0.0, 0.048, 0.152, 0.2], [0.0, 12.0, 12.0, 0.0]),
         cq.pwl([0.0, 0.2], [-15.0, 15.0]),
         cq.pwc([0.0, 0.1, 0.2], [0.0, 0.7]),
     ),
@@ -286,7 +286,7 @@ FORWARD: dict[str, Callable[[], cq.Schedule]] = {
         cq.pwl([0.0, 0.08, 0.2], [-15.0, 5.0, 15.0]),
     ),
     "local detuning": lambda: schedule(
-        cq.pwl([0.0, 0.05, 0.15, 0.2], [0.0, 12.0, 12.0, 0.0]),
+        cq.pwl([0.0, 0.048, 0.152, 0.2], [0.0, 12.0, 12.0, 0.0]),
         cq.pwl([0.0, 0.2], [-15.0, 15.0]),
         local=cq.LocalDetuning([1.0, 0.5], cq.pwl([0.0, 0.1, 0.2], [0.0, -6.0, 0.0])),
     ),
