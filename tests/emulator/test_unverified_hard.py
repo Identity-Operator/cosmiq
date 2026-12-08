@@ -453,6 +453,14 @@ def test_a_complex64_omega_gradient_stays_hard_after_the_point_of_record() -> No
     assert lines[0].startswith("[BLK_C64_OMEGA_GRAD] a complex64 step takes Ω as a constant")
     assert lines[0].endswith("; fix: complex128 (precision='double')")
     assert lines[-1] == "this call had bypassed: BLK_C64"
+    # The refusal is raised outside torch.utils.checkpoint: on torch 2.5.1 and 2.8.0, one raised
+    # inside a checkpoint's forward left its state behind, and the process's next checkpoint
+    # recomputed the blockade step (the 0.2.0 integration box). This one recomputes its own.
+    from torch.utils.checkpoint import checkpoint
+
+    x = torch.tensor([1.5], dtype=F64, requires_grad=True)
+    (grad,) = torch.autograd.grad(checkpoint(torch.sin, x, use_reentrant=False).sum(), [x])
+    assert torch.equal(grad, torch.cos(x.detach()))
 
 
 def test_the_frame_refusal_says_what_the_call_had_bypassed(
