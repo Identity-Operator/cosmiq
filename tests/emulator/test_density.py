@@ -907,8 +907,9 @@ print(json.dumps({
             marks=EXIT_M_HEAVY,
         ),
         # 6c-2 measured it above the estimate (1677800536 > 1610833088: rho(T)'s cotangent
-        # wasn't counted); the follow-up counts it. On torch < 2.14 the peak is still about 1%
-        # above the estimate (issue #4, fixed in 0.1.1): a known failure there, strictly.
+        # wasn't counted); the follow-up counts it. On torch 2.5.1 and 2.8.0 the peak was still
+        # about 1% above the estimate (issue #4); 0.1.1 counts what was missing, measured on
+        # 2.5.1, 2.8.0, 2.14 and 2.15. Below 2.5 (Intel macOS's torch 2.2) it isn't measured.
         pytest.param(
             {
                 "atoms": 11,
@@ -919,10 +920,8 @@ print(json.dumps({
                 "backend": "torch-kron",
                 "accepted": ["DM_GRAD_SIZE"],
             },
-            marks=pytest.mark.xfail(
-                _TORCH < (2, 14),
-                reason="estimate about 1% under the peak on torch < 2.14 (issue #4)",
-                strict=True,
+            marks=pytest.mark.skipif(
+                _TORCH < (2, 5), reason="not measured: torch 2.2 (Intel macOS)"
             ),
         ),
     ],
