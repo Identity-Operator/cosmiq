@@ -3,7 +3,8 @@ expectation values and shots, with gradients back to the program's parameters.
 
 A run:
 1. finds the device (the schedule's target, or `spec=`) and samples the schedule on its cells:
-   the device clock, or a finer `dt=` (`Schedule.sample`);
+   the device clock, or a finer `dt=` (`Schedule.sample`); under `cells="cf4"`, at each cell's
+   two Gauss points, blended into two sub-cells of dt/2 (`_cells`);
 2. draws the noise of every (row, trajectory) (`_noise`);
 3. builds the engine's `Problem` chunk by chunk, sized with `memory_estimate`, and evolves it;
    a gradient run in more than one chunk checkpoints each one;
@@ -27,12 +28,13 @@ import numpy.typing as npt
 import torch
 
 from cosmiq._errors import Accepted, Checks, FormatError, Hit, Refused, refuse, through
-from cosmiq._schedule import Samples, Schedule
+from cosmiq._schedule import Samples, Schedule, _gauss
 from cosmiq._wire import CHANNEL_ORDER, ScheduleData
 from cosmiq.devices._registry import cached
 from cosmiq.devices._spec import DeviceSpec
 from cosmiq.emulator import (
     _blockade_api,
+    _cells,
     _density,
     _engine,
     _hardware,
@@ -102,6 +104,11 @@ TRAJECTORY_DOUBLE = "precision auto: complex128 (the trajectory gradient's teste
 """The note of a trajectory gradient off the CPU under precision="auto" (6c-2 ruling 1): there
 it runs in complex128, never in the complex64 "auto" would pick on CUDA (TRAJ_C64's untested
 case). Only a call that bypassed ENG_CPU gets there."""
+
+
+CF4_NOTE = "cells cf4: two Gauss-point sub-cells of dt/2 per cell"
+"""The report's note of a `cells="cf4"` run (contracts §2.1): its `dt` and `n_cells` are the
+user's; the engine ran twice as many cells, of dt/2 (its `infos` count those)."""
 
 
 class EmulationResult:
@@ -642,6 +649,10 @@ class Emulator(torch.nn.Module):
             parts.append(f"blockade={self.blockade!r}")
         if self.bond_dim is not None:
             parts.append(f"bond_dim={self.bond_dim!r}")
+        if o.cells != "midpoint":
+            parts.append(f"cells={o.cells!r}")
+        if o.threads != "auto":
+            parts.append(f"threads={o.threads!r}")
         if self._unverified is not None:
             parts.append(f"unverified={self._unverified!r}")
         return ", ".join(parts)
@@ -668,13 +679,18 @@ class Emulator(torch.nn.Module):
                 "CF4_SCOPE",
                 why="isn't built for noise='hardware' (ramps, T2 and losses act per cell)",
             )
-        samples = schedule.sample(step)
+        cf4 = self.options.cells == "cf4"
+        # cf4 (contracts §2.1): the problem holds two sub-cells of dt/2 per cell; the report's
+        # dt and cell count stay the user's.
+        samples = _cells.blend(*_gauss(schedule, step)) if cf4 else schedule.sample(step)
         device = self.device or samples.amplitude.device
         _refuse_mps(device)
         register = schedule.register
         n_atoms, batch = len(register), schedule.batch_size
         has_local = samples.local_detuning is not None
         notes: list[str] = []
+        if cf4:
+            notes.append(CF4_NOTE)
         density = self.options.method == "density_matrix"
         trajectory = self.options.gradient == "trajectory"
 
@@ -695,7 +711,11 @@ class Emulator(torch.nn.Module):
             trajectories=k,
             root=0 if root is None else root,
         )
-        cells = _Cells.build(samples, draws, register.positions, device, initial)
+        cells = (
+            _Cells.build(samples, draws, register.positions, device, initial, halves=True)
+            if cf4
+            else _Cells.build(samples, draws, register.positions, device, initial)
+        )
         hardware = _Hardware.of(
             model, draws, shots, k, cells, n_cells=samples.t.shape[0], density=density
         )
@@ -732,7 +752,7 @@ class Emulator(torch.nn.Module):
         if grad and bit_reads:  # each one's table, kept for its backward (a single chunk)
             kept += bit_reads * kept_bits_bytes(n_atoms)
         table = max((o._table_bytes(n_atoms) for o in observables), default=0)
-        n_cells = int(samples.t.shape[0])
+        n_cells = int(samples.t.shape[0]) // (2 if cf4 else 1)  # the user's cells
         if density:  # its limits name themselves before any chunk is sized (contracts §A1)
             _density.check_size(n_atoms, grad, checks)
             _engine.check_cpu(device, "method='density_matrix'", checks)
@@ -797,6 +817,7 @@ class Emulator(torch.nn.Module):
         )
         engine = _engine_options(run_options, model)
         presence = cells.present if hardware.lost is None else hardware.presence(cells.present)
+        cell_dt = step / 2 if cf4 else step  # the problem's cells
 
         for index, (r0, r1) in enumerate(bounds):
 
@@ -804,7 +825,7 @@ class Emulator(torch.nn.Module):
                 jumps = hardware.chunk(
                     r0, r1, k, 0 if root is None else root, n_atoms, device, trajectory and grad
                 )
-                problem = cells.problem(r0, r1, step, spec.species.c6, jumps, density=density)
+                problem = cells.problem(r0, r1, cell_dt, spec.species.c6, jumps, density=density)
                 # A checkpoint's backward recomputes this chunk, but the engine's backward
                 # fills in the first forward's EngineInfo (its node's), so that one is kept.
                 # The recompute takes that forward's steps (`_engine.repeat`), so it can't
@@ -1017,7 +1038,12 @@ class _Cells:
         positions: npt.ArrayLike,
         device: torch.device,
         initial: torch.Tensor | None = None,
+        *,
+        halves: bool = False,
     ) -> "_Cells":
+        """`halves`: the samples are cf4's sub-cells, two per cell (`_cells.blend`), so a
+        negative Ω names its sub-cell."""
+
         def on(t: torch.Tensor | None) -> torch.Tensor | None:
             return None if t is None else t.to(device)
 
@@ -1025,8 +1051,11 @@ class _Cells:
         negative = omega.detach() < 0
         if bool(negative.any()):
             b, cell = (int(i) for i in negative.nonzero()[0])
+            place = f"cell {cell}"
+            if halves:
+                place = f"sub-cell {'ab'[cell % 2]} of cell {cell // 2} (cells='cf4')"
             raise FormatError(
-                f"Ω is {float(omega[b, cell].detach())} rad/µs in cell {cell} (batch row {b}), "
+                f"Ω is {float(omega[b, cell].detach())} rad/µs in {place} (batch row {b}), "
                 "but the emulator needs Ω >= 0 (R7); fix: keep Ω >= 0, or target the program "
                 "at a device, which checks it"
             )
