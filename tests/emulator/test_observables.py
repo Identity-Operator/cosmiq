@@ -441,6 +441,8 @@ def test_kept_blocks_are_made_once_and_remade_ones_twice(
 
     monkeypatch.setattr(_observables, "_bits", spy)
     monkeypatch.setattr(_observables, "_BLOCK", 64)  # several blocks
+    assert _observables.kept_bits_bytes(20) == 8 * 20 * 2**20  # 160 MiB, kept
+    assert _observables.kept_bits_bytes(21) == 0  # 336 MiB, above the cap: remade
     base = random_probabilities(2, atoms, seed=11)
     grads = []
     for keep_bits, cap in ((True, None), (False, None), (True, 0)):
@@ -457,8 +459,6 @@ def test_kept_blocks_are_made_once_and_remade_ones_twice(
         assert len(made) == (forward if kept else 2 * forward), (keep_bits, cap)
         grads.append(grad)
     assert all(torch.equal(grads[0], g) for g in grads[1:])
-    assert _observables.kept_bits_bytes(20) == 8 * 20 * 2**20  # 160 MiB, kept
-    assert _observables.kept_bits_bytes(21) == 0  # 336 MiB, above the cap: remade
 
 
 def test_the_readout_refuses_a_strided_distribution() -> None:
@@ -471,6 +471,9 @@ def test_the_readout_refuses_a_strided_distribution() -> None:
 
 
 @pytest.mark.parametrize("pairs", [False, True], ids=["density", "pairs"])
+# torch's own forward-mode machinery warns on some versions (2.14: "torch.jit.script is
+# deprecated", from inside torch), which isn't what this test is about.
+@pytest.mark.filterwarnings("ignore:`torch.jit.script` is deprecated:FutureWarning")
 def test_forward_mode_is_refused_through_the_bit_blocks(pairs: bool) -> None:
     """Audit m2, as the docs say: forward-mode differentiation through density() and
     correlation() raises (their Functions have no jvp), rather than giving a wrong tangent."""

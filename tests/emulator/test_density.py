@@ -731,8 +731,13 @@ def test_the_report() -> None:
     assert not given.info.re_estimated
     assert any("n_sub 2 given: no error control" in n for n in given.info.notes)
     assert not any("precision auto" in n for n in given.info.notes)
-    # A tol that rounding can't reach: the best run, with a note.
-    missed = _engine.evolve(problem(1, 20, relaxation=0.5), options(tol=3e-15))
+    # A tol that rounding can't reach: the best run, with a note, and since 0.1.1 a warning
+    # (plan §5a: complex128 at its rounding floor warns too).
+    with pytest.warns(
+        UserWarning, match=r"is above tol \(3e-15\): complex128's rounding"
+    ) as caught:
+        missed = _engine.evolve(problem(1, 20, relaxation=0.5), options(tol=3e-15))
+    assert len(caught) == 1
     assert any("keeps the error estimate" in n for n in missed.info.notes)
 
 
