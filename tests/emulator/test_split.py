@@ -717,3 +717,70 @@ def test_the_audits_worst_problems_keep_their_estimates_honest(
     assert evolution.info.error_estimate is not None
     actual = float((evolution.state - exact(p)).norm(dim=-1).max())
     assert actual <= evolution.info.error_estimate
+
+
+# --- 0.2.0 C1-a: fine-at-one ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("order", [2, 4])
+@pytest.mark.parametrize("smallest", [False, True])
+def test_fine_at_one_keeps_the_fine_run_when_its_coarse_run_misses(
+    order: int, smallest: bool
+) -> None:
+    m, rounding = _split.FINE_AT_ONE[order], 1e-12
+    calls: list[int] = []
+    # ψ_n = 1 + 1e-6/n^p: the coarse run's estimate is TRUNCATION_MARGIN times 1e-6, above
+    # tol; the fine run's m·1e-6/2^p (1.07e-7 for order 4, 3.4e-7 for Strang), below it.
+    choice = control(
+        1e-6,
+        5e-7,
+        calls,
+        start=1,
+        order=order,
+        rounding=rounding,
+        smallest=smallest,
+        fine_at_one=m,
+    )
+    assert calls == [1, 2]
+    assert (choice.n_sub, choice.pair, choice.meets, choice.fine_at_one) == (2, (1, 2), True, True)
+    gap = float(
+        _precision.row_norms(synthetic(1e-6, [], order)(1) - synthetic(1e-6, [], order)(2)).max()
+    )
+    assert choice.error == m * gap / (2**order - 1) + 2 * rounding  # to the last bit
+    assert choice.state is not None
+    assert float(choice.state[0, 0].real) == 1.0 + 1e-6 / 2**order
+    without = control(1e-6, 5e-7, calls, start=1, order=order, rounding=rounding, smallest=smallest)
+    assert without.pair != (1, 2)  # 0.1.0 walks on to the next pair
+    assert not without.fine_at_one
+
+
+@pytest.mark.parametrize("order", [2, 4])
+def test_fine_at_one_changes_nothing_else(order: int) -> None:
+    m = _split.FINE_AT_ONE[order]
+    cases = [
+        (1e-6, 1e-5, {}),  # the coarse run meets tol: it's kept, as in 0.1.0
+        (1e-6, 1e-9, {}),  # the fine run misses with the margin too: 0.1.0's next pair
+        (0.2, 1e-3, {}),  # an untrusted pair (the coarse run's estimate above ASYMPTOTIC)
+        (1e-6, 2e-7, {"start": 4}),  # a pair other than (1, 2)
+        (1e-6, 2e-7, {"start": 1, "least": 2}),  # a pair other than (1, 2)
+        (1e-6, 2e-7, {"cap": 1}),  # capped before it runs
+    ]
+    for scale, tol, kw in cases:
+        options = {"start": 1, "order": order, "rounding": 1e-12, **kw}
+        calls: list[int] = []
+        got = control(scale, tol, calls, fine_at_one=m, **options)  # type: ignore[arg-type]
+        plain: list[int] = []
+        want = control(scale, tol, plain, **options)  # type: ignore[arg-type]
+        assert calls == plain, (scale, tol, kw)
+        assert not got.fine_at_one
+        assert (got.n_sub, got.error, got.pair, got.meets, got.capped) == (
+            want.n_sub,
+            want.error,
+            want.pair,
+            want.meets,
+            want.capped,
+        )
+        if want.state is not None:
+            assert got.state is not None
+            assert torch.equal(got.state, want.state)
+    assert _split.FINE_AT_ONE == {2: 1.35, 4: 1.71}  # the frozen margins (contracts, S19)

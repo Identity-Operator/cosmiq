@@ -926,6 +926,11 @@ def control(
       fine run. When neither run of the settled pair meets tol, the one with the smaller
       estimate is kept, and `meets` is False.
     - **`cap`:** a run beyond `cap` substeps isn't started: the choice comes back `capped`.
+    - **`fine_at_one`** (m, 0.2.0 C1-a; `FINE_AT_ONE` per order): when the trusted pair (1, 2)
+      reports no run that meets tol (it reports only its coarse run), its fine run's estimate
+      is m·‖ψ₁ - ψ₂‖/(2^p - 1) plus `rounding`·2; if that meets tol, the fine run is kept
+      (`Choice.fine_at_one`). Otherwise, and with None, the control goes on as above, so a
+      result whose coarse run met tol is unchanged, to the bit.
 
     Nothing is remembered between calls, so the answer depends only on the problem, `tol`,
     the method and the dtype."""
@@ -947,6 +952,11 @@ def control(
         if trusted and meeting:
             kept = min(meeting) if smallest else min(meeting, key=estimates.__getitem__)
             return _kept(kept, estimates, runs, (low, n), True, began)
+        if trusted and low == 1 and fine_at_one is not None:
+            # The pair (1, 2), whose coarse run missed: its fine run, with FINE_AT_ONE's margin.
+            fine = fine_at_one * gap / (ratio**p - 1) + rounding * n
+            if fine <= tol:
+                return _kept(n, {n: fine}, runs, (low, n), True, began, fine_at_one=True)
         if trusted:
             target, unreachable = _next(trunc, n, p, rounding, tol, max(2, least))
             if settle or (unreachable and target < math.ceil(REUSE * n)):
@@ -1012,9 +1022,11 @@ def _kept(
     pair: tuple[int, int],
     meets: bool,
     began: float,
+    *,
+    fine_at_one: bool = False,
 ) -> Choice:
     seconds = time.perf_counter() - began
-    return Choice(m, estimates[m], seconds, runs[m], pair, meets)
+    return Choice(m, estimates[m], seconds, runs[m], pair, meets, fine_at_one=fine_at_one)
 
 
 def drive_bound(
