@@ -1,5 +1,6 @@
 """`split`: the merged step sequence, its two torch backends, and the error control."""
 
+import itertools
 import math
 import re
 import subprocess
@@ -739,6 +740,31 @@ def base_inverse_ops(
     return [[m[c] for m in mats] for c in range(u.shape[1])]
 
 
+def stepwise(
+    steps: Steps, x: torch.Tensor, start: int, stop: int, *, cells: bool = False
+) -> torch.Tensor:
+    """0.1.0's `Steps.forward` (or, `cells`, its `Steps.cell` over every cell) on torch-kron:
+    a step at a time, each block's operands built per weight with `base_ops`."""
+    assert isinstance(steps.backend, KronBackend)
+    runner, size = steps.backend.runner(x), steps.block
+    built: dict[int, tuple[int, list[object]]] = {}
+    for j in range(start, stop):
+        cell, stage = j // steps.per_cell, j % steps.stages
+        weight, block = steps.weight[stage], cell // size
+        if weight not in built or built[weight][0] != block:
+            u = steps.u[weight, :, block * size : (block + 1) * size]
+            built[weight] = (block, base_ops(steps.backend.plan, u, steps.dtype))
+        op = built[weight][1][cell % size]
+        if cells:
+            first, last = j % steps.per_cell == 0, j % steps.per_cell == steps.per_cell - 1
+            runner.step(
+                op, steps.start if first else None, steps.end if last else steps.post[stage]
+            )
+        else:
+            runner.step(op, steps.start if j == 0 else None, steps.after(j))
+    return runner.state
+
+
 def flat_steps(
     atoms: int, cells: int, batch: int, n_sub: int, scheme: _split.Scheme, dtype: torch.dtype
 ) -> tuple[Steps, torch.Tensor]:
@@ -748,6 +774,64 @@ def flat_steps(
     phases = Phases.build(interaction_diagonal(p.positions, p.c6), tau, dtype, scheme)
     psi = torch.randn(batch, 1 << atoms, dtype=C128, generator=torch.Generator().manual_seed(3))
     return Steps(KronBackend(atoms), u, phases, n_sub, dtype, scheme), psi.to(dtype)
+
+
+@pytest.mark.parametrize("atoms", [2, 4, 7, 11])  # one, one, two and three groups
+@pytest.mark.parametrize("scheme", [_split.STRANG, _split.FOURTH], ids=["strang", "order4"])
+@pytest.mark.parametrize("n_sub", [1, 3])
+@pytest.mark.parametrize("dtype", [C128, C64])
+def test_the_flat_forward_is_the_step_by_step_one_bitwise(
+    monkeypatch: pytest.MonkeyPatch,
+    atoms: int,
+    scheme: _split.Scheme,
+    n_sub: int,
+    dtype: torch.dtype,
+) -> None:
+    monkeypatch.setattr(_split, "BLOCK", 2)  # blocks end inside the run, and inside a range
+    steps, psi = flat_steps(atoms, 5, 2, n_sub, scheme, dtype)
+    expected = stepwise(steps, psi.clone(), 0, steps.count)
+    whole = steps.forward(psi.clone(), 0, steps.count)
+    assert torch.equal(whole, expected)
+    # Resumed anywhere: mid-cell, at a cell's edge, mid-block, and the last step alone.
+    per_cell = steps.per_cell
+    for cuts in ((1, per_cell + 2), (per_cell, 3 * per_cell + 1), (steps.count - 1,)):
+        x = psi.clone()
+        edges = (0, *cuts, steps.count)
+        for a, b in itertools.pairwise(edges):
+            x = steps.forward(x, a, b)
+        assert torch.equal(x, expected), cuts
+    piece = stepwise(steps, psi.clone(), 0, per_cell + 2)
+    assert torch.equal(steps.forward(psi.clone(), 0, per_cell + 2), piece)
+
+
+@pytest.mark.parametrize("atoms", [3, 7])
+@pytest.mark.parametrize("scheme", [_split.STRANG, _split.FOURTH], ids=["strang", "order4"])
+@pytest.mark.parametrize("n_sub", [1, 2])
+def test_a_cell_alone_is_its_steps_bitwise(atoms: int, scheme: _split.Scheme, n_sub: int) -> None:
+    steps, psi = flat_steps(atoms, 4, 1, n_sub, scheme, C128)
+    expected = stepwise(steps, psi.clone(), 0, steps.count, cells=True)
+    runner = steps.backend.runner(psi.clone())
+    for cell in range(steps.n_cells):
+        steps.cell(runner, cell)
+    assert torch.equal(runner.state, expected)
+
+
+def test_a_one_step_run_has_both_its_phases() -> None:
+    steps, psi = flat_steps(3, 1, 1, 1, _split.STRANG, C128)
+    assert steps.count == 1
+    expected = stepwise(steps, psi.clone(), 0, 1)
+    assert torch.equal(steps.forward(psi.clone(), 0, 1), expected)
+    runner = steps.backend.runner(psi.clone())
+    steps.cell(runner, 0)
+    assert torch.equal(runner.state, expected)
+    # torch-ref's runner takes `Runner.layers` as written: the first phase alone, then the step.
+    ref = Steps(RefBackend(3), steps.u, steps.phases, 1, C128)
+    by_step = ref.backend.runner(psi.clone())
+    by_step.step(ref.op(0, 0), ref.start, ref.end)
+    assert torch.equal(ref.forward(psi.clone(), 0, 1), by_step.state)
+    runner = ref.backend.runner(psi.clone())
+    ref.cell(runner, 0)
+    assert torch.equal(runner.state, by_step.state)
 
 
 @pytest.mark.parametrize("atoms", [1, 2, 5, 6, 10, 13, 14])

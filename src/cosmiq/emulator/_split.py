@@ -26,7 +26,7 @@ import itertools
 import math
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -314,6 +314,17 @@ class Runner(ABC):
     def step(self, op: object, pre: torch.Tensor | None, post: torch.Tensor) -> None:
         """state ← post · layer · [pre ·] state."""
 
+    def layers(
+        self, steps: Iterable[tuple[object, torch.Tensor]], pre: torch.Tensor | None
+    ) -> None:
+        """`step` for each (op, post) in turn, with `pre` before the first (and, with no
+        steps, alone)."""
+        for op, post in steps:
+            self.step(op, pre, post)
+            pre = None
+        if pre is not None:
+            self.state.mul_(pre)
+
 
 class BackRunner(ABC):
     """The backward sweep's pair [2, B, D], (ψ̄, λ): the rebuilt state conjugated, so that
@@ -561,6 +572,11 @@ class _KronRunner(Runner):
         self.cyclic.apply(_tensors(op))
         self.cyclic.state.mul_(post)
 
+    def layers(
+        self, steps: Iterable[tuple[object, torch.Tensor]], pre: torch.Tensor | None
+    ) -> None:
+        self.cyclic.layers(cast(Iterable[tuple[Sequence[torch.Tensor], torch.Tensor]], steps), pre)
+
 
 class _KronBackRunner(BackRunner):
     def __init__(self, pair: torch.Tensor, plan: list[tuple[int, int]]) -> None:
@@ -703,6 +719,8 @@ class Steps:
         self.post = [self.phases[c] for c in self.post_weights]
         scheme = self.scheme
         self.start, self.end = self.phases[scheme.phases[0]], self.phases[scheme.phases[-1]]
+        self._substep = list(zip(self.weight, self.post, strict=True))
+        """One substep's (rotation weight, following phase), stage by stage."""
 
     def pack(self) -> list[torch.Tensor]:
         """u and the phase arrays, which the steps then let go of (`release`): a gradient run
@@ -713,7 +731,7 @@ class Steps:
 
     def release(self) -> None:
         """Drop u, the phases and the operands built from them."""
-        del self.u, self.phases, self.post, self.start, self.end
+        del self.u, self.phases, self.post, self.start, self.end, self._substep
         self._blocks.clear()
 
     def op(self, cell: int, weight: int, *, inverse: bool = False) -> object:
@@ -750,32 +768,75 @@ class Steps:
         keep: Callable[[int, torch.Tensor], None] | None = None,
     ) -> torch.Tensor:
         """Steps [start, stop) on x, which the caller hands over (it's overwritten). Step 0
-        starts with the first phase. `keep(j, state)` sees the state after each step."""
+        starts with the first phase. `keep(j, state)` sees the state after each step.
+
+        Without `keep` the steps go to the runner (`Runner.layers`) a block of whole cells at a
+        time, the block's operand lists fetched once, and a part of a cell (or the run's last
+        cell) on its own (0.2.0 C1-d): the same ops on the same tensors in the same order as
+        step by step. No step sequence outlives its call, so a block's operands are let go of
+        before the next block is built."""
         runner = self.backend.runner(x)
-        for j in range(start, stop):
-            stage = j % self.stages
-            op = self.op(j // self.per_cell, self.weight[stage])
-            runner.step(op, self.start if j == 0 else None, self.after(j))
-            # No reference to a block outlives its step, so a block (every weight's, in one
-            # buffer) is let go of before the next one is built.
-            del op
-            if keep is not None:
+        if keep is not None:
+            for j in range(start, stop):
+                stage = j % self.stages
+                op = self.op(j // self.per_cell, self.weight[stage])
+                runner.step(op, self.start if j == 0 else None, self.after(j))
+                del op  # so a block is let go of before the next one is built
                 keep(j, runner.state)
+            return runner.state
+        per_cell, size, j = self.per_cell, self.block, start
+        while j < stop:
+            cell, first = divmod(j, per_cell)
+            pre = self.start if j == 0 else None
+            # Cells [cell, whole) run whole: within this block, before stop, and not the last.
+            whole = min((cell // size + 1) * size, stop // per_cell, self.n_cells - 1)
+            if first == 0 and whole > cell:
+                runner.layers(self._cells(cell, whole), pre)
+                j = whole * per_cell
+                continue
+            last = min(per_cell, stop - cell * per_cell)  # steps [first, last) of this cell
+            if cell * per_cell + last == self.count:  # the run's last step: its own phase
+                runner.layers(self._layers(cell, first, last - 1), pre)
+                runner.layers(self._layers(cell, last - 1, last, self.end), None)
+            else:
+                runner.layers(self._layers(cell, first, last), pre)
+            j = cell * per_cell + last
         return runner.state
+
+    def _cells(self, first: int, last: int) -> Iterator[tuple[object, torch.Tensor]]:
+        """The steps of the whole cells [first, last), all in one block, as (operand,
+        following phase): the block's operands per weight fetched once."""
+        base = first - first % self.block
+        rows: list[list[object]] = []
+        for w in range(len(self.u)):
+            self.op(first, w)
+            rows.append(self._blocks[False, w][1][first - base : last - base])
+        substep, n_sub = self._substep, self.n_sub
+        cells = ([(ops[w], p) for w, p in substep] for ops in zip(*rows, strict=True))
+        if n_sub == 1:
+            return itertools.chain.from_iterable(cells)
+        repeated = (itertools.chain.from_iterable(itertools.repeat(c, n_sub)) for c in cells)
+        return itertools.chain.from_iterable(repeated)
+
+    def _layers(
+        self, cell: int, first: int, last: int, post: torch.Tensor | None = None
+    ) -> Iterator[tuple[object, torch.Tensor]]:
+        """Steps [first, last) of cell `cell` as (operand, following phase), its operands
+        fetched once per weight; with `post`, every step is followed by that phase instead."""
+        stages = self.stages
+        weights = {self.weight[s % stages] for s in range(first, min(last, first + stages))}
+        ops = {w: self.op(cell, w) for w in sorted(weights)}
+        substep = [(ops.get(w), p if post is None else post) for w, p in self._substep]
+        steps = itertools.chain.from_iterable(itertools.repeat(substep, self.n_sub))
+        return itertools.islice(steps, first, last)
 
     def cell(self, runner: Runner, cell: int) -> None:
         """Cell `cell`'s steps on `runner`, whole: its first phase before them and its last
         after, merged with neither neighbour, so a callback may act between cells
         (`integrate_cells`)."""
-        first = cell * self.per_cell
-        last = first + self.per_cell - 1
-        for j in range(first, last + 1):
-            stage = j % self.stages
-            op = self.op(cell, self.weight[stage])
-            runner.step(
-                op, self.start if j == first else None, self.end if j == last else self.post[stage]
-            )
-            del op  # as in `forward`
+        last = self.per_cell - 1
+        runner.layers(self._layers(cell, 0, last), self.start if last else None)
+        runner.layers(self._layers(cell, last, last + 1, self.end), None if last else self.start)
 
 
 def block_cells(backend: Backend, batch: int) -> int:

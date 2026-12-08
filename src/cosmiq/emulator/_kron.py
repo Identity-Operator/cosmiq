@@ -16,7 +16,7 @@ sweep carries ψ̄, the conjugated state, so that GEMM has no conjugate operand 
 """
 
 import functools
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from typing import Protocol
 
 import torch
@@ -168,6 +168,42 @@ class Cyclic:
                 self.reductions[self.current][t].into(acc[g])
             torch.bmm(mats[g], src, out=dst)
         self.current ^= self.flips
+
+    def layers(
+        self,
+        steps: Iterable[tuple[Sequence[torch.Tensor], torch.Tensor]],
+        pre: torch.Tensor | None = None,
+    ) -> None:
+        """For each (mats, post) in turn, `apply(mats)` and then state ← post·state; with
+        `pre`, state ← pre·state first. The same kernels on the same buffers in the same order
+        as those calls (0.2.0 C1-d), in one loop, with one and two groups written out."""
+        bmm, buffers, cur = torch.bmm, self.buffers, self.current
+        if pre is not None:
+            buffers[cur].mul_(pre)
+        plans = self.gemms
+        if len(plans[0]) == 1:  # one group: the buffers alternate
+            (_, src0, dst0), (_, src1, dst1) = plans[0][0], plans[1][0]
+            sources, targets = (src0, src1), (dst0, dst1)
+            phased = (buffers[1].mul_, buffers[0].mul_)
+            for mats, post in steps:
+                bmm(mats[0], sources[cur], out=targets[cur])
+                phased[cur](post)
+                cur ^= 1
+        elif len(plans[0]) == 2:  # two groups: back in the same buffer after each layer
+            (g1, src1, dst1), (g2, src2, dst2) = plans[cur]
+            phase = buffers[cur].mul_
+            for mats, post in steps:
+                bmm(mats[g1], src1, out=dst1)
+                bmm(mats[g2], src2, out=dst2)
+                phase(post)
+        else:
+            flips = self.flips
+            for mats, post in steps:
+                for g, src, dst in plans[cur]:
+                    bmm(mats[g], src, out=dst)
+                cur ^= flips
+                buffers[cur].mul_(post)
+        self.current = cur
 
 
 class _Reduction:
