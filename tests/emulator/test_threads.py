@@ -263,13 +263,16 @@ def test_a_torch_or_cuda_call_during_a_held_count_doesnt_join(pool: _Pool) -> No
 
 
 def test_overlapping_calls_restore_after_an_exception(pool: _Pool) -> None:
-    with (
-        pytest.raises(RuntimeError, match="inner"),
-        _threads.applied(2, 1, "auto", CPU),
-        _threads.applied(2, 1, 6, CPU) as note,
-    ):
-        assert (note, pool.count, _threads._Held.depth) == (None, 1, 2)
-        raise RuntimeError("inner")
+    seen: list[tuple[str | None, int, int]] = []
+
+    def inner() -> None:
+        with _threads.applied(2, 1, "auto", CPU), _threads.applied(2, 1, 6, CPU) as note:
+            seen.append((note, pool.count, _threads._Held.depth))
+            raise RuntimeError("inner")
+
+    with pytest.raises(RuntimeError, match="inner"):
+        inner()
+    assert seen == [(None, 1, 2)]
     assert (pool.count, _threads._Held.depth) == (23, 0)
 
 
