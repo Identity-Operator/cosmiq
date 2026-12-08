@@ -250,7 +250,12 @@ def test_overlapping_calls_from_two_threads_leave_no_count_set(pool: _Pool) -> N
 
 def test_a_torch_or_cuda_call_during_a_held_count_doesnt_join(pool: _Pool) -> None:
     with _threads.applied(2, 1, "auto", CPU):
-        for setting, device in (("torch", CPU), ("auto", CUDA), (4, CUDA)):
+        cases: tuple[tuple[Literal["auto", "torch"] | int, torch.device], ...] = (
+            ("torch", CPU),
+            ("auto", CUDA),
+            (4, CUDA),
+        )
+        for setting, device in cases:
             with _threads.applied(2, 1, setting, device) as note:
                 assert (note, pool.count, _threads._Held.depth) == (None, 1, 1)
         assert pool.count == 1
@@ -258,11 +263,13 @@ def test_a_torch_or_cuda_call_during_a_held_count_doesnt_join(pool: _Pool) -> No
 
 
 def test_overlapping_calls_restore_after_an_exception(pool: _Pool) -> None:
-    with pytest.raises(RuntimeError, match="inner"):
-        with _threads.applied(2, 1, "auto", CPU):
-            with _threads.applied(2, 1, 6, CPU) as note:
-                assert (note, pool.count, _threads._Held.depth) == (None, 1, 2)
-                raise RuntimeError("inner")
+    with (
+        pytest.raises(RuntimeError, match="inner"),
+        _threads.applied(2, 1, "auto", CPU),
+        _threads.applied(2, 1, 6, CPU) as note,
+    ):
+        assert (note, pool.count, _threads._Held.depth) == (None, 1, 2)
+        raise RuntimeError("inner")
     assert (pool.count, _threads._Held.depth) == (23, 0)
 
 

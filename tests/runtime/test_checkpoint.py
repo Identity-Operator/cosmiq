@@ -8,6 +8,7 @@ import enum
 import gc
 import hashlib
 import io
+import itertools
 import json
 import math
 import random
@@ -518,7 +519,7 @@ def linear(times: list[list[float]]) -> None:
     restated as linear scaling from a ¼-MiB file to the 1-MiB file, under the same factor as
     rule (c); a quadratic decoder still breaks both, whatever the host's speed."""
     least = [min(t) for t in times]
-    for small, large in zip(least, least[1:], strict=False):
+    for small, large in itertools.pairwise(least):
         assert large <= LINEAR * small, times
 
 
