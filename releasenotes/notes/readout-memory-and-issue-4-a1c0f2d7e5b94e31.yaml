@@ -1,0 +1,31 @@
+---
+fixes:
+  - |
+    ``density()`` and ``correlation()`` no longer build the whole :math:`[2^N, N]` float64 bit
+    table (about 27 GiB at 27 atoms) before reducing. Each block of bits is made, used and
+    freed, in the forward pass and again in the backward pass, so their memory no longer grows
+    with :math:`N \cdot 2^N`. The arithmetic is 0.1.0's (the same blocks, expressions and order):
+    values and gradients are bitwise equal to 0.1.0's, checked against 0.1.0's code at 1 to 12
+    atoms on torch 2.5.1, 2.8.0, 2.14.1 and 2.15.0. Second derivatives through them work.
+  - |
+    The emulator's memory check now counts what the readout holds: the bit blocks; with a
+    gradient, the cotangent of :math:`|\psi|^2` from ``density()`` and ``correlation()``; the
+    readout map's per-site arrays when ``spam.false_positive`` or ``spam.false_negative``
+    requires grad and the read distribution is asked for (``probabilities()``, ``projector``,
+    ``diagonal``); and a ``diagonal``'s weights. A run that doesn't fit is refused with
+    ``ENG_MEMORY`` instead of running out of memory.
+  - |
+    ``diagonal(fn)``: the function of the bits is now called after the memory check, which
+    counts its :math:`[2^N, N]` int64 table and refuses the run with ``ENG_MEMORY`` when it
+    doesn't fit (the function is then never called). It still receives the whole table, once
+    per run. ``Observable.bind`` no longer calls it; a direct evaluation calls it first.
+  - |
+    Issue #4: ``method="density_matrix"``'s memory estimate with a gradient was 16,635,736 bytes
+    under the measured peak at 11 atoms on torch 2.5.1 and 2.8.0. The missing array is a quarter
+    of a density-matrix row, live in the backward pass at a loss on those versions; the estimate
+    now counts it. Measured at that cell: torch 2.5.1 and 2.8.0, peak 1,694,577,688 bytes,
+    estimate 1,694,719,168; torch 2.14.1 and 2.15.0, peak 1,677,800,536 bytes, the same
+    estimate. Intel macOS's torch 2.2 is not measured.
+  - |
+    ``import cosmiq.emulator`` no longer imports ``torch.utils.checkpoint`` from the emulator's
+    front end; it's imported when a run is checkpointed.
