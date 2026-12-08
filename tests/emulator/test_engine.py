@@ -798,6 +798,7 @@ def test_order_4_falls_back_to_strang_when_only_strang_fits(
 ) -> None:
     p = chain(3, cells=10)
     assert evolve(p, EngineOptions(tol=1e-9)).info.order == 4  # order 4's ground
+    exact = evolve(p, EngineOptions(method="dense")).state  # before the budget shrinks
     fourth = _engine._need(p, "split", "torch-kron", C128, False, _split.FOURTH)
     strang = _engine._need(p, "split", "torch-kron", C128, False)
     assert strang < fourth
@@ -808,7 +809,6 @@ def test_order_4_falls_back_to_strang_when_only_strang_fits(
     info = evolution.info
     assert info.order == 2
     assert any(n.startswith("order 2 (Strang): order 4 would need about") for n in info.notes)
-    exact = evolve(p, EngineOptions(method="dense")).state
     assert info.error_estimate is not None
     assert float((evolution.state - exact).norm(dim=-1).max()) <= info.error_estimate <= 1e-9
     monkeypatch.setattr(_memory, "default_max_memory", lambda device: strang - 1)
