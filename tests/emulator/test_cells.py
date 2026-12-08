@@ -302,13 +302,16 @@ FORWARD_TOL = 1e-6
 def test_forward_within_tol_of_the_continuous_pulse(case: str) -> None:
     """Contracts §5: within tol of the continuous-pulse proxy, `method="dense"` on midpoint
     cells at dt/64, per batch row (‖ψ - ψ_proxy‖₂, the norm tol bounds). Midpoint cells at dt
-    miss it by more than 10·tol, so the rule tells the two apart."""
+    miss it by more than 10·tol, so the rule tells the two apart. `method="split"` named: the
+    run's tol is split's error control (since 0.2.0, auto runs dense at N <= N_DENSE, B2)."""
     s = FORWARD[case]()
     proxy = Emulator(method="dense").run(s, spec=REF, dt=DT / 64, keep_state=True).state
-    cf4 = Emulator(precision="double", tol=FORWARD_TOL, cells="cf4").run(
+    cf4 = Emulator(method="split", precision="double", tol=FORWARD_TOL, cells="cf4").run(
         s, spec=REF, keep_state=True
     )
-    plain = Emulator(precision="double", tol=FORWARD_TOL).run(s, spec=REF, keep_state=True)
+    plain = Emulator(method="split", precision="double", tol=FORWARD_TOL).run(
+        s, spec=REF, keep_state=True
+    )
     assert proxy is not None
     assert cf4.state is not None
     assert plain.state is not None
@@ -466,7 +469,8 @@ atoms, batch, cells, gradient = cfg["atoms"], cfg["batch"], cfg["cells"], cfg["g
 grad = gradient != "none"
 duration = round(cells * 0.004, 9)
 register = cq.Register.chain(atoms, 7.0)
-options = EngineOptions(method="split", gradient=gradient, tol=1e-6, cells="cf4")
+method = cfg.get("method", "split")
+options = EngineOptions(method=method, gradient=gradient, tol=1e-6, cells="cf4")
 
 
 def problem(atoms, register):
@@ -512,31 +516,73 @@ front = _engine.memory_estimate(
     atoms, batch, shared_positions=True, requires_grad=grad, options=options,
     device=torch.device("cpu"), n_cells=cells,
 )
+dense = _engine._need(p, "dense", "", torch.complex128, grad)  # routing's own check
 print(json.dumps({
     "measured": top,
     "estimate": front - _memory.OVERHEAD,
+    "dense": dense - _memory.OVERHEAD,
     "sub_cells": p.n_cells,
     "mode": evolution.info.gradient_mode,
+    "method": evolution.info.method,
 }))
 """
 
 
+def probe(cfg: dict[str, Any]) -> dict[str, Any]:
+    """PROBE's row for `cfg`, in a fresh single-threaded interpreter."""
+    env = {**os.environ, "OMP_NUM_THREADS": "1"}
+    done = subprocess.run(  # noqa: S603 (our own interpreter and code)
+        [sys.executable, "-c", PROBE, json.dumps(cfg)],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=600,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    result: dict[str, Any] = json.loads(done.stdout.strip().splitlines()[-1])
+    print(cfg, result)
+    return result
+
+
 @pytest.mark.parametrize("atoms", [8, 10])
 def test_the_memory_estimate_bounds_the_measured_peak_under_cf4(atoms: int) -> None:
-    env = {**os.environ, "OMP_NUM_THREADS": "1"}
     for gradient in ("adjoint", "checkpoint", "none"):
         cfg = {"atoms": atoms, "batch": 2, "cells": 100, "gradient": gradient}
-        done = subprocess.run(  # noqa: S603 (our own interpreter and code)
-            [sys.executable, "-c", PROBE, json.dumps(cfg)],
-            capture_output=True,
-            text=True,
-            env=env,
-            timeout=600,
-            check=False,
-        )
-        assert done.returncode == 0, done.stderr
-        result = json.loads(done.stdout.strip().splitlines()[-1])
-        print(cfg, result)
+        result = probe(cfg)
         assert result["sub_cells"] == 200
+        assert result["method"] == "split"
         assert result["mode"] == (None if gradient == "none" else gradient)
         assert 0 < result["measured"] <= result["estimate"], (cfg, result)
+
+
+# --- cf4 under method="auto" at N <= N_DENSE: routed to dense (0.2.0 B2; code audit m8) -------
+
+
+def test_cf4_at_three_atoms_on_auto_runs_dense_on_the_sub_cells() -> None:
+    """method="auto" at N = 3 runs dense on the 2·n_t sub-cells: the very state of
+    method="dense" under cf4, the routing note and the cf4 note, and no estimate."""
+    s = schedule(
+        cq.pwl([0.0, 0.04, 0.1, 0.16, 0.2], [0.0, 12.0, 8.0, 12.0, 0.0]),
+        cq.pwl([0.0, 0.08, 0.2], [-15.0, 5.0, 15.0]),
+        atoms=3,
+    )
+    routed = Emulator(cells="cf4").run(s, spec=REF, keep_state=True)
+    dense = Emulator(method="dense", cells="cf4").run(s, spec=REF, keep_state=True)
+    assert routed.state is not None
+    assert dense.state is not None
+    assert torch.equal(routed.state, dense.state)
+    (info,) = routed.report.engines
+    assert (info.method, info.error_estimate) == ("dense", None)
+    assert any(note.startswith("method auto: dense (N <= 4") for note in info.notes)
+    assert _api.CF4_NOTE in routed.report.notes
+    assert (routed.report.dt, routed.report.n_cells) == (DT, 50)
+
+
+@pytest.mark.parametrize("gradient", ["auto", "none"])
+def test_cf4_routed_to_dense_stays_within_dense_s_need(gradient: str) -> None:
+    """The routed run's measured peak, against `_engine._need`'s dense figure for the sub-cell
+    problem: the figure routing checks against max_memory (`_engine._routed`)."""
+    result = probe({"atoms": 3, "batch": 2, "cells": 100, "gradient": gradient, "method": "auto"})
+    assert (result["method"], result["sub_cells"], result["mode"]) == ("dense", 200, None)
+    assert 0 < result["measured"] <= result["dense"], result

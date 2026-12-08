@@ -21,7 +21,6 @@ import torch
 
 import cosmiq as cq
 from cosmiq import FormatError, UnverifiedWarning
-from cosmiq._deprecation import CosmiqDeprecationWarning
 from cosmiq._errors import STRICT, Accepted, Checks, FormatRefusal, Hit, Refused
 from cosmiq.devices import get
 from cosmiq.emulator import (
@@ -797,12 +796,17 @@ def engine_calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return calls
 
 
+ABOVE_TOL = r".*the result isn't shown to meet tol"
+"""`_engine._warn_above`'s text: an estimate above tol."""
+
+
 def runs_without_a_hit(emulator: Emulator, schedule: cq.Schedule) -> Any:
     """A strict run that meets no ENG_TOL_SINGLE: verified, nothing bypassed. Its estimate may
     still miss tol (a path's κ is at least the floor's), which the engine's 0.1.1 warning says;
-    that warning is agent 3's (`_engine._warn_above`), so it is ignored here."""
+    that warning is `_engine._warn_above`'s UserWarning (0.2.0; a CosmiqDeprecationWarning in
+    0.1.1), so it alone is ignored here, by its text."""
     with warnings.catch_warnings():
-        warnings.simplefilter("ignore", CosmiqDeprecationWarning)
+        warnings.filterwarnings("ignore", ABOVE_TOL, UserWarning)
         result = emulator.run(schedule, spec=REF, observables=[density()])
     assert (result.report.verified, result.report.bypassed) == (True, ())
     return result
@@ -827,8 +831,9 @@ def test_eng_tol_single_refuses_before_any_engine_work(engine_calls: list[str]) 
 def test_eng_tol_single_is_bypassed_warned_and_reported() -> None:
     emulator = Emulator(precision="single", method="split", tol=2e-6, unverified=REASON)
     with warnings.catch_warnings():
-        # The engine's 0.1.1 warning for an estimate above tol (agent 3's), beside the hatch's.
-        warnings.simplefilter("ignore", CosmiqDeprecationWarning)
+        # The engine's warning for an estimate above tol (`_warn_above`'s UserWarning), beside
+        # the hatch's UnverifiedWarning (also a UserWarning, so matched by text, not category).
+        warnings.filterwarnings("ignore", ABOVE_TOL, UserWarning)
         result, warning = bypassed(
             lambda: emulator.run(lasting(2, 0.8), spec=REF, observables=[density()]),
             "ENG_TOL_SINGLE",

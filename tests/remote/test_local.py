@@ -101,7 +101,9 @@ def test_backward_through_local_is_local_autograd(drive: str, gradient: str) -> 
     program = make(3, drive)
     inputs = (torch.tensor([1.0, 0.75], dtype=F64),)
     observables = [density(), projector(["101", "010"], name="p")]
-    emulator = Emulator(precision="double", tol=1e-9)
+    # method="split" named: the adjoint's report is what this checks, and since 0.2.0 auto runs
+    # dense at N <= N_DENSE on the CPU (B2).
+    emulator = Emulator(method="split", precision="double", tol=1e-9)
     loss_of(emulator.run(program(*inputs), observables=observables)).backward()  # type: ignore[no-untyped-call,unused-ignore]
     want = grads(program)
     box = local(emulator=emulator)

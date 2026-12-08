@@ -26,6 +26,9 @@ WEIGHTS = torch.tensor([1.0, -0.5], dtype=F64)
 # tol well below the comparisons' rtol: the default tol bounds the state's error, not the
 # gradient's, so a gradient checked to 1e-6 needs a tighter run.
 EXACT = Emulator(precision="double", tol=1e-9, observable=density())
+SPLIT = Emulator(method="split", precision="double", tol=1e-9, observable=density())
+"""EXACT on split, where the adjoint and its certificate run: since 0.2.0 `method="auto"` runs
+dense at N <= N_DENSE on the CPU (B2), whose gradient is plain autograd."""
 
 
 class Pulse(cq.AnalogProgram):
@@ -89,13 +92,22 @@ def within(g: GradientEstimate, reference: dict[str, torch.Tensor], bias: float)
 
 def test_auto_is_the_adjoint_and_matches_autograd() -> None:
     program = pulse()
-    g = estimate(program, weighted, emulator=EXACT)
+    g = estimate(program, weighted, emulator=SPLIT)
     assert (g.method, g.stderr, g.shots, g.evaluations) == ("adjoint", None, 0, 1)
     assert set(g.value) == {"omega.raw", "delta"}
     assert g.value["delta"].shape == (2,)
     assert g.value["omega.raw"].shape == ()
     assert all(v.dtype == F64 for v in g.value.values())
     close(g, autograd(program))
+    # On method="auto" two atoms run dense (0.2.0 B2): plain autograd, the same gradient.
+    routed = estimate(program, weighted, emulator=EXACT)
+    assert (routed.method, routed.stderr, routed.shots, routed.evaluations) == (
+        "autograd",
+        None,
+        0,
+        1,
+    )
+    close(routed, autograd(program))
 
 
 def test_the_exact_methods_run_a_copy_of_the_emulator() -> None:
@@ -119,7 +131,7 @@ def test_auto_falls_back_to_checkpointing_when_the_certificate_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     program = pulse()
-    reference = estimate(program, weighted, method="checkpoint", emulator=EXACT)
+    reference = estimate(program, weighted, method="checkpoint", emulator=SPLIT)
     seen: list[EmulationResult] = []
 
     def recording(result: EmulationResult) -> torch.Tensor:
@@ -127,11 +139,11 @@ def test_auto_falls_back_to_checkpointing_when_the_certificate_fails(
         return weighted(result)
 
     monkeypatch.setattr(_engine, "certificate_limit", lambda dtype: -1.0)  # every one fails
-    fallback = estimate(program, recording, emulator=EXACT)
+    fallback = estimate(program, recording, emulator=SPLIT)
     assert fallback.method == "checkpoint"  # the mode the engine took, not "auto"
     close(fallback, dict(reference.value), rtol=1e-9, atol=1e-12)
     assert any("recomputed by checkpointing" in note for note in seen[0].report.all_notes)
-    strict = estimate(program, recording, method="adjoint", emulator=EXACT)
+    strict = estimate(program, recording, method="adjoint", emulator=SPLIT)
     assert strict.method == "adjoint"  # explicit methods are strict: no fallback
     assert any("keeps the adjoint's gradient" in note for note in seen[1].report.all_notes)
 
@@ -218,7 +230,7 @@ def test_seeds_reproduce_and_every_run_draws_its_own() -> None:
 def test_noise_reaches_every_method() -> None:
     program = pulse()
     noisy = estimate(program, weighted, emulator=EXACT, noise="device", seed=3)
-    assert noisy.method == "adjoint"
+    assert noisy.method == "autograd"  # two atoms on method="auto": dense (0.2.0 B2)
     g = estimate(
         program,
         weighted,

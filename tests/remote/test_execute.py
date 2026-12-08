@@ -136,7 +136,10 @@ def test_the_jacobian_takes_one_reverse_pass_per_output(monkeypatch: pytest.Monk
     with torch.no_grad():
         schedule_ = program(torch.tensor([1.0, 0.7], dtype=F64))
     observables = [density(), projector("101", name="p")]
-    doc = job(schedule=schedule_, observables=observables)
+    # method="split" named: the adjoint's report is checked below, and since 0.2.0 auto runs
+    # dense at N <= N_DENSE on the CPU (B2).
+    split = Emulator(method="split", precision="double")
+    doc = job(schedule=schedule_, observables=observables, emulator=split)
     doc["gradient"] = {"kind": "jacobian"}
     calls = []
     grad = torch.autograd.grad
@@ -162,9 +165,9 @@ def test_the_jacobian_takes_one_reverse_pass_per_output(monkeypatch: pytest.Monk
         cotangent = torch.zeros(2, 3, dtype=F64)
         cotangent[:, o] = 1.0
         zeros = torch.zeros(2, dtype=F64)
-        want = DOUBLE.vjp(data, observables, {"density": cotangent, "p": zeros})
+        want = split.vjp(data, observables, {"density": cotangent, "p": zeros})
         assert np.array_equal(d_density[:, o], want.numpy())
-    want = DOUBLE.vjp(
+    want = split.vjp(
         data, observables, {"density": torch.zeros(2, 3, dtype=F64), "p": torch.ones(2, dtype=F64)}
     )
     assert np.array_equal(d_p, want.numpy())

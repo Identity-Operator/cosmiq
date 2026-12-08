@@ -667,7 +667,8 @@ def test_a_gradient_run_in_chunks_is_checkpointed(monkeypatch: pytest.MonkeyPatc
     assert len(result.report.engines) == 2
     # On split, each chunk's certificate arrives with the backward pass: the engine fills in
     # the first forward's EngineInfo, which the report keeps through the recomputation.
-    split = Emulator(max_memory=GIB // 2).run(prog(X), observables=[density()])
+    # (method="split" named: since 0.2.0 auto runs dense at N <= N_DENSE on the CPU, B2.)
+    split = Emulator(method="split", max_memory=GIB // 2).run(prog(X), observables=[density()])
     assert split.report.chunks == 2
     assert split.report.certificate is None
     torch.autograd.grad(split.expectations["density"].sum(), list(prog.parameters()))
@@ -701,7 +702,8 @@ def test_a_checkpointed_chunk_recomputes_with_its_first_forwards_steps(
 
     monkeypatch.setattr(_engine, "evolve", evolve_spy)
     monkeypatch.setattr(_split, "control", control_spy)
-    result = Emulator(max_memory=GIB // 2).run(prog(X), observables=[density()])
+    # method="split" named: since 0.2.0 auto runs dense at N <= N_DENSE on the CPU (B2).
+    result = Emulator(method="split", max_memory=GIB // 2).run(prog(X), observables=[density()])
     assert result.report.checkpointed
     assert result.report.chunks == 2
     assert [options.n_sub for _, options, _ in calls] == [None, None]
