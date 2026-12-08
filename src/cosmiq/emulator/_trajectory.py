@@ -35,7 +35,6 @@ from collections.abc import Callable
 from typing import cast
 
 import torch
-from torch.utils.checkpoint import checkpoint
 
 from cosmiq._errors import STRICT, Accepted, FormatError, Gate, refuse
 from cosmiq.emulator import _density, _kron, _split
@@ -96,6 +95,10 @@ def check(problem: Problem, gate: Accepted = STRICT) -> None:
 def replay(problem: Problem, info: EngineInfo) -> tuple[torch.Tensor, torch.Tensor]:
     """(ψ(T) [B, D], log p(record) [B] float64) of the record pass `info` reports, with
     autograd (the module docstring)."""
+    # Imported here, not at the top: torch.utils.checkpoint's import pulls in sympy (about
+    # 0.6 s on torch 2.5.1), which only a gradient run needs.
+    from torch.utils.checkpoint import checkpoint
+
     record = cast(Record, problem.record)  # `check` checked it
     scheme = _split.STRANG  # the record pass's, always (`_engine._order`)
     n_sub = int(info.n_sub or 1)

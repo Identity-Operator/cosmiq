@@ -40,7 +40,6 @@ from collections.abc import Callable
 from typing import Any
 
 import torch
-from torch.utils.checkpoint import checkpoint
 
 from cosmiq._errors import STRICT, Accepted, FormatError, Gate, refuse
 from cosmiq.emulator import _kron, _split
@@ -387,6 +386,10 @@ class Density:
 
     def tracked(self, n_sub: int) -> torch.Tensor:
         """rho(T) [B, D²] at n_sub substeps a cell, with autograd: each cell checkpointed."""
+        # Imported here, not at the top: torch.utils.checkpoint's import pulls in sympy (about
+        # 0.6 s on torch 2.5.1), which only a gradient run needs.
+        from torch.utils.checkpoint import checkpoint
+
         tau = self.problem.dt / n_sub
         u = self.u(tau, tracked=True)
         with torch.no_grad():
