@@ -257,7 +257,8 @@ def test_the_chosen_count_changes_no_result(eight: int, atoms: int, batch: int) 
     path = os.environ.get("COSMIQ_THREADS_OUT")
     if path:  # the box run's evidence
         with open(path, "a", encoding="utf-8") as sink:
-            row = {"atoms": atoms, "batch": batch, "threads": chosen, "torch": eight}
+            row: dict[str, Any] = {"atoms": atoms, "batch": batch, "threads": chosen}
+            row["torch"] = eight
             row |= {"bitwise": bool(torch.equal(auto.state, own.state)), "gap": gap}
             row["method"] = auto.info.method
             sink.write(json.dumps(row) + "\n")

@@ -166,7 +166,8 @@ def plateaus(p: Problem, length: int) -> Problem:
 def initial(atoms: int, batch: int, seed: int) -> torch.Tensor:
     g = torch.Generator().manual_seed(seed)
     psi = torch.randn(batch, 1 << atoms, generator=g, dtype=torch.complex128)
-    return psi / psi.norm(dim=-1, keepdim=True)
+    unit: torch.Tensor = psi / psi.norm(dim=-1, keepdim=True)
+    return unit
 
 
 CASES = [  # (atoms, cells, batch, per-row positions, an initial state, plateaus)
