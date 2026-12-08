@@ -10,7 +10,6 @@ from typing import Literal, cast
 
 import torch
 
-from cosmiq._deprecation import CosmiqDeprecationWarning
 from cosmiq._errors import STRICT, Accepted, FormatError, Gate, refuse
 from cosmiq.emulator import (
     _density,
@@ -156,8 +155,11 @@ def evolve(
             info = _info("dense", None, torch.complex128, start, device, notes)
             return _noted(Evolution(state, info), note)
         if options.method == "krylov":
-            return _noted(_krylov(problem, options, dtype, tol, budget, start, notes), note)
-        evolution = _split_or_krylov(problem, options, dtype, tol, grad, budget, start, notes)
+            evolution = _krylov(problem, options, dtype, tol, budget, start, notes, gate=gate)
+            return _noted(evolution, note)
+        evolution = _split_or_krylov(
+            problem, options, dtype, tol, grad, budget, start, notes, gate=gate
+        )
         return _noted(evolution, note)
 
 
@@ -356,7 +358,7 @@ def _evolve_density(
         )
         if not choice.meets:
             notes.append(_above(C128, n_sub * cells, "steps", choice.error, tol))
-            _warn_above(options, C128, n_sub * cells, "steps", choice.error, tol)
+            _warn_above(options, C128, n_sub * cells, "steps", choice.error, tol, gate)
         kept = next(r for r in reversed(runs) if r.n == n_sub)
         # A gradient run's kept probe isn't the result: its run of its own is, under autograd.
         seconds = choice.seconds - (0.0 if grad else kept.seconds)
@@ -437,9 +439,11 @@ def _split_or_krylov(
     notes: list[str],
     spent: float = 0.0,
     probes: tuple[Probe, ...] = (),
+    *,
+    gate: Accepted = STRICT,
 ) -> Evolution:
     """`spent` and `probes`: the error control's seconds and runs of an earlier attempt
-    (complex64, before double)."""
+    (complex64, before double). `gate`: `evolve`'s, for `_warn_above`."""
     atoms, device = problem.n_atoms, problem.omega.device
     estimator: _split.Backend = (
         _split.RefBackend(atoms) if options.backend == "torch-ref" else _split.KronBackend(atoms)
@@ -527,7 +531,9 @@ def _split_or_krylov(
             f" layers a cell > {limit}"
         )
         seconds = spent + choice.seconds
-        return _krylov(problem, options, dtype, tol, budget, start, notes, v, seconds, runs)
+        return _krylov(
+            problem, options, dtype, tol, budget, start, notes, v, seconds, runs, gate=gate
+        )
     # The kept run is a probe run: its own time is the forward's, not the error control's. An
     # open problem keeps none (its run is a separate one with damping and callback).
     kept = next(r for r in reversed(ours) if r.n == choice.n_sub)
@@ -556,17 +562,29 @@ def _split_or_krylov(
             and krylov
         ):
             notes.append(f"{why}; using krylov in {dtype_name(dtype)}")
-            return _krylov(problem, options, dtype, tol, budget, start, notes, v, spent_all, runs)
+            return _krylov(
+                problem, options, dtype, tol, budget, start, notes, v, spent_all, runs, gate=gate
+            )
         if (
             _to_double(options, dtype)
             and _need(problem, "split", estimator.name, C128, grad) <= budget.limit
         ):
             notes.append(f"{why}; using double")
             return _split_or_krylov(
-                problem, options, C128, tol, grad, budget, start, notes, spent_all, tuple(runs)
+                problem,
+                options,
+                C128,
+                tol,
+                grad,
+                budget,
+                start,
+                notes,
+                spent_all,
+                tuple(runs),
+                gate=gate,
             )
         notes.append(why)
-        _warn_above(options, dtype, layers * problem.n_cells, "steps", choice.error, tol)
+        _warn_above(options, dtype, layers * problem.n_cells, "steps", choice.error, tol, gate)
     if options.method == "auto":
         if grad:
             notes.append("method auto: split, since inputs require grad (n_sub uncapped)")
@@ -795,6 +813,8 @@ def _krylov(
     v: torch.Tensor | None = None,
     spent: float = 0.0,
     probes: Sequence[Probe] = (),
+    *,
+    gate: Accepted = STRICT,
 ) -> Evolution:
     _fits(problem, "krylov", "", dtype, False, budget.limit)
     if v is None:
@@ -805,9 +825,11 @@ def _krylov(
         why = _above(dtype, problem.n_cells, "cells", error, tol)
         if _to_double(options, dtype) and _need(problem, "krylov", "", C128, False) <= budget.limit:
             notes.append(f"{why}; using double")
-            return _krylov(problem, options, C128, tol, budget, start, notes, v, spent, probes)
+            return _krylov(
+                problem, options, C128, tol, budget, start, notes, v, spent, probes, gate=gate
+            )
         notes.append(why)
-        _warn_above(options, dtype, problem.n_cells, "cells", error, tol)
+        _warn_above(options, dtype, problem.n_cells, "cells", error, tol, gate)
     info = _info("krylov", None, dtype, start, problem.omega.device, notes)
     info.error_estimate, info.estimate_seconds = error, spent
     info.probes = tuple(probes)
@@ -843,20 +865,22 @@ def _above(dtype: torch.dtype, count: int, unit: str, error: float, tol: float) 
     )
 
 
-REFUSED_FROM = "0.2.0"
-"""The release from which `precision="single"` with an explicit tol it can't show met is refused
-(bypassable with `unverified=`): the founder's Q3 decision, 8 Dec 2026 (v0.1.1 plan §5)."""
-
-
 def _warn_above(
-    options: EngineOptions, dtype: torch.dtype, count: int, unit: str, error: float, tol: float
+    options: EngineOptions,
+    dtype: torch.dtype,
+    count: int,
+    unit: str,
+    error: float,
+    tol: float,
+    gate: Accepted = STRICT,
 ) -> None:
-    """A run that goes on with its error estimate above tol warns, beside its note: the
-    estimate only bounds the error from above (for complex64 it can run well above the actual
-    error), so the result isn't shown to meet tol. That is `precision="single"`; `"auto"` in
-    complex64 when complex128 doesn't fit max_memory; and complex128 at its rounding floor.
-    `precision="single"` with an explicit tol warns with CosmiqDeprecationWarning, naming
-    REFUSED_FROM; every other case with UserWarning. Emitted at the user's frame."""
+    """A run that goes on with its error estimate above tol warns (UserWarning), beside its
+    note: the estimate only bounds the error from above (for complex64 it can run well above
+    the actual error), so the result isn't shown to meet tol. That is `precision="single"`;
+    `"auto"` in complex64 when complex128 doesn't fit max_memory; and complex128 at its
+    rounding floor. Since 0.2.0 the front end refuses `precision="single"` with an explicit tol
+    below complex64's floor (ENG_TOL_SINGLE); a run that bypassed it (`gate` holds the code,
+    `unverified=`) says so. Emitted at the user's frame."""
     if dtype == torch.complex64 and options.precision == "auto":
         advice = "complex128 doesn't fit max_memory; use a larger max_memory or a larger tol"
     elif dtype == torch.complex64:
@@ -867,14 +891,12 @@ def _warn_above(
         f"the error estimate ({error:.2e}) is above tol ({tol:g}): {dtype_name(dtype)}'s"
         f" rounding over {count:,} {unit}; the result isn't shown to meet tol; {advice}"
     )
-    category: type[Warning] = UserWarning
-    if dtype == torch.complex64 and options.precision == "single" and options.tol is not None:
-        category = CosmiqDeprecationWarning
+    single = dtype == torch.complex64 and options.precision == "single"
+    if single and options.tol is not None and "ENG_TOL_SINGLE" in gate.codes:
         message += (
-            f". From cosmiq {REFUSED_FROM}, precision='single' with a tol it can't show met is"
-            " refused; Emulator(..., unverified=...) will bypass that refusal"
+            " (ENG_TOL_SINGLE, refused below complex64's floor, was bypassed with unverified=)"
         )
-    warnings.warn(message, category, stacklevel=2 + _provenance._frames())
+    warnings.warn(message, UserWarning, stacklevel=2 + _provenance._frames())
 
 
 def _info(

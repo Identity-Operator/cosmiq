@@ -11,8 +11,7 @@ from typing import Any
 import pytest
 import torch
 
-from cosmiq import CosmiqDeprecationWarning
-from cosmiq._errors import FormatError
+from cosmiq._errors import Accepted, FormatError
 from cosmiq.emulator import _adjoint, _engine, _memory, _precision, _split, _triton
 from cosmiq.emulator._contracts import EngineOptions, Problem
 from cosmiq.emulator._engine import evolve, memory_estimate
@@ -404,19 +403,33 @@ def test_a_long_single_run_reports_its_rounding(method: str) -> None:
     p = long_run(cells=cells)
     exact = evolve(p, EngineOptions(method="dense")).state
     options = EngineOptions(method=method, precision="single", tol=tol)  # type: ignore[arg-type]
-    with pytest.warns(CosmiqDeprecationWarning) as caught:
+    with pytest.warns(UserWarning, match="is above tol") as caught:
         single = evolve(p, options)
     info = single.info
     assert info.dtype == "complex64"
-    # The run goes on past tol (0.1.1, plan §5a) and warns, naming the release that refuses it.
+    # The run goes on past tol and warns. Since 0.2.0 the front end refuses a tol below
+    # complex64's floor (ENG_TOL_SINGLE); the engine's warning is a plain UserWarning, no
+    # deprecation.
     [warning] = caught
+    assert type(warning.message) is UserWarning
     assert warning.filename == __file__  # at the caller's frame
     unit = "steps" if method == "split" else "cells"
-    assert str(warning.message) == (
+    plain = (
         f"the error estimate ({info.error_estimate:.2e}) is above tol ({tol:g}): complex64's"
         f" rounding over {_count(info, p):,} {unit}; the result isn't shown to meet tol; use"
-        " precision='double' or a larger tol. From cosmiq 0.2.0, precision='single' with a tol"
-        " it can't show met is refused; Emulator(..., unverified=...) will bypass that refusal"
+        " precision='double' or a larger tol"
+    )
+    assert str(warning.message) == plain
+    # A call that bypassed ENG_TOL_SINGLE (unverified=: the front end's gate holds the code)
+    # says so, still as a UserWarning.
+    bypassed = Accepted(frozenset({"ENG_TOL_SINGLE"}))
+    with pytest.warns(UserWarning, match="is above tol") as caught:
+        evolve(p, options, bypassed)
+    [warning] = caught
+    assert type(warning.message) is UserWarning
+    assert warning.filename == __file__
+    assert str(warning.message) == plain + (
+        " (ENG_TOL_SINGLE, refused below complex64's floor, was bypassed with unverified=)"
     )
     assert info.error_estimate is not None
     actual = float((single.state.to(C128) - exact).norm())
@@ -576,8 +589,9 @@ def test_torch_ref_single_estimates_cover_its_rounding(
     monkeypatch.setattr(_engine, "ORDERS", (order,))
     p = corner(atoms, cells, dt, seed)
     options = EngineOptions(method="split", backend="torch-ref", precision="single", tol=tol)
-    with pytest.warns(CosmiqDeprecationWarning, match=r"From cosmiq 0\.2\.0, precision='single'"):
+    with pytest.warns(UserWarning, match="is above tol") as caught:
         single = evolve(p, options)
+    assert [type(w.message) for w in caught] == [UserWarning]
     info = single.info
     assert (info.backend, info.dtype, info.order) == ("torch-ref", "complex64", order)
     assert info.error_estimate is not None
