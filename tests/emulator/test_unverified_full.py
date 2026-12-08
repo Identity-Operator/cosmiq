@@ -165,13 +165,22 @@ def finite(tensor: torch.Tensor | None) -> bool:
 @EXIT_M_HEAVY
 def test_dm_size_runs_every_observable_and_shots() -> None:
     """N = 13 under density_matrix, one rho row (trajectories=1, audit M3), on exit M's 2-cell
-    program (the lead's amendment): density, correlation, probabilities and 100 shots."""
+    program (the lead's amendment): density, correlation, probabilities and 100 shots. Seeded:
+    unseeded, the device's 1% vacancy left one of the 13 sites empty in about 12% of runs, and
+    an empty site's density in its only trajectory is NaN by design (the 0.1.1 gate hit one);
+    seed 1 fills every site."""
     emulator = Emulator(method="density_matrix", unverified=REASON)
     observables = [density(), correlation(), probabilities()]
 
     def call(e: Emulator) -> Any:
         return e.run(
-            brief(13), spec=REF, noise="device", trajectories=1, shots=100, observables=observables
+            brief(13),
+            spec=REF,
+            noise="device",
+            trajectories=1,
+            shots=100,
+            observables=observables,
+            seed=1,
         )
 
     result, warning = bypassed(lambda: call(emulator), "DM_SIZE")
