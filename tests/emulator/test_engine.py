@@ -1,11 +1,13 @@
 """`evolve` and `memory_estimate`: option checks, the automatic choices and what they report."""
 
 import math
+import warnings
 from typing import Any
 
 import pytest
 import torch
 
+from cosmiq import CosmiqDeprecationWarning
 from cosmiq._errors import FormatError
 from cosmiq.emulator import _adjoint, _engine, _memory, _precision, _split, _triton
 from cosmiq.emulator._contracts import EngineOptions, Problem
@@ -390,9 +392,21 @@ def test_a_long_single_run_reports_its_rounding(method: str) -> None:
     cells, tol = RUNS[method]
     p = long_run(cells=cells)
     exact = evolve(p, EngineOptions(method="dense")).state
-    single = evolve(p, EngineOptions(method=method, precision="single", tol=tol))  # type: ignore[arg-type]
+    options = EngineOptions(method=method, precision="single", tol=tol)  # type: ignore[arg-type]
+    with pytest.warns(CosmiqDeprecationWarning) as caught:
+        single = evolve(p, options)
     info = single.info
     assert info.dtype == "complex64"
+    # The run goes on past tol (0.1.1, plan §5a) and warns, naming the release that refuses it.
+    [warning] = caught
+    assert warning.filename == __file__  # at the caller's frame
+    unit = "steps" if method == "split" else "cells"
+    assert str(warning.message) == (
+        f"the error estimate ({info.error_estimate:.2e}) is above tol ({tol:g}): complex64's"
+        f" rounding over {_count(info, p):,} {unit}; the result isn't shown to meet tol; use"
+        " precision='double' or a larger tol. From cosmiq 0.2.0, precision='single' with a tol"
+        " it can't show met is refused; Emulator(..., unverified=...) will bypass that refusal"
+    )
     assert info.error_estimate is not None
     actual = float((single.state.to(C128) - exact).norm())
     assert actual <= 1.1 * info.error_estimate
@@ -409,7 +423,10 @@ def test_auto_moves_to_double_when_single_cannot_meet_tol(
     cuda_policy(monkeypatch)
     cells, tol = RUNS[method]
     p = long_run(cells=cells)
-    evolution = evolve(p, EngineOptions(method=method, tol=tol))  # type: ignore[arg-type]
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        evolution = evolve(p, EngineOptions(method=method, tol=tol))  # type: ignore[arg-type]
+    assert caught == []  # moved to double, which meets tol: no warning
     info = evolution.info
     assert info.dtype == "complex128"
     assert evolution.state.dtype == C128
@@ -428,17 +445,80 @@ def test_auto_keeps_single_when_double_does_not_fit(
     cells, tol = RUNS[method]
     p = long_run(cells=cells)
     single = _engine._need(p, method, "torch-kron" if method == "split" else "", C64, False)
-    info = evolve(p, EngineOptions(method=method, tol=tol, max_memory=single + 1)).info  # type: ignore[arg-type]
+    options = EngineOptions(method=method, tol=tol, max_memory=single + 1)  # type: ignore[arg-type]
+    with pytest.warns(UserWarning, match="is above tol") as caught:
+        info = evolve(p, options).info
     assert info.dtype == "complex64"
     assert not any("using double" in n for n in info.notes)
     assert any(n.startswith("complex64's rounding over") for n in info.notes)
+    # auto doesn't keep tol when complex128 doesn't fit (plan M11): it goes on, and warns.
+    [warning] = caught
+    assert type(warning.message) is UserWarning  # not a refusal to come: auto isn't refused
+    assert warning.filename == __file__
+    assert str(warning.message).startswith(
+        f"the error estimate ({info.error_estimate:.2e}) is above tol ({tol:g}): complex64's"
+    )
+    assert str(warning.message).endswith(
+        "; the result isn't shown to meet tol; complex128 doesn't fit max_memory; use a larger"
+        " max_memory or a larger tol"
+    )
 
 
-def test_a_short_single_run_meets_tol_without_notes() -> None:
-    info = evolve(chain(3, cells=20), EngineOptions(precision="single")).info
+@pytest.mark.parametrize("tol", [None, 1e-4])  # the default, and the same tol given
+def test_a_short_single_run_meets_tol_without_notes(tol: float | None) -> None:
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        info = evolve(chain(3, cells=20), EngineOptions(precision="single", tol=tol)).info
+    assert caught == []  # tol met: no warning
     assert info.error_estimate is not None
     assert info.error_estimate <= 1e-4
     assert not any("rounding" in n for n in info.notes)
+
+
+def _count(info: Any, p: Problem) -> int:
+    """The steps (split) or cells (krylov) a run's rounding note and warning count."""
+    if info.method == "krylov":
+        return p.n_cells
+    scheme = _split.FOURTH if info.order == 4 else _split.STRANG
+    return int(info.n_sub) * scheme.stages * p.n_cells
+
+
+def test_single_with_the_default_tol_warns_without_naming_a_refusal() -> None:
+    # tol=None is complex64's default, 1e-4 (plan m8): past it, the run warns too. Only an
+    # explicit tol is planned to be refused, so this one is a plain UserWarning.
+    p = long_run(cells=RUNS["split"][0])
+    with pytest.warns(UserWarning, match="is above tol") as caught:
+        info = evolve(p, EngineOptions(method="split", precision="single")).info
+    [warning] = caught
+    assert type(warning.message) is UserWarning
+    assert info.error_estimate is not None
+    assert info.error_estimate > 1e-4
+    assert str(warning.message) == (
+        f"the error estimate ({info.error_estimate:.2e}) is above tol (0.0001): complex64's"
+        f" rounding over {_count(info, p):,} steps; the result isn't shown to meet tol; use"
+        " precision='double' or a larger tol"
+    )
+    assert any(n.startswith("complex64's rounding over") for n in info.notes)
+
+
+@pytest.mark.parametrize("method", ["split", "density_matrix"])
+def test_double_past_its_rounding_floor_warns(monkeypatch: pytest.MonkeyPatch, method: str) -> None:
+    # complex128 can end above tol too (its rounding floor): a rounding rate no run can get
+    # under stands in for it. Neither run moves anywhere: it warns, beside its note.
+    monkeypatch.setattr(_split, "rounding_rate", lambda *args, **kwargs: 1.0)
+    options = EngineOptions(method=method, precision="double", tol=1e-6)  # type: ignore[arg-type]
+    with pytest.warns(UserWarning, match="is above tol") as caught:
+        info = evolve(chain(2, cells=4, batch=1), options).info
+    [warning] = caught
+    assert type(warning.message) is UserWarning
+    assert warning.filename == __file__
+    assert info.dtype == "complex128"
+    assert info.error_estimate is not None
+    assert info.error_estimate > 1e-6
+    message = str(warning.message)
+    assert message.startswith(f"the error estimate ({info.error_estimate:.2e}) is above tol")
+    assert message.endswith("; the result isn't shown to meet tol; use a larger tol")
+    assert any(n.startswith("complex128's rounding over") for n in info.notes)
 
 
 def corner(atoms: int, cells: int, dt: float, seed: int) -> Problem:
@@ -485,7 +565,8 @@ def test_torch_ref_single_estimates_cover_its_rounding(
     monkeypatch.setattr(_engine, "ORDERS", (order,))
     p = corner(atoms, cells, dt, seed)
     options = EngineOptions(method="split", backend="torch-ref", precision="single", tol=tol)
-    single = evolve(p, options)
+    with pytest.warns(CosmiqDeprecationWarning, match=r"From cosmiq 0\.2\.0, precision='single'"):
+        single = evolve(p, options)
     info = single.info
     assert (info.backend, info.dtype, info.order) == ("torch-ref", "complex64", order)
     assert info.error_estimate is not None
@@ -594,7 +675,8 @@ def test_the_fallbacks_weigh_the_free_memory_that_refuses(
     strang = _engine._need(p, "split", "torch-kron", C128, False)
     assert _engine._need(p, "split", "torch-kron", C64, False) < strang
     monkeypatch.setattr(_memory, "default_max_memory", lambda device: strang - 1)
-    info = evolve(p, EngineOptions(method="split", tol=tol)).info
+    with pytest.warns(UserWarning, match="complex128 doesn't fit max_memory"):
+        info = evolve(p, EngineOptions(method="split", tol=tol)).info
     assert info.dtype == "complex64"
     assert not any("using double" in n for n in info.notes)
     assert any(n.startswith("complex64's rounding over") for n in info.notes)

@@ -3,14 +3,16 @@ with the front end; the bodies are agent A's.
 """
 
 import time
+import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Literal, cast
 
 import torch
 
+from cosmiq._deprecation import CosmiqDeprecationWarning
 from cosmiq._errors import STRICT, Accepted, FormatError, Gate, refuse
-from cosmiq.emulator import _density, _memory, _split, _trajectory, _triton
+from cosmiq.emulator import _density, _memory, _provenance, _split, _trajectory, _triton
 from cosmiq.emulator._adjoint import Run, SplitFunction
 from cosmiq.emulator._contracts import (
     Backend,
@@ -293,6 +295,7 @@ def _evolve_density(
         )
         if not choice.meets:
             notes.append(_above(C128, n_sub * cells, "steps", choice.error, tol))
+            _warn_above(options, C128, n_sub * cells, "steps", choice.error, tol)
         kept = next(r for r in reversed(runs) if r.n == n_sub)
         # A gradient run's kept probe isn't the result: its run of its own is, under autograd.
         seconds = choice.seconds - (0.0 if grad else kept.seconds)
@@ -494,6 +497,7 @@ def _split_or_krylov(
                 problem, options, C128, tol, grad, budget, start, notes, spent_all, tuple(runs)
             )
         notes.append(why)
+        _warn_above(options, dtype, layers * problem.n_cells, "steps", choice.error, tol)
     if options.method == "auto":
         if grad:
             notes.append("method auto: split, since inputs require grad (n_sub uncapped)")
@@ -734,6 +738,7 @@ def _krylov(
             notes.append(f"{why}; using double")
             return _krylov(problem, options, C128, tol, budget, start, notes, v, spent, probes)
         notes.append(why)
+        _warn_above(options, dtype, problem.n_cells, "cells", error, tol)
     info = _info("krylov", None, dtype, start, problem.omega.device, notes)
     info.error_estimate, info.estimate_seconds = error, spent
     info.probes = tuple(probes)
@@ -767,6 +772,40 @@ def _above(dtype: torch.dtype, count: int, unit: str, error: float, tol: float) 
         f"{dtype_name(dtype)}'s rounding over {count} {unit} keeps the error estimate"
         f" ({error:.1e}) above tol ({tol:.0e})"
     )
+
+
+REFUSED_FROM = "0.2.0"
+"""The release from which `precision="single"` with an explicit tol it can't show met is refused
+(bypassable with `unverified=`): the founder's Q3 decision, 8 Dec 2026 (v0.1.1 plan §5)."""
+
+
+def _warn_above(
+    options: EngineOptions, dtype: torch.dtype, count: int, unit: str, error: float, tol: float
+) -> None:
+    """A run that goes on with its error estimate above tol warns, beside its note: the
+    estimate only bounds the error from above (for complex64 it can run well above the actual
+    error), so the result isn't shown to meet tol. That is `precision="single"`; `"auto"` in
+    complex64 when complex128 doesn't fit max_memory; and complex128 at its rounding floor.
+    `precision="single"` with an explicit tol warns with CosmiqDeprecationWarning, naming
+    REFUSED_FROM; every other case with UserWarning. Emitted at the user's frame."""
+    if dtype == torch.complex64 and options.precision == "auto":
+        advice = "complex128 doesn't fit max_memory; use a larger max_memory or a larger tol"
+    elif dtype == torch.complex64:
+        advice = "use precision='double' or a larger tol"
+    else:
+        advice = "use a larger tol"
+    message = (
+        f"the error estimate ({error:.2e}) is above tol ({tol:g}): {dtype_name(dtype)}'s"
+        f" rounding over {count:,} {unit}; the result isn't shown to meet tol; {advice}"
+    )
+    category: type[Warning] = UserWarning
+    if dtype == torch.complex64 and options.precision == "single" and options.tol is not None:
+        category = CosmiqDeprecationWarning
+        message += (
+            f". From cosmiq {REFUSED_FROM}, precision='single' with a tol it can't show met is"
+            " refused; Emulator(..., unverified=...) will bypass that refusal"
+        )
+    warnings.warn(message, category, stacklevel=2 + _provenance._frames())
 
 
 def _info(
