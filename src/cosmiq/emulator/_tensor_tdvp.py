@@ -34,7 +34,6 @@ from dataclasses import dataclass, field
 
 import numpy as np
 import torch
-from torch.utils.checkpoint import checkpoint
 
 from cosmiq._errors import refuse
 from cosmiq.emulator import _tensor, _tensor_mpo, _tensor_svd
@@ -328,6 +327,10 @@ def evolve(
     """The state after every cell of (Ω, Δ) [n_cells] from |g…g⟩, its trace and diagnostics.
     `trace` replays an earlier run's choices (the exits' finite differences). Warns when a
     Lanczos stop was above 1e-12 (m = 40)."""
+    if checkpointed:
+        # Imported here, not at the top: torch.utils.checkpoint's import pulls in sympy (about
+        # 0.6 s on torch 2.5.1), which only a gradient run needs.
+        from torch.utils.checkpoint import checkpoint
     n_cells = int(omega.shape[0])
     mps = _tensor.product(len(mpo.sites))
     trace = trace or Trace([CellTrace() for _ in range(n_cells)])
