@@ -1,17 +1,19 @@
 """`split`: the merged step sequence, its two torch backends, and the error control."""
 
+import itertools
 import math
 import re
 import subprocess
 import sys
 import warnings
 from collections.abc import Callable
+from typing import Any
 
 import pytest
 import torch
 
 from cosmiq._errors import FormatError
-from cosmiq.emulator import _precision, _split, _triton
+from cosmiq.emulator import _kron, _precision, _split, _triton
 from cosmiq.emulator._contracts import EngineOptions, Evolution, Problem
 from cosmiq.emulator._dense import evolve_dense, hamiltonians, initial_state
 from cosmiq.emulator._engine import evolve
@@ -717,3 +719,252 @@ def test_the_audits_worst_problems_keep_their_estimates_honest(
     assert evolution.info.error_estimate is not None
     actual = float((evolution.state - exact(p)).norm(dim=-1).max())
     assert actual <= evolution.info.error_estimate
+
+
+# --- 0.2.0 C1-c and C1-d: the batched operands and the flat loop are 0.1.0's steps, bitwise ----
+
+
+def base_ops(plan: list[tuple[int, int]], u: torch.Tensor, dtype: torch.dtype) -> list[object]:
+    """`KronBackend.ops` as 0.1.0 (and v020-base) wrote it."""
+    mats = [m.to(dtype) for m in _kron.kron_factors(u, plan)]
+    return [[m[:, c] for m in mats] for c in range(u.shape[1])]
+
+
+def base_inverse_ops(
+    plan: list[tuple[int, int]], u: torch.Tensor, dtype: torch.dtype
+) -> list[object]:
+    """`KronBackend.inverse_ops` as 0.1.0 wrote it."""
+    mats = []
+    for m in _kron.kron_factors(_split.inverse_pair(u), plan):
+        k = m.shape[-1]
+        mats.append(m.to(dtype).permute(2, 0, 1, 3, 4).reshape(u.shape[1], -1, k, k))
+    return [[m[c] for m in mats] for c in range(u.shape[1])]
+
+
+def stepwise(
+    steps: Steps, x: torch.Tensor, start: int, stop: int, *, cells: bool = False
+) -> torch.Tensor:
+    """0.1.0's `Steps.forward` (or, `cells`, its `Steps.cell` over every cell) on torch-kron:
+    a step at a time, each block's operands built per weight with `base_ops`."""
+    assert isinstance(steps.backend, KronBackend)
+    runner, size = steps.backend.runner(x), steps.block
+    built: dict[int, tuple[int, list[object]]] = {}
+    for j in range(start, stop):
+        cell, stage = j // steps.per_cell, j % steps.stages
+        weight, block = steps.weight[stage], cell // size
+        if weight not in built or built[weight][0] != block:
+            u = steps.u[weight, :, block * size : (block + 1) * size]
+            built[weight] = (block, base_ops(steps.backend.plan, u, steps.dtype))
+        op = built[weight][1][cell % size]
+        if cells:
+            first, last = j % steps.per_cell == 0, j % steps.per_cell == steps.per_cell - 1
+            runner.step(
+                op, steps.start if first else None, steps.end if last else steps.post[stage]
+            )
+        else:
+            runner.step(op, steps.start if j == 0 else None, steps.after(j))
+    return runner.state
+
+
+def flat_steps(
+    atoms: int, cells: int, batch: int, n_sub: int, scheme: _split.Scheme, dtype: torch.dtype
+) -> tuple[Steps, torch.Tensor]:
+    p = random_problem(atoms, cells, batch, per_row=batch > 1, seed=7 * atoms + n_sub)
+    tau = p.dt / n_sub
+    u = _split.scheme_u(p.omega, p.phase, p.detuning, tau, scheme)
+    phases = Phases.build(interaction_diagonal(p.positions, p.c6), tau, dtype, scheme)
+    psi = torch.randn(batch, 1 << atoms, dtype=C128, generator=torch.Generator().manual_seed(3))
+    return Steps(KronBackend(atoms), u, phases, n_sub, dtype, scheme), psi.to(dtype)
+
+
+@pytest.mark.parametrize("atoms", [2, 4, 7, 11])  # one, one, two and three groups
+@pytest.mark.parametrize("scheme", [_split.STRANG, _split.FOURTH], ids=["strang", "order4"])
+@pytest.mark.parametrize("n_sub", [1, 3])
+@pytest.mark.parametrize("dtype", [C128, C64])
+def test_the_flat_forward_is_the_step_by_step_one_bitwise(
+    monkeypatch: pytest.MonkeyPatch,
+    atoms: int,
+    scheme: _split.Scheme,
+    n_sub: int,
+    dtype: torch.dtype,
+) -> None:
+    monkeypatch.setattr(_split, "BLOCK", 2)  # blocks end inside the run, and inside a range
+    steps, psi = flat_steps(atoms, 5, 2, n_sub, scheme, dtype)
+    expected = stepwise(steps, psi.clone(), 0, steps.count)
+    whole = steps.forward(psi.clone(), 0, steps.count)
+    assert torch.equal(whole, expected)
+    # Resumed anywhere: mid-cell, at a cell's edge, mid-block, and the last step alone.
+    per_cell = steps.per_cell
+    for cuts in ((1, per_cell + 2), (per_cell, 3 * per_cell + 1), (steps.count - 1,)):
+        x = psi.clone()
+        edges = (0, *cuts, steps.count)
+        for a, b in itertools.pairwise(edges):
+            x = steps.forward(x, a, b)
+        assert torch.equal(x, expected), cuts
+    piece = stepwise(steps, psi.clone(), 0, per_cell + 2)
+    assert torch.equal(steps.forward(psi.clone(), 0, per_cell + 2), piece)
+
+
+@pytest.mark.parametrize("atoms", [3, 7])
+@pytest.mark.parametrize("scheme", [_split.STRANG, _split.FOURTH], ids=["strang", "order4"])
+@pytest.mark.parametrize("n_sub", [1, 2])
+def test_a_cell_alone_is_its_steps_bitwise(atoms: int, scheme: _split.Scheme, n_sub: int) -> None:
+    steps, psi = flat_steps(atoms, 4, 1, n_sub, scheme, C128)
+    expected = stepwise(steps, psi.clone(), 0, steps.count, cells=True)
+    runner = steps.backend.runner(psi.clone())
+    for cell in range(steps.n_cells):
+        steps.cell(runner, cell)
+    assert torch.equal(runner.state, expected)
+
+
+def test_a_one_step_run_has_both_its_phases() -> None:
+    steps, psi = flat_steps(3, 1, 1, 1, _split.STRANG, C128)
+    assert steps.count == 1
+    expected = stepwise(steps, psi.clone(), 0, 1)
+    assert torch.equal(steps.forward(psi.clone(), 0, 1), expected)
+    runner = steps.backend.runner(psi.clone())
+    steps.cell(runner, 0)
+    assert torch.equal(runner.state, expected)
+    # torch-ref's runner takes `Runner.layers` as written: the first phase alone, then the step.
+    ref = Steps(RefBackend(3), steps.u, steps.phases, 1, C128)
+    by_step = ref.backend.runner(psi.clone())
+    by_step.step(ref.op(0, 0), ref.start, ref.end)
+    assert torch.equal(ref.forward(psi.clone(), 0, 1), by_step.state)
+    runner = ref.backend.runner(psi.clone())
+    ref.cell(runner, 0)
+    assert torch.equal(runner.state, by_step.state)
+
+
+@pytest.mark.parametrize("atoms", [1, 2, 5, 6, 10, 13, 14])
+@pytest.mark.parametrize("dtype", [C128, C64])
+def test_the_operands_are_0_1_0s_bitwise_in_the_same_layout(atoms: int, dtype: torch.dtype) -> None:
+    backend = KronBackend(atoms)
+    g = torch.Generator().manual_seed(atoms)
+    u = torch.randn(3, 2, 4, atoms, 2, 2, dtype=C128, generator=g)  # [W, B, c, N, 2, 2]
+    by_weight = backend.weight_ops(u, dtype)
+    for w in range(3):
+        for got in (backend.ops(u[w], dtype), by_weight[w]):
+            want = base_ops(backend.plan, u[w], dtype)
+            for a, b in zip(got, want, strict=True):
+                for x, y in zip(_split._tensors(a), _split._tensors(b), strict=True):
+                    assert x.stride() == y.stride()
+                    assert torch.equal(x, y)
+        inverse = backend.inverse_ops(u[w], dtype)
+        for a, b in zip(inverse, base_inverse_ops(backend.plan, u[w], dtype), strict=True):
+            for x, y in zip(_split._tensors(a), _split._tensors(b), strict=True):
+                assert x.is_contiguous()
+                assert torch.equal(x, y)
+
+
+def test_every_weight_is_built_at_once_in_double_and_in_turn_in_single(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend = KronBackend(6)
+    u = torch.randn(3, 1, 2, 6, 2, 2, dtype=C128, generator=torch.Generator().manual_seed(5))
+    calls: list[int] = []
+    real = _kron.kron_blocks
+
+    def spy(u: torch.Tensor, *args: Any, **kw: Any) -> list[torch.Tensor]:
+        calls.append(u.dim())
+        return real(u, *args, **kw)
+
+    monkeypatch.setattr(_kron, "kron_blocks", spy)
+    backend.weight_ops(u, C128)
+    assert calls == [6]  # one build, [W, B, c, N, 2, 2]
+    calls.clear()
+    backend.weight_ops(u, C64)
+    assert calls == [5, 5, 5]  # a weight at a time, each cast before the next
+    calls.clear()
+    triton = _triton.TritonBackend(6)  # operands of its own: its `ops`, a weight at a time
+    got = triton.weight_ops(u, C128)
+    assert calls == []
+    for w in range(3):
+        for x, y in zip(got[w], triton.ops(u[w], C128), strict=True):
+            assert torch.equal(_split._tensor(x), _split._tensor(y))
+
+
+def test_a_forward_block_lets_go_of_the_last_before_it_builds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_split, "BLOCK", 2)
+    steps, psi = flat_steps(4, 5, 1, 1, _split.FOURTH, C128)
+    held: list[list[tuple[bool, int]]] = []
+    real = steps.backend.weight_ops
+
+    def spy(u: torch.Tensor, dtype: torch.dtype) -> list[list[object]]:
+        held.append(list(steps._blocks))
+        return real(u, dtype)
+
+    monkeypatch.setattr(steps.backend, "weight_ops", spy)
+    steps.forward(psi.clone(), 0, steps.count)
+    assert held == [[], [], []]  # blocks 0, 1, 2 of 5 cells: nothing forward held at each build
+    steps.op(4, 1, inverse=True)
+    steps.op(0, 0)  # an inverse block stays while a forward one is rebuilt
+    assert held[-1] == [(True, 1)]
+
+
+# --- 0.2.0 C1-a: fine-at-one ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("order", [2, 4])
+@pytest.mark.parametrize("smallest", [False, True])
+def test_fine_at_one_keeps_the_fine_run_when_its_coarse_run_misses(
+    order: int, smallest: bool
+) -> None:
+    m, rounding = _split.FINE_AT_ONE[order], 1e-12
+    calls: list[int] = []
+    # ψ_n = 1 + 1e-6/n^p: the coarse run's estimate is TRUNCATION_MARGIN times 1e-6, above
+    # tol; the fine run's m·1e-6/2^p (1.07e-7 for order 4, 3.4e-7 for Strang), below it.
+    choice = control(
+        1e-6,
+        5e-7,
+        calls,
+        start=1,
+        order=order,
+        rounding=rounding,
+        smallest=smallest,
+        fine_at_one=m,
+    )
+    assert calls == [1, 2]
+    assert (choice.n_sub, choice.pair, choice.meets, choice.fine_at_one) == (2, (1, 2), True, True)
+    gap = float(
+        _precision.row_norms(synthetic(1e-6, [], order)(1) - synthetic(1e-6, [], order)(2)).max()
+    )
+    assert choice.error == m * gap / (2**order - 1) + 2 * rounding  # to the last bit
+    assert choice.state is not None
+    assert float(choice.state[0, 0].real) == 1.0 + 1e-6 / 2**order
+    without = control(1e-6, 5e-7, calls, start=1, order=order, rounding=rounding, smallest=smallest)
+    assert without.pair != (1, 2)  # 0.1.0 walks on to the next pair
+    assert not without.fine_at_one
+
+
+@pytest.mark.parametrize("order", [2, 4])
+def test_fine_at_one_changes_nothing_else(order: int) -> None:
+    m = _split.FINE_AT_ONE[order]
+    cases = [
+        (1e-6, 1e-5, {}),  # the coarse run meets tol: it's kept, as in 0.1.0
+        (1e-6, 1e-9, {}),  # the fine run misses with the margin too: 0.1.0's next pair
+        (0.2, 1e-3, {}),  # an untrusted pair (the coarse run's estimate above ASYMPTOTIC)
+        (1e-6, 2e-7, {"start": 4}),  # a pair other than (1, 2)
+        (1e-6, 2e-7, {"start": 1, "least": 2}),  # a pair other than (1, 2)
+        (1e-6, 2e-7, {"cap": 1}),  # capped before it runs
+    ]
+    for scale, tol, kw in cases:
+        options = {"start": 1, "order": order, "rounding": 1e-12, **kw}
+        calls: list[int] = []
+        got = control(scale, tol, calls, fine_at_one=m, **options)  # type: ignore[arg-type]
+        plain: list[int] = []
+        want = control(scale, tol, plain, **options)  # type: ignore[arg-type]
+        assert calls == plain, (scale, tol, kw)
+        assert not got.fine_at_one
+        assert (got.n_sub, got.error, got.pair, got.meets, got.capped) == (
+            want.n_sub,
+            want.error,
+            want.pair,
+            want.meets,
+            want.capped,
+        )
+        if want.state is not None:
+            assert got.state is not None
+            assert torch.equal(got.state, want.state)
+    assert _split.FINE_AT_ONE == {2: 1.35, 4: 1.71}  # the frozen margins (contracts, S19)
