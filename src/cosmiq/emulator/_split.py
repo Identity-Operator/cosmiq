@@ -314,9 +314,7 @@ class Runner(ABC):
     def step(self, op: object, pre: torch.Tensor | None, post: torch.Tensor) -> None:
         """state ← post · layer · [pre ·] state."""
 
-    def layers(
-        self, steps: Iterable[tuple[object, torch.Tensor]], pre: torch.Tensor | None
-    ) -> None:
+    def run(self, steps: Iterable[tuple[object, torch.Tensor]], pre: torch.Tensor | None) -> None:
         """`step` for each (op, post) in turn, with `pre` before the first (and, with no
         steps, alone)."""
         for op, post in steps:
@@ -572,9 +570,7 @@ class _KronRunner(Runner):
         self.cyclic.apply(_tensors(op))
         self.cyclic.state.mul_(post)
 
-    def layers(
-        self, steps: Iterable[tuple[object, torch.Tensor]], pre: torch.Tensor | None
-    ) -> None:
+    def run(self, steps: Iterable[tuple[object, torch.Tensor]], pre: torch.Tensor | None) -> None:
         self.cyclic.layers(cast(Iterable[tuple[Sequence[torch.Tensor], torch.Tensor]], steps), pre)
 
 
@@ -770,7 +766,7 @@ class Steps:
         """Steps [start, stop) on x, which the caller hands over (it's overwritten). Step 0
         starts with the first phase. `keep(j, state)` sees the state after each step.
 
-        Without `keep` the steps go to the runner (`Runner.layers`) a block of whole cells at a
+        Without `keep` the steps go to the runner (`Runner.run`) a block of whole cells at a
         time, the block's operand lists fetched once, and a part of a cell (or the run's last
         cell) on its own (0.2.0 C1-d): the same ops on the same tensors in the same order as
         step by step. No step sequence outlives its call, so a block's operands are let go of
@@ -791,15 +787,15 @@ class Steps:
             # Cells [cell, whole) run whole: within this block, before stop, and not the last.
             whole = min((cell // size + 1) * size, stop // per_cell, self.n_cells - 1)
             if first == 0 and whole > cell:
-                runner.layers(self._cells(cell, whole), pre)
+                runner.run(self._cells(cell, whole), pre)
                 j = whole * per_cell
                 continue
             last = min(per_cell, stop - cell * per_cell)  # steps [first, last) of this cell
             if cell * per_cell + last == self.count:  # the run's last step: its own phase
-                runner.layers(self._layers(cell, first, last - 1), pre)
-                runner.layers(self._layers(cell, last - 1, last, self.end), None)
+                runner.run(self._layers(cell, first, last - 1), pre)
+                runner.run(self._layers(cell, last - 1, last, self.end), None)
             else:
-                runner.layers(self._layers(cell, first, last), pre)
+                runner.run(self._layers(cell, first, last), pre)
             j = cell * per_cell + last
         return runner.state
 
@@ -835,8 +831,8 @@ class Steps:
         after, merged with neither neighbour, so a callback may act between cells
         (`integrate_cells`)."""
         last = self.per_cell - 1
-        runner.layers(self._layers(cell, 0, last), self.start if last else None)
-        runner.layers(self._layers(cell, last, last + 1, self.end), None if last else self.start)
+        runner.run(self._layers(cell, 0, last), self.start if last else None)
+        runner.run(self._layers(cell, last, last + 1, self.end), None if last else self.start)
 
 
 def block_cells(backend: Backend, batch: int) -> int:
@@ -1049,9 +1045,9 @@ def control(
             return _kept(kept, estimates, runs, (low, n), True, began)
         if trusted and low == 1 and fine_at_one is not None:
             # The pair (1, 2), whose coarse run missed: its fine run, with FINE_AT_ONE's margin.
-            fine = fine_at_one * gap / (ratio**p - 1) + rounding * n
-            if fine <= tol:
-                return _kept(n, {n: fine}, runs, (low, n), True, began, fine_at_one=True)
+            at_one = fine_at_one * gap / (ratio**p - 1) + rounding * n
+            if at_one <= tol:
+                return _kept(n, {n: at_one}, runs, (low, n), True, began, fine_at_one=True)
         if trusted:
             target, unreachable = _next(trunc, n, p, rounding, tol, max(2, least))
             if settle or (unreachable and target < math.ceil(REUSE * n)):

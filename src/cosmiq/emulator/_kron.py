@@ -90,7 +90,7 @@ def kron_blocks(
             count += 1
         size = 1 << k
         buf = torch.empty(count, *shape, size, size, dtype=u.dtype, device=u.device)
-        x = u[..., start : start + count * k, :, :].unflatten(-3, (count, k))  # [*lead, G, k, 2, 2]
+        x = u[..., start : start + count * k, :, :].view(*lead, count, k, 2, 2)
         if k == 1:
             buf.view(count, *shape, 2, 2).permute(*to_lead, 0, n + 1, n + 2).copy_(x[..., 0, :, :])
         else:

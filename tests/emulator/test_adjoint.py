@@ -387,7 +387,7 @@ def test_adjoint_and_checkpoint_agree_at_a_fine_at_one_keep(
     fine = _split.FINE_AT_ONE[4] * gap / 15 + 2 * rounding
     tol = math.sqrt(coarse * fine)
     assert fine < tol < coarse
-    grads = {}
+    grads: dict[str, torch.Tensor] = {}
     for mode in ("adjoint", "checkpoint"):
         p = fine_at_one_problem(grad=True)
         evolution = evolve(
@@ -396,8 +396,6 @@ def test_adjoint_and_checkpoint_agree_at_a_fine_at_one_keep(
         info = evolution.info
         assert (info.n_sub, info.order, info.error_estimate) == (2, 4, fine)
         assert any("reported with the margin 1.71" in note for note in info.notes)
-        loss_of(evolution.state).backward()
-        assert p.detuning.grad is not None
-        grads[mode] = p.detuning.grad
+        (grads[mode],) = torch.autograd.grad(loss_of(evolution.state), [p.detuning])
     error = float((grads["adjoint"] - grads["checkpoint"]).norm() / grads["checkpoint"].norm())
     assert error <= 1e-7

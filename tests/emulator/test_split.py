@@ -7,6 +7,7 @@ import subprocess
 import sys
 import warnings
 from collections.abc import Callable
+from typing import Any
 
 import pytest
 import torch
@@ -861,13 +862,13 @@ def test_every_weight_is_built_at_once_in_double_and_in_turn_in_single(
     backend = KronBackend(6)
     u = torch.randn(3, 1, 2, 6, 2, 2, dtype=C128, generator=torch.Generator().manual_seed(5))
     calls: list[int] = []
-    real = _split._kron.kron_blocks
+    real = _kron.kron_blocks
 
-    def spy(u: torch.Tensor, *args: object, **kw: object) -> list[torch.Tensor]:
+    def spy(u: torch.Tensor, *args: Any, **kw: Any) -> list[torch.Tensor]:
         calls.append(u.dim())
-        return real(u, *args, **kw)  # type: ignore[arg-type]
+        return real(u, *args, **kw)
 
-    monkeypatch.setattr(_split._kron, "kron_blocks", spy)
+    monkeypatch.setattr(_kron, "kron_blocks", spy)
     backend.weight_ops(u, C128)
     assert calls == [6]  # one build, [W, B, c, N, 2, 2]
     calls.clear()
