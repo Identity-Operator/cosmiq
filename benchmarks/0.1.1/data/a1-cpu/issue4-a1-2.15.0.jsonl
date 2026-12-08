@@ -1,0 +1,10 @@
+{"probe": "density", "cfg": {"atoms": 6, "cells": 6, "batch": 2, "grad": false, "shared": true, "backend": "torch-kron"}, "measured": 812552, "engine": 1053312, "front": 1053312, "n_sub": 4}
+{"probe": "density", "cfg": {"atoms": 6, "cells": 6, "batch": 2, "grad": false, "shared": false, "backend": "torch-kron"}, "measured": 739336, "engine": 1053312, "front": 1053312, "n_sub": 4}
+{"probe": "density", "cfg": {"atoms": 6, "cells": 6, "batch": 2, "grad": true, "shared": true, "backend": "torch-kron"}, "measured": 3187760, "engine": 3698944, "front": 5271808, "n_sub": 4}
+{"probe": "density", "cfg": {"atoms": 6, "cells": 6, "batch": 2, "grad": false, "shared": true, "backend": "torch-kron"}, "measured": 812552, "engine": 1053312, "front": 1053312, "n_sub": 4}
+{"probe": "density", "cfg": {"atoms": 6, "cells": 6, "batch": 2, "grad": false, "shared": false, "backend": "torch-kron"}, "measured": 739336, "engine": 1053312, "front": 1053312, "n_sub": 4}
+{"probe": "density", "cfg": {"atoms": 5, "cells": 6, "batch": 2, "grad": true, "shared": false, "backend": "torch-ref"}, "measured": 1048688, "engine": 1810176, "front": 3120896, "n_sub": 4}
+{"probe": "density", "cfg": {"atoms": 6, "cells": 6, "batch": 2, "grad": true, "shared": true, "backend": "torch-kron"}, "measured": 3187760, "engine": 3698944, "front": 5271808, "n_sub": 4}
+{"probe": "density", "cfg": {"atoms": 5, "cells": 6, "batch": 2, "grad": true, "shared": false, "backend": "torch-ref"}, "measured": 1048688, "engine": 1810176, "front": 3120896, "n_sub": 4}
+{"probe": "density", "cfg": {"atoms": 11, "cells": 2, "batch": 1, "grad": true, "shared": true, "backend": "torch-kron", "accepted": ["DM_GRAD_SIZE"]}, "measured": 1677800536, "engine": 1694719168, "front": 3372440768, "n_sub": 3}
+{"probe": "density", "cfg": {"atoms": 11, "cells": 2, "batch": 1, "grad": true, "shared": true, "backend": "torch-kron", "accepted": ["DM_GRAD_SIZE"]}, "measured": 1677800536, "engine": 1694719168, "front": 3372440768, "n_sub": 3}

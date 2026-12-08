@@ -1,0 +1,13 @@
+2026-12-08T10:20:04Z gpu box: NVIDIA GeForce RTX 3090, 595.91.07, 24576 MiB cpu=12th Gen Intel(R) Core(TM) i7-12700K nproc=20 |  10:20:04 up 51 days,  2:44,  0 user,  load average: 0.42, 0.36, 1.32
+2026-12-08T10:21:35Z setup === rc=0 | torch 2.15.0+cu132 cuda 13.2 True cosmiq 0.1.1 /root/g/main/src/cosmiq/__init__.py
+2026-12-08T10:21:35Z SETUP-DONE
+2026-12-08T10:21:44Z gpu_5a rc=0 | "precision": "auto" "pass": true "precision": "single" "pass": true 
+2026-12-08T10:22:25Z gpu grad {"n": 27, "cells": 25, "grid": [3, 9], "grad": true, "tree": "0.1.1-merged"} rc=0
+2026-12-08T10:22:40Z gpu grad {"n": 27, "cells": 25, "grid": [3, 9], "grad": false, "tree": "0.1.1-merged"} rc=0
+2026-12-08T10:22:44Z gpu oracle (N = 10, CUDA, 0.1.1-merged against 0.1.0's readout) rc=0 | bitwise rows 12, any false: 0
+2026-12-08T10:22:44Z RUNS-DONE
+2026-12-08T10:22:44Z gpu tests rc=4 | 
+2026-12-08T10:22:44Z TESTS-DONE
+2026-12-08T10:22:44Z ALL-DONE
+2026-12-08T10:25:25Z gpu tests rc=0 | ======================== 3 failed, 119 passed in 34.16s ========================
+2026-12-08T10:25:51Z triton tests on 0.1.0 (08288b5) rc=0 | 3 failed in 1.52s
