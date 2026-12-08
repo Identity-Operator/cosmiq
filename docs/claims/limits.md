@@ -31,7 +31,17 @@ What cosmiq doesn't do, doesn't claim, or hasn't measured, collected from the gu
   are refused; nothing beyond $N = 16$ is claimed. Its codes can't be bypassed in v0.1. No error
   estimate is shown.
 - **Not built yet:** Krylov gradients, non-diagonal observables, trainable positions, several
-  GPUs ([What it doesn't do yet](../emulator.md#what-it-doesnt-do-yet)).
+  GPUs, forward-mode differentiation ([What it doesn't do yet](../emulator.md#what-it-doesnt-do-yet)).
+- **`tol` bounds the cell model's error only:** the error against the cell model at `dt`, each
+  channel held at its midpoint value. The cell model's own error against a continuous pulse
+  falls as $dt^2$ and isn't estimated. On one 4-atom problem with a 2 ns cell, it put the
+  gradient 1.5871919143569824e-3 (relative) from a continuous-time reference
+  ([the evidence](https://github.com/Identity-Operator/cosmiq/blob/main/evidence/emulator-evidence.md#gradients-against-a-continuous-pulse)).
+- **Single precision on a GPU** didn't reach `tol=1e-5` on the 3 µs P-a chain at 14 to 18 atoms
+  (cosmiq 0.1.0, torch 2.15.0, one RTX 3090, 8 December 2026). The smallest errors of the
+  settings tried: 1.3514391077606991e-5 at $N = 14$, 2.6608745032352665e-5 at $N = 16$ and
+  2.858860985910372e-5 at $N = 18$. Such a run warns from 0.1.1
+  ([GPU, precision and memory](../emulator.md#gpu-precision-and-memory)).
 
 ## The digital path and Qiskit
 
