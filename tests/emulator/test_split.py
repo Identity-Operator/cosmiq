@@ -538,8 +538,11 @@ def test_a_block_holds_fewer_cells_when_a_cell_is_large() -> None:
 def test_the_buffers_each_backend_counts() -> None:
     kron, ref = KronBackend(16), RefBackend(16)
     entries, build = kron.cell_entries(2), _split.BUILD_BYTES
-    # The other weights' blocks, and the one being built.
-    assert kron.buffer_bytes(2, C128, 3, 5, backward=False) == 5 * entries * (2 * 16 + build)
+    # complex128: every weight's block built at once (C1-c), each at BUILD_BYTES an entry;
+    # complex64 builds a weight at a time: the other weights' blocks, and the one being built.
+    assert kron.buffer_bytes(2, C128, 3, 5, backward=False) == 5 * entries * 3 * build
+    assert kron.buffer_bytes(2, C64, 3, 5, backward=False) == 5 * entries * (2 * 8 + build)
+    assert kron.buffer_bytes(2, C128, 1, 5, backward=False) == 5 * entries * build
     pair = kron.buffer_bytes(2, C128, 1, 5, backward=True)
     assert pair == 5 * 2 * entries * build + 16 * entries  # the inverse block, G_g
     # complex64 adds each group's float32 runs (4 groups of 4 atoms: 4096 rows, 4 runs).

@@ -602,6 +602,13 @@ class KronBackend(Backend):
     ) -> int:
         total = super().buffer_bytes(batch, dtype, weights, cells, backward=backward)
         if not backward:
+            if dtype == torch.complex128 and type(self).ops is KronBackend.ops:
+                # C1-c's all-weights build (`weight_ops`): every weight's block is built at
+                # once, so the block being built is W weights' entries, each at BUILD_BYTES,
+                # not one weight's beside W - 1 built ones. Measured (0.2.0 integration box,
+                # N = 10, order 4, B = 2, 200 cells, no gradient): a peak of 15,538,176 bytes
+                # against 10,033,152 when built a weight at a time.
+                total += (weights - 1) * cells * self.cell_entries(batch) * (BUILD_BYTES - 16)
             return total
         total += weights * 16 * self.cell_entries(batch)  # the accumulators G_g
         if dtype == torch.complex64:  # each group's float32 runs, in both layouts
@@ -618,10 +625,10 @@ class KronBackend(Backend):
 
     def weight_ops(self, u: torch.Tensor, dtype: torch.dtype) -> list[list[object]]:
         """Every weight's in one build, [W, B, c, K, K] per group (0.2.0 C1-c), when no cast
-        follows (complex128): then the W blocks and the build's products stay within
-        `buffer_bytes`' (W - 1) blocks and BUILD_BYTES per entry (20·W bytes an entry against
-        16·(W - 1) + 36). In complex64 each weight's cast would come on top, so the weights
-        are built in turn; a backend with operands of its own (`triton`) builds its own."""
+        follows (complex128); `buffer_bytes` counts BUILD_BYTES per entry for all W weights
+        (the integration box measured the build above (W - 1) blocks and one weight's
+        BUILD_BYTES). In complex64 each weight's cast would come on top, so the weights are
+        built in turn; a backend with operands of its own (`triton`) builds its own."""
         if type(self).ops is not KronBackend.ops or dtype != u.dtype:
             return super().weight_ops(u, dtype)
         mats = _kron.kron_blocks(u, self.plan, dtype)
