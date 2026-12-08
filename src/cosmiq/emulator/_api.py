@@ -1051,11 +1051,11 @@ class _Cells:
         negative = omega.detach() < 0
         if bool(negative.any()):
             b, cell = (int(i) for i in negative.nonzero()[0])
-            where = f"cell {cell}"
+            place = f"cell {cell}"
             if halves:
-                where = f"sub-cell {'ab'[cell % 2]} of cell {cell // 2} (cells='cf4')"
+                place = f"sub-cell {'ab'[cell % 2]} of cell {cell // 2} (cells='cf4')"
             raise FormatError(
-                f"Ω is {float(omega[b, cell].detach())} rad/µs in {where} (batch row {b}), "
+                f"Ω is {float(omega[b, cell].detach())} rad/µs in {place} (batch row {b}), "
                 "but the emulator needs Ω >= 0 (R7); fix: keep Ω >= 0, or target the program "
                 "at a device, which checks it"
             )

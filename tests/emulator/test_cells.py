@@ -21,6 +21,7 @@ import torch
 import cosmiq as cq
 from cosmiq._errors import FormatError, Refused
 from cosmiq._schedule import Channel, Samples, _gauss
+from cosmiq._wire import ChannelName
 from cosmiq.devices import get
 from cosmiq.emulator import Emulator, _api, _cells, _engine, density
 from cosmiq.emulator._contracts import EngineOptions, Problem
@@ -68,7 +69,8 @@ def everything(x: Any = 1.0) -> cq.Schedule:
 
 def norms(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
     """‖a - b‖₂ per batch row."""
-    return torch.linalg.vector_norm(a - b, dim=-1)
+    out: torch.Tensor = torch.linalg.vector_norm(a - b, dim=-1)
+    return out
 
 
 # --- the sampling: `_schedule._gauss` ---------------------------------------------------------
@@ -82,11 +84,12 @@ def test_gauss_samples_each_cell_at_its_two_gauss_points() -> None:
         times = (np.arange(count) + offset) * DT
         assert samples.dt == DT
         torch.testing.assert_close(samples.t, torch.tensor(times, dtype=F64), rtol=0, atol=1e-15)
-        for name, got in (
+        pairs: list[tuple[ChannelName, torch.Tensor | None]] = [
             ("amplitude", samples.amplitude),
             ("detuning", samples.detuning),
             ("local_detuning", samples.local_detuning),
-        ):
+        ]
+        for name, got in pairs:
             channel = s.channels[name]
             want = np.interp(times, channel.times, channel.values[0].numpy())
             assert got is not None
@@ -129,7 +132,7 @@ def test_gauss_is_differentiable_in_the_channel_values() -> None:
     omega = torch.tensor(8.0, dtype=F64, requires_grad=True)
     s = schedule(cq.pwl([0.0, 0.2], [0.0, omega]), cq.constant(0.2, 1.0))
     early, late = _gauss(s, DT)
-    (early.amplitude.sum() + late.amplitude.sum()).backward()
+    torch.autograd.backward(early.amplitude.sum() + late.amplitude.sum())
     # Σ over both points of t/T: each cell's two points sum to 2·t_mid/T.
     assert omega.grad is not None
     torch.testing.assert_close(omega.grad, 2 * s.sample(DT).t.sum() / 0.2, rtol=1e-14, atol=0)
@@ -362,7 +365,11 @@ def test_cf4_is_refused_by_name_outside_its_scope(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(_engine, "evolve", counted)
     spaces: tuple[Literal["blockade", "tensor"], ...] = ("blockade", "tensor")
     for space in spaces:
-        error = refused(lambda space=space: Emulator(space=space, cells="cf4"), "CF4_SCOPE")
+
+        def build(space: Literal["blockade", "tensor"] = space) -> Emulator:
+            return Emulator(space=space, cells="cf4")
+
+        error = refused(build, "CF4_SCOPE")
         assert f"cells='cf4' isn't built for space='{space}'" in str(error)
         assert "fix: cells='midpoint'" in str(error)
     error = refused(

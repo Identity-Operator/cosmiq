@@ -68,7 +68,7 @@ def gradient(emulator: Emulator) -> tuple[npt.NDArray[np.float64], Any]:
     """The bench's loss (mean density) and its gradient in the knots, through the API."""
     theta = theta0()
     result = emulator.run(knots(theta), observables=[density()], spec=BENCH, dt=DT)
-    result.expectations["density"][0].mean().backward()
+    torch.autograd.backward(result.expectations["density"][0].mean())
     assert theta.grad is not None
     (info,) = result.report.engines
     return theta.grad.numpy().copy(), info
