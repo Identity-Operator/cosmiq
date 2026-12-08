@@ -1,8 +1,10 @@
 """`split`: the merged step sequence, its two torch backends, and the error control."""
 
 import math
+import re
 import subprocess
 import sys
+import warnings
 from collections.abc import Callable
 
 import pytest
@@ -10,7 +12,7 @@ import torch
 
 from cosmiq._errors import FormatError
 from cosmiq.emulator import _precision, _split, _triton
-from cosmiq.emulator._contracts import EngineOptions, Problem
+from cosmiq.emulator._contracts import EngineOptions, Evolution, Problem
 from cosmiq.emulator._dense import evolve_dense, hamiltonians, initial_state
 from cosmiq.emulator._engine import evolve
 from cosmiq.emulator._hamiltonian import interaction_diagonal, single_atom_h, single_atom_u
@@ -42,6 +44,26 @@ def random_problem(atoms: int, cells: int, batch: int, *, per_row: bool, seed: i
         + 0.2 * torch.randn(rows, atoms, 2, generator=g, dtype=F64),
         c6=C6,
     )
+
+
+def evolve_noted(p: Problem, options: EngineOptions) -> Evolution:
+    """`evolve`, where the run may end with its estimate above tol (complex64 on a hard
+    problem): since 0.1.1 such a run warns (plan §5a), so this checks the warning instead of
+    ignoring it. The run warns exactly once when its note says the estimate ended above tol,
+    and never otherwise; any other warning still fails the test."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        evolution = evolve(p, options)
+    # The run kept a result above tol ("... above tol (1e-04)"), not moved on ("...; using
+    # double"), which warns.
+    above = [
+        n for n in evolution.info.notes if re.search(r"rounding over .* above tol \([^)]*\)$", n)
+    ]
+    messages = [str(w.message) for w in caught]
+    assert len(messages) == len(above), (messages, above)
+    assert all(" is above tol (" in m for m in messages), messages
+    assert all(issubclass(w.category, UserWarning | FutureWarning) for w in caught)
+    return evolution
 
 
 def run(p: Problem, backend: _split.Backend, n_sub: int, dtype: torch.dtype) -> torch.Tensor:
@@ -391,9 +413,9 @@ def test_a_result_does_not_depend_on_what_ran_before(
 ) -> None:
     options = EngineOptions(method="split", backend="torch-kron", precision=precision)  # type: ignore[arg-type]
     target = drive(1, cells=cells, scale=scale, spacing=6.0, jitter=0.0)
-    first = evolve(target, options)
-    evolve(drive(2, cells=cells, scale=0.9 * scale, spacing=6.0, jitter=0.0), options)
-    second = evolve(target, options)
+    first = evolve_noted(target, options)
+    evolve_noted(drive(2, cells=cells, scale=0.9 * scale, spacing=6.0, jitter=0.0), options)
+    second = evolve_noted(target, options)
     assert torch.equal(first.state, second.state)
     assert (first.info.n_sub, first.info.error_estimate) == (
         second.info.n_sub,
@@ -614,7 +636,7 @@ def hard(name: str, grad: bool = False) -> Problem:
 @pytest.mark.parametrize("name", ["strong", "lone", "jumps", "rows"])
 def test_hard_problems_keep_their_estimates_honest(name: str, precision: str) -> None:
     p = hard(name)
-    evolution = evolve(p, EngineOptions(method="split", precision=precision))  # type: ignore[arg-type]
+    evolution = evolve_noted(p, EngineOptions(method="split", precision=precision))  # type: ignore[arg-type]
     assert evolution.info.error_estimate is not None
     actual = float((evolution.state.to(C128) - exact(p)).norm(dim=-1).max())
     assert actual <= evolution.info.error_estimate
@@ -633,11 +655,6 @@ def test_a_gradient_run_on_hard_problems_keeps_an_honest_estimate(name: str) -> 
     assert actual <= info.error_estimate
 
 
-@pytest.mark.xfail(
-    tuple(int(x) for x in torch.__version__.split("+")[0].split(".")[:2]) < (2, 8),
-    reason="on torch < 2.8 importing the engine loads sympy: speed only (issue #4)",
-    strict=True,
-)
 def test_a_gradient_run_imports_neither_dynamo_nor_sympy() -> None:
     # torch.utils.checkpoint imports torch._dynamo on its first call (about 1 s with torch 2.2
     # here), and autograd.grad's grad_outputs torch.fx's symbolic shapes with sympy (0.6 s):

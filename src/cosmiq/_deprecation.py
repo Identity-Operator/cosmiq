@@ -4,6 +4,10 @@ A public name is deprecated for at least one minor release before it is removed.
 is deprecated, using it emits CosmiqDeprecationWarning, which says since when, when it
 goes, and what to use instead. The name also goes in api/deprecated.txt, which the CI
 removal check reads.
+
+A combination of parameters that a later release will refuse warns the same way, from the
+release before. It is listed in the release notes' deprecations section, not in
+api/deprecated.txt, which lists names only.
 """
 
 import functools
@@ -16,10 +20,12 @@ R = TypeVar("R")
 
 
 class CosmiqDeprecationWarning(FutureWarning):
-    """A public cosmiq name that will be removed in a later release.
+    """Something public that a later cosmiq release removes or refuses: a name that will be
+    removed, or a combination of parameters that will be refused.
 
     A FutureWarning rather than a DeprecationWarning, so users see it by default and not
-    only their test runners.
+    only their test runners. It is not a UserWarning: a filter on UserWarning doesn't catch
+    it.
     """
 
 
