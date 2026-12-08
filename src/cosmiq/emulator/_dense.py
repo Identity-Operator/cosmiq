@@ -3,6 +3,10 @@
 ψ(T) = U_{n_t}···U_1·ψ₀ with U_k = exp(-i·dt·H_k), H_k = Σᵢ hᵢ + diag(V) built as a full
 D x D matrix in complex128. It's the reference every other method converges to, and it's
 differentiable by plain autograd. Refused above `MAX_ATOMS` atoms.
+
+0.2.0 (B2): the cells' exponentials are built in chunks, one batched `matrix_exp` each
+(`DENSE_CHUNK_BYTES`), then applied cell by cell; `method="auto"` runs it on the CPU up to
+`_engine.N_DENSE` atoms.
 """
 
 import torch
@@ -12,6 +16,12 @@ from cosmiq.emulator._contracts import Problem
 from cosmiq.emulator._hamiltonian import interaction_diagonal, single_atom_h
 
 MAX_ATOMS = 12
+DENSE_CHUNK_BYTES = 64 << 20
+"""Bytes of cell exponentials built at once (one chunked matrix_exp, then a matvec per cell).
+With a gradient, a quarter as many cells a chunk: the backward takes the exponential of each
+cell's 2D x 2D block [[Aᴴ, G], [0, Aᴴ]], four times the bytes (`chunk_cells`)."""
+GRAD_BLOCK = 4
+"""matrix_exp's backward exponentiates blocks of four times its input's bytes."""
 
 
 def initial_state(problem: Problem, dtype: torch.dtype) -> torch.Tensor:
@@ -46,34 +56,57 @@ def check_size(atoms: int) -> None:
         refuse("DENSE_SIZE", size=2**atoms, limit=MAX_ATOMS, atoms=atoms)
 
 
+def chunk_cells(atoms: int, batch: int, tracked: bool) -> int:
+    """Cells whose exponentials one `matrix_exp` builds: as many as fit DENSE_CHUNK_BYTES (a
+    quarter of it with a gradient), at least one."""
+    matrices = (16 << (2 * atoms)) * batch * (GRAD_BLOCK if tracked else 1)
+    return max(1, DENSE_CHUNK_BYTES // matrices)
+
+
 def evolve_dense(problem: Problem) -> torch.Tensor:
-    """ψ(T), [B, D] complex128. Without grad, runs of identical cells share one exponential
-    (raised to their count by repeated squaring)."""
+    """ψ(T), [B, D] complex128. The cells' exponentials come from one batched matrix_exp per
+    chunk of `chunk_cells` cells, then ψ ← U_k·ψ cell by cell. Without grad, runs of identical
+    cells share one exponential (raised to their count by repeated squaring)."""
     check_size(problem.n_atoms)
+    atoms, batch = problem.n_atoms, problem.batch_size
+    size = 1 << atoms
     v = interaction_diagonal(problem.positions, problem.c6)
-    h = single_atom_h(problem.omega, problem.phase, problem.detuning)
+    h = single_atom_h(problem.omega, problem.phase, problem.detuning)  # [B, n_t, N, 2, 2]
     psi = initial_state(problem, torch.complex128)
     tracked = torch.is_grad_enabled() and any(
         t is not None and t.requires_grad
         for t in (problem.omega, problem.phase, problem.detuning, problem.initial)
     )
-    k = 0
-    while k < problem.n_cells:
-        run = 1
-        if not tracked:
-            while k + run < problem.n_cells and _same_cell(problem, k, k + run):
-                run += 1
-        u = torch.linalg.matrix_exp(-1j * problem.dt * hamiltonians(h[:, k], v))
-        if run > 1:
-            u = torch.linalg.matrix_power(u, run)
-        psi = (u @ psi[..., None])[..., 0]
-        k += run
+    firsts, counts = _runs(problem, tracked)
+    step = chunk_cells(atoms, batch, tracked)
+    for start in range(0, len(firsts), step):
+        cells = firsts[start : start + step]
+        picked = h[:, cells[0] : cells[-1] + 1] if tracked else h[:, cells]
+        rows = batch * len(cells)
+        # Row b·c + k of the chunk is row b's k-th cell: V repeats per cell when it's per row.
+        vv = v if v.shape[0] == 1 else v.repeat_interleave(len(cells), dim=0)
+        a = -1j * problem.dt * hamiltonians(picked.reshape(rows, atoms, 2, 2), vv)
+        u = torch.linalg.matrix_exp(a).view(batch, len(cells), size, size)
+        for k, matrix in enumerate(u.unbind(1)):
+            count = counts[start + k]
+            if count > 1:
+                matrix = torch.linalg.matrix_power(matrix, count)
+            psi = (matrix @ psi[..., None])[..., 0]
     return psi
 
 
-def _same_cell(problem: Problem, a: int, b: int) -> bool:
-    return bool(
-        torch.equal(problem.omega[:, a], problem.omega[:, b])
-        and torch.equal(problem.phase[:, a], problem.phase[:, b])
-        and torch.equal(problem.detuning[:, a], problem.detuning[:, b])
-    )
+def _runs(problem: Problem, tracked: bool) -> tuple[list[int], list[int]]:
+    """The first cell of every run of identical cells (every row's Ω, φ and Δ equal to the
+    cell before's) and the run's length; with a gradient, every cell on its own."""
+    cells = problem.n_cells
+    if tracked:
+        return list(range(cells)), [1] * cells
+    omega, phase, detuning = problem.omega, problem.phase, problem.detuning
+    moved = (
+        (omega[:, 1:] != omega[:, :-1]).any(-1)
+        | (phase[:, 1:] != phase[:, :-1])
+        | (detuning[:, 1:] != detuning[:, :-1]).any(-1)
+    ).any(0)
+    firsts = [0, *(torch.nonzero(moved).flatten() + 1).tolist()]
+    counts = [b - a for a, b in zip(firsts, [*firsts[1:], cells], strict=True)]
+    return firsts, counts

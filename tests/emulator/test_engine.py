@@ -1,4 +1,8 @@
-"""`evolve` and `memory_estimate`: option checks, the automatic choices and what they report."""
+"""`evolve` and `memory_estimate`: option checks, the automatic choices and what they report.
+
+Most problems here have 2-4 atoms, where `method="auto"` runs `dense` on the CPU since 0.2.0
+(B2): these tests are about auto's split and krylov path, so they run with N_DENSE = 0 (no
+routing). The routing has its own tests (test_dense.py)."""
 
 import math
 import warnings
@@ -15,6 +19,12 @@ from cosmiq.emulator._engine import evolve, memory_estimate
 
 F64, C64, C128 = torch.float64, torch.complex64, torch.complex128
 C6 = 5420158.53
+
+
+@pytest.fixture(autouse=True)
+def split_auto(monkeypatch: pytest.MonkeyPatch) -> None:
+    """auto's 0.1.0 path at every N: no routing to dense (`_engine._routed`)."""
+    monkeypatch.setattr(_engine, "N_DENSE", 0)
 
 
 def chain(
@@ -75,7 +85,8 @@ def test_gradient_none_and_krylov_are_fine_without_autograd() -> None:
 
 
 def test_dense_reports_itself() -> None:
-    evolution = evolve(chain(3), EngineOptions(method="dense", precision="single"))
+    options = EngineOptions(method="dense", precision="single", threads="torch")
+    evolution = evolve(chain(3), options)
     info = evolution.info
     assert (info.method, info.backend, info.dtype, info.n_sub) == (
         "dense",

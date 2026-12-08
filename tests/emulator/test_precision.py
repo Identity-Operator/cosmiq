@@ -1,10 +1,14 @@
-"""The precision policy, and the float64 reductions behind complex64 storage."""
+"""The precision policy, the float64 reductions behind complex64 storage, and complex64's floor
+(ENG_TOL_SINGLE, 0.2.0 B3)."""
+
+import math
 
 import pytest
 import torch
 
 from cosmiq._errors import FormatError
-from cosmiq.emulator import _precision
+from cosmiq.emulator import _engine, _precision
+from cosmiq.emulator._contracts import EngineOptions, Problem
 from cosmiq.emulator._precision import (
     certificate_limit,
     default_tol,
@@ -14,11 +18,12 @@ from cosmiq.emulator._precision import (
     rounding_error,
     row_dots,
     row_norms,
+    single_floor,
     storage_dtype,
 )
 from cosmiq.emulator._split import finish
 
-C64, C128 = torch.complex64, torch.complex128
+C64, C128, F64 = torch.complex64, torch.complex128, torch.float64
 
 
 def test_auto_is_double_on_the_cpu_and_single_on_cuda() -> None:
@@ -100,3 +105,94 @@ def test_a_complex64_run_ends_at_its_start_norm() -> None:
     double = torch.randn(2, 8, dtype=C128, generator=g)
     kept = double.clone()
     assert torch.equal(finish(double, norms), kept)  # complex128 isn't rescaled
+
+
+# --- 0.2.0 B3: complex64's floor (contracts §2.2) ---------------------------------------------
+
+
+def test_the_kappas_are_ordered() -> None:
+    """Per substep, Krylov's exponential rounds least, then Strang on torch-kron, then the
+    per-atom backends (whose order 4, 0.2·6, is the largest of all)."""
+    kappas = (_precision.KRYLOV_ROUNDING, _precision.ROUNDING, _precision.PER_ATOM_ROUNDING)
+    assert kappas[0] < kappas[1] < kappas[2]
+    assert _precision.ROUNDING_FOURTH * 6 >= _precision.ROUNDING
+    assert _precision.PER_ATOM_ROUNDING_FOURTH * 6 >= _precision.PER_ATOM_ROUNDING
+
+
+@pytest.mark.parametrize(("atoms", "cells"), [(1, 1), (6, 1500), (14, 1500), (12, 3000)])
+def test_single_floor_is_the_rounding_of_one_step_a_cell_at_the_smallest_open_kappa(
+    atoms: int, cells: int
+) -> None:
+    eps = torch.finfo(torch.float32).eps
+    for krylov, per_atom, kappa in (
+        (True, False, _precision.KRYLOV_ROUNDING),
+        (True, True, _precision.KRYLOV_ROUNDING),  # krylov open: its kappa is the smallest
+        (False, True, _precision.PER_ATOM_ROUNDING),
+        (False, False, _precision.ROUNDING),
+    ):
+        floor = single_floor(atoms, cells, krylov=krylov, per_atom=per_atom)
+        assert floor == rounding_error(atoms, cells, C64, kappa)
+        assert floor == pytest.approx(kappa * math.sqrt(atoms) * eps * cells, rel=1e-15)
+    # Linear in the cells, √N in the atoms.
+    assert single_floor(atoms, 2 * cells, krylov=False, per_atom=False) == pytest.approx(
+        2 * single_floor(atoms, cells, krylov=False, per_atom=False), rel=1e-15
+    )
+    assert single_floor(4 * atoms, cells, krylov=True, per_atom=False) == pytest.approx(
+        2 * single_floor(atoms, cells, krylov=True, per_atom=False), rel=1e-15
+    )
+
+
+def test_the_floor_at_p_a_refuses_1e_5_at_every_n() -> None:
+    """Contracts §2.2's consequence: at 1,500 cells (P-a at 2 ns) even the smallest floor,
+    Krylov's, is 0.0625·√N·eps·1500 ≥ 1.1e-5, above tol 1e-5 at every N."""
+    eps = torch.finfo(torch.float32).eps
+    assert single_floor(1, 1500, krylov=True, per_atom=False) == 0.0625 * eps * 1500
+    for atoms in range(1, 19):
+        assert single_floor(atoms, 1500, krylov=True, per_atom=False) > 1.1e-5
+
+
+def chain(atoms: int, cells: int) -> Problem:
+    g = torch.Generator().manual_seed(atoms)
+    grid = torch.stack([7.0 * torch.arange(atoms, dtype=F64), torch.zeros(atoms, dtype=F64)], 1)
+    return Problem(
+        dt=0.002,
+        omega=4.0 + 2.0 * torch.rand(1, cells, atoms, generator=g, dtype=F64),
+        phase=torch.zeros(1, cells, dtype=F64),
+        detuning=2.0 * torch.rand(1, cells, atoms, generator=g, dtype=F64) - 1.0,
+        positions=grid[None],
+        c6=5420158.53,
+    )
+
+
+PATHS = [  # (method, backend, orders): each complex64 path the floor's kappa covers
+    ("split", "torch-kron", (2,)),
+    ("split", "torch-kron", (4,)),
+    ("split", "torch-ref", (2,)),
+    ("split", "torch-ref", (4,)),
+    ("krylov", "auto", (2, 4)),
+    ("auto", "auto", (2, 4)),
+]
+
+
+@pytest.mark.parametrize(("method", "backend", "orders"), PATHS)
+def test_no_complex64_run_reports_an_estimate_below_its_floor(
+    monkeypatch: pytest.MonkeyPatch, method: str, backend: str, orders: tuple[int, ...]
+) -> None:
+    """The floor never refuses a tol that the run its options allow could show met: every
+    complex64 estimate is at least `single_floor` for the paths those options leave open
+    (the run's own rounding term alone is, at n_sub ≥ 1 and a kappa ≥ the floor's)."""
+    monkeypatch.setattr(_engine, "ORDERS", orders)
+    for atoms, cells in ((2, 400), (4, 150), (7, 60)):
+        options = EngineOptions(
+            method=method,  # type: ignore[arg-type]
+            backend=backend,  # type: ignore[arg-type]
+            precision="single",
+            tol=1e-2,
+        )
+        info = _engine.evolve(chain(atoms, cells), options).info
+        assert info.dtype == "complex64"
+        floor = single_floor(
+            atoms, cells, krylov=method in ("auto", "krylov"), per_atom=backend == "torch-ref"
+        )
+        assert info.error_estimate is not None
+        assert info.error_estimate >= floor, (atoms, info.method, info.n_sub, info.order)
