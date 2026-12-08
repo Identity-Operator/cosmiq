@@ -174,16 +174,17 @@ def _routed(
     problem: Problem, options: EngineOptions, grad: bool, device: torch.device, limit: int
 ) -> bool:
     """B2 (contracts §2.7): `method="auto"` runs `dense` when all hold: N_DENSE ≥ 2, the CPU,
-    at most N_DENSE atoms, a closed problem, `gradient` and `backend` "auto", `precision` not
-    "single" (dense runs in complex128), no `n_sub`, and dense's memory within `limit`
-    (`max_memory`). Otherwise split's path, as in 0.1.0."""
+    at most N_DENSE atoms, a closed problem, `gradient` "auto" or "none" (the lead's ruling 2,
+    8 Dec: dense is exact for the cell model and was measured faster without a gradient too),
+    `backend` "auto", `precision` not "single" (dense runs in complex128), no `n_sub`, and
+    dense's memory within `limit` (`max_memory`). Otherwise split's path, as in 0.1.0."""
     return (
         options.method == "auto"
         and N_DENSE >= 2
         and device.type == "cpu"
         and problem.n_atoms <= N_DENSE
         and not problem.open
-        and options.gradient == "auto"
+        and options.gradient in ("auto", "none")
         and options.backend == "auto"
         and options.precision != "single"
         and options.n_sub is None

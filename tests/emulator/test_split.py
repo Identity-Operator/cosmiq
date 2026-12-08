@@ -968,3 +968,18 @@ def test_fine_at_one_changes_nothing_else(order: int) -> None:
             assert got.state is not None
             assert torch.equal(got.state, want.state)
     assert _split.FINE_AT_ONE == {2: 1.35, 4: 1.71}  # the frozen margins (contracts, S19)
+
+
+def test_fine_at_one_is_only_for_the_pair_one_two(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The margin was measured for (1, 2) only (code audit m6): a pair (1, 3) at the same
+    # numbers, which would meet tol with it, walks on as 0.1.0 does.
+    monkeypatch.setattr(_split, "pair_for", lambda start, least: (1, 3))
+    options: dict[str, Any] = {"start": 1, "order": 4, "rounding": 1e-12}
+    calls: list[int] = []
+    got = control(1e-6, 5e-7, calls, fine_at_one=_split.FINE_AT_ONE[4], **options)
+    plain: list[int] = []
+    want = control(1e-6, 5e-7, plain, **options)
+    assert calls == plain
+    assert calls[:2] == [1, 3]
+    assert not got.fine_at_one
+    assert (got.n_sub, got.error, got.pair) == (want.n_sub, want.error, want.pair)

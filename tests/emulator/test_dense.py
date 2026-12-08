@@ -305,6 +305,19 @@ def test_auto_runs_dense_with_a_gradient() -> None:
     assert torch.allclose(g, a, rtol=1e-6, atol=1e-9)
 
 
+def test_auto_runs_dense_with_gradient_none() -> None:
+    # The lead's ruling 2 (8 Dec): gradient="none" routes as "auto" does, with the same note.
+    p = chain(3, 20, batch=2)
+    evolution = evolve(p, EngineOptions(gradient="none", threads="torch"))
+    info = evolution.info
+    assert (info.method, info.error_estimate) == ("dense", None)
+    assert info.notes == ("precision auto: complex128 on cpu", NOTE)
+    assert torch.equal(evolution.state, evolve_dense(p))
+    # Its other exclusions still hold: a named backend keeps split.
+    named = evolve(p, EngineOptions(gradient="none", backend="torch-kron")).info
+    assert named.method == "split"
+
+
 def loss(state: torch.Tensor) -> torch.Tensor:
     weights = torch.linspace(0.0, 1.0, state.shape[1], dtype=F64)
     value: torch.Tensor = (state.abs() ** 2 @ weights).sum()
@@ -314,7 +327,6 @@ def loss(state: torch.Tensor) -> torch.Tensor:
 EXCLUDED = [  # contracts §2.7: each keeps 0.1.0's path
     ({"gradient": "adjoint"}, True),
     ({"gradient": "checkpoint"}, True),
-    ({"gradient": "none"}, False),
     ({"gradient": "trajectory"}, False),
     ({"backend": "torch-kron"}, False),
     ({"backend": "torch-ref"}, False),

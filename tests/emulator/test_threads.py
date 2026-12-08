@@ -5,6 +5,7 @@ alone, and changes no result beyond 1e-14."""
 
 import json
 import os
+import threading
 from collections.abc import Iterator
 from typing import Any, Literal
 
@@ -170,6 +171,99 @@ def test_auto_at_torchs_own_count_sets_nothing(monkeypatch: pytest.MonkeyPatch) 
         with _threads.applied(2, 1, 1, CPU) as forced:
             pass
         assert forced == "threads: 1 (threads=1)"  # the user's count is always said
+
+
+class _Pool:
+    """A process-wide count standing in for torch's, so that the two-thread tests below see
+    one count whatever torch's threading backend keeps per thread."""
+
+    def __init__(self, count: int) -> None:
+        self.count = count
+
+    def get(self) -> int:
+        return self.count
+
+    def set(self, count: int) -> None:
+        self.count = count
+
+
+@pytest.fixture
+def pool(monkeypatch: pytest.MonkeyPatch) -> _Pool:
+    """torch's count as one shared value, 23 at import, none of ENV set."""
+    shared = _Pool(23)
+    for name in _threads.ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(torch, "get_num_threads", shared.get)
+    monkeypatch.setattr(torch, "set_num_threads", shared.set)
+    monkeypatch.setattr(_threads_seen, "AT_IMPORT", 23)
+    return shared
+
+
+def overlapped(first: Any, second: Any, pool: _Pool) -> dict[str, Any]:
+    """Thread A enters `applied` with `first`; thread B then enters with `second` while A is
+    inside; A leaves first, then B (the audit's interleaving, ordered by events)."""
+    a_in, b_in, a_out = threading.Event(), threading.Event(), threading.Event()
+    seen: dict[str, Any] = {}
+
+    def a() -> None:
+        with _threads.applied(2, 1, first, CPU) as note:
+            seen["a"] = (note, pool.count)
+            a_in.set()
+            assert b_in.wait(10)
+        seen["after a"] = pool.count
+        a_out.set()
+
+    def b() -> None:
+        assert a_in.wait(10)
+        with _threads.applied(2, 1, second, CPU) as note:
+            seen["b"] = (note, pool.count)
+            b_in.set()
+            assert a_out.wait(10)
+        seen["after b"] = pool.count
+
+    workers = [threading.Thread(target=a), threading.Thread(target=b)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(20)
+    assert not any(worker.is_alive() for worker in workers)
+    return seen
+
+
+def test_overlapping_calls_from_two_threads_leave_no_count_set(pool: _Pool) -> None:
+    # The audit's case: A "auto" sets 1 (torch had 23); B threads=4 starts while A is inside.
+    # B joins A's count (no note), A's exit leaves it, B's exit restores torch's 23.
+    seen = overlapped("auto", 4, pool)
+    assert seen["a"] == ("threads: 1 (cosmiq's choice for 2^N·B = 4; torch had 23)", 1)
+    assert seen["b"] == (None, 1)
+    assert (seen["after a"], seen["after b"]) == (1, 23)
+    assert _threads._Held.depth == 0
+    # So "auto" still chooses afterwards: torch's count is back at AT_IMPORT.
+    assert _threads.choose(2, 1, "auto", CPU) == 1
+    # Two int callers, likewise.
+    seen = overlapped(3, 5, pool)
+    assert seen["a"] == ("threads: 3 (threads=3)", 3)
+    assert seen["b"] == (None, 3)
+    assert (seen["after a"], seen["after b"]) == (3, 23)
+    assert _threads._Held.depth == 0
+
+
+def test_a_torch_or_cuda_call_during_a_held_count_doesnt_join(pool: _Pool) -> None:
+    with _threads.applied(2, 1, "auto", CPU):
+        for setting, device in (("torch", CPU), ("auto", CUDA), (4, CUDA)):
+            with _threads.applied(2, 1, setting, device) as note:
+                assert (note, pool.count, _threads._Held.depth) == (None, 1, 1)
+        assert pool.count == 1
+    assert (pool.count, _threads._Held.depth) == (23, 0)
+
+
+def test_overlapping_calls_restore_after_an_exception(pool: _Pool) -> None:
+    with pytest.raises(RuntimeError, match="inner"):
+        with _threads.applied(2, 1, "auto", CPU):
+            with _threads.applied(2, 1, 6, CPU) as note:
+                assert (note, pool.count, _threads._Held.depth) == (None, 1, 2)
+                raise RuntimeError("inner")
+    assert (pool.count, _threads._Held.depth) == (23, 0)
 
 
 # --- evolve -----------------------------------------------------------------------------------

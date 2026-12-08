@@ -7,13 +7,19 @@ afterwards. It never raises the count, and it acts only while nobody else has
 set one: not through `ENV`, not by a `torch.set_num_threads` after `import cosmiq`
 (`cosmiq._threads_seen.AT_IMPORT`), not by `threads=k`. CUDA runs are left alone.
 
-The count is process-wide: calls from several Python threads at once under "auto" can see each
-other's count (`threads="torch"` turns the policy off). A gradient's backward pass runs after
-`evolve` returns, at torch's count.
+The count is process-wide, so `applied` holds it under a module lock with a depth count: the
+first call to set a count saves torch's, a call from another Python thread that starts while
+one is held runs at the held count (and notes nothing), and the last one to leave restores the
+saved count. Calls from several Python threads at once therefore run at whichever count the
+first of them set, for "auto" and an int `threads=k` alike (`threads="torch"` stays out of it,
+but runs at the held count too). A gradient's backward pass runs after `evolve` returns, at
+torch's count, except a checkpointed chunk's recompute (the front end's `_engine.repeat`),
+which goes through `evolve` again and so runs at the count chosen for that chunk.
 """
 
 import contextlib
 import os
+import threading
 from collections.abc import Iterator
 from typing import Literal
 
@@ -55,25 +61,53 @@ def choose(
     return None
 
 
+class _Held:
+    """The count `applied` holds: how many calls are inside it, and torch's count before the
+    first of them set its own."""
+
+    lock = threading.Lock()
+    depth = 0
+    saved = 0
+
+
 @contextlib.contextmanager
 def applied(
     n_atoms: int, batch: int, setting: int | Literal["auto", "torch"], device: torch.device
 ) -> Iterator[str | None]:
     """Sets `choose`'s count for the block and restores torch's previous count in `finally`
     (after success and after an exception); yields the note, or None when nothing was set.
-    Under "auto", a count equal to torch's own sets nothing."""
-    threads = choose(n_atoms, batch, setting, device)
-    previous = torch.get_num_threads()
-    if threads is None or (setting == "auto" and threads == previous):
-        yield None
-        return
-    if setting == "auto":
-        rows = (1 << n_atoms) * batch
-        note = f"threads: {threads} (cosmiq's choice for 2^N·B = {rows}; torch had {previous})"
-    else:
-        note = f"threads: {threads} (threads={threads})"
-    torch.set_num_threads(threads)
+    Under "auto", a count equal to torch's own sets nothing.
+
+    Overlapping calls (several Python threads): the first to set a count saves torch's; a CPU
+    call that isn't "torch" and starts while a count is held joins it, runs at it and yields
+    None; the last to leave restores the saved count. So no interleaving leaves a count set."""
+    note: str | None = None
+    with _Held.lock:
+        if _Held.depth:
+            joined = device.type == "cpu" and setting != "torch"
+        else:
+            threads = choose(n_atoms, batch, setting, device)
+            previous = torch.get_num_threads()
+            joined = False
+            if threads is not None and not (setting == "auto" and threads == previous):
+                joined = True
+                if setting == "auto":
+                    rows = (1 << n_atoms) * batch
+                    note = (
+                        f"threads: {threads} (cosmiq's choice for 2^N·B = {rows}; torch had"
+                        f" {previous})"
+                    )
+                else:
+                    note = f"threads: {threads} (threads={threads})"
+                _Held.saved = previous
+                torch.set_num_threads(threads)
+        if joined:
+            _Held.depth += 1
     try:
         yield note
     finally:
-        torch.set_num_threads(previous)
+        if joined:
+            with _Held.lock:
+                _Held.depth -= 1
+                if not _Held.depth:
+                    torch.set_num_threads(_Held.saved)

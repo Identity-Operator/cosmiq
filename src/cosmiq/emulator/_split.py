@@ -1043,8 +1043,9 @@ def control(
         if trusted and meeting:
             kept = min(meeting) if smallest else min(meeting, key=estimates.__getitem__)
             return _kept(kept, estimates, runs, (low, n), True, began)
-        if trusted and low == 1 and fine_at_one is not None:
-            # The pair (1, 2), whose coarse run missed: its fine run, with FINE_AT_ONE's margin.
+        if trusted and low == 1 and n == 2 and fine_at_one is not None:
+            # The pair (1, 2), whose coarse run missed: its fine run, with FINE_AT_ONE's margin
+            # (measured for (1, 2) only, so another pair at 1 doesn't take it).
             at_one = fine_at_one * gap / (ratio**p - 1) + rounding * n
             if at_one <= tol:
                 return _kept(n, {n: at_one}, runs, (low, n), True, began, fine_at_one=True)
