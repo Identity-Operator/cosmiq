@@ -17,7 +17,7 @@ trajectories.
 """
 
 import functools
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import Any, ClassVar
 
 import numpy as np
@@ -62,20 +62,12 @@ class Readout:
     @functools.cached_property
     def raw_density(self) -> torch.Tensor:
         """[R, N]: P(atom i in r), before the readout map."""
-        total = self.probabilities.new_zeros(self.probabilities.shape[0], self.n_atoms)
-        for start, bits in _bit_blocks(self.n_atoms, self.probabilities.device, 1):
-            total = total + self.probabilities[:, start : start + len(bits)] @ bits
-        return total
+        return _reduce(self.probabilities, self.n_atoms, pairs=False)
 
     @functools.cached_property
     def raw_pairs(self) -> torch.Tensor:
         """[R, N, N]: P(atoms i and j both in r), before the readout map."""
-        rows, n = self.probabilities.shape[0], self.n_atoms
-        total = self.probabilities.new_zeros(rows, n, n)
-        for start, bits in _bit_blocks(n, self.probabilities.device, rows * n):
-            p = self.probabilities[:, start : start + len(bits)]
-            total = total + (p[:, :, None] * bits).transpose(1, 2) @ bits
-        return total
+        return _reduce(self.probabilities, self.n_atoms, pairs=True)
 
     @functools.cached_property
     def density(self) -> torch.Tensor:
@@ -150,6 +142,18 @@ class Observable:
         """True when its trajectories carry weights (empty sites left out)."""
         return False
 
+    def _reads_bits(self) -> bool:
+        """True when it's reduced over the bit blocks (`Readout.raw_density`, `raw_pairs`)."""
+        return False
+
+    def _table_bytes(self, n_atoms: int) -> int:
+        """Bytes its evaluation builds once, before the first chunk (`prepare`)."""
+        return 0
+
+    def _held_bytes(self, n_atoms: int) -> int:
+        """Bytes its evaluation holds through the run (on the run's device)."""
+        return 0
+
     def __repr__(self) -> str:
         return f"{type(self).__name__.lstrip('_')}(name={self.name!r})"
 
@@ -160,6 +164,9 @@ class _Density(Observable):
 
     def _weighted(self, present: bool) -> bool:
         return present
+
+    def _reads_bits(self) -> bool:
+        return True
 
     def bind(self, n_atoms: int, batch: int, device: torch.device) -> Evaluate:
         def evaluate(readout: Readout) -> tuple[torch.Tensor, torch.Tensor | None]:
@@ -176,6 +183,9 @@ class _Correlation(Observable):
 
     def _weighted(self, present: bool) -> bool:
         return present
+
+    def _reads_bits(self) -> bool:
+        return True
 
     def bind(self, n_atoms: int, batch: int, device: torch.device) -> Evaluate:
         def evaluate(readout: Readout) -> tuple[torch.Tensor, torch.Tensor | None]:
@@ -241,17 +251,57 @@ class _Diagonal(Observable):
     def shape(self, n_atoms: int) -> tuple[int, ...]:
         return ()
 
+    def _table_bytes(self, n_atoms: int) -> int:
+        # A function of the bits: the int64 [2^N, N] table, its index, and the function's
+        # output and its float64 copy, taken as [2^N] float64 each (plan v0.1.1 M3).
+        if not callable(self.weights):
+            return 0
+        size = 1 << n_atoms
+        return 8 * size * n_atoms + 3 * 8 * size
+
+    def _held_bytes(self, n_atoms: int) -> int:
+        return 8 << n_atoms  # the [2^N] float64 weights on the run's device
+
     def bind(self, n_atoms: int, batch: int, device: torch.device) -> Evaluate:
-        size = 2**n_atoms
         if callable(self.weights):
-            index = torch.arange(size, dtype=torch.int64, device=device)
-            shifts = torch.arange(n_atoms - 1, -1, -1, dtype=torch.int64, device=device)
-            bits = (index[:, None] >> shifts) & 1
-            weights = _weights_tensor(self.weights(bits), size)
-        else:
-            weights = _weights_tensor(self.weights, size)
-        weights = weights.to(device)
+            return _FunctionWeights(self.weights, n_atoms, device)
+        weights = _weights_tensor(self.weights, 2**n_atoms).to(device)
         return lambda readout: (readout.mapped @ weights, None)
+
+
+class _FunctionWeights:
+    """A diagonal given as a function of the bits, bound: `prepare` builds the [2^N, N] table,
+    calls the function once with it and keeps the [2^N] weights. The emulator calls `prepare`
+    after its memory check has counted the table (`Observable._table_bytes`; plan v0.1.1 M4);
+    the first evaluation calls it otherwise."""
+
+    def __init__(self, fn: Callable[[torch.Tensor], Any], n_atoms: int, device: torch.device):
+        self.fn = fn
+        self.n_atoms = n_atoms
+        self.device = device
+        self.weights: torch.Tensor | None = None
+
+    def prepare(self) -> torch.Tensor:
+        if self.weights is None:
+            size, n = 2**self.n_atoms, self.n_atoms
+            index = torch.arange(size, dtype=torch.int64, device=self.device)
+            shifts = torch.arange(n - 1, -1, -1, dtype=torch.int64, device=self.device)
+            bits = index[:, None] >> shifts
+            del index
+            bits &= 1  # in place: 0.1.0's `(index[:, None] >> shifts) & 1`, one table held
+            weights = _weights_tensor(self.fn(bits), size)
+            del bits
+            self.weights = weights.to(self.device)
+        return self.weights
+
+    def __call__(self, readout: Readout) -> tuple[torch.Tensor, torch.Tensor | None]:
+        return readout.mapped @ self.prepare(), None
+
+
+def prepare(evaluate: Evaluate) -> None:
+    """Runs what a bound observable builds once (a diagonal's function of the bits)."""
+    if isinstance(evaluate, _FunctionWeights):
+        evaluate.prepare()
 
 
 def density() -> Observable:
@@ -284,7 +334,8 @@ def diagonal(weights_or_fn: Any, *, name: str = "diagonal") -> Observable:
     r""":math:`\sum_b w_b P(b)`, [B]: `weights_or_fn` is a :math:`[2^N]` weight vector (array or
     tensor, which may require grad), or a function of the bits, `fn(bits) -> [2^N]`, where
     `bits` is a :math:`[2^N, N]` int64 tensor (row :math:`b` is basis state :math:`b`, atom 0
-    first)."""
+    first). The function is called once per run, after the memory check, which counts that
+    table (:math:`8 \cdot N \cdot 2^N` bytes) and refuses the run when it doesn't fit."""
     return _Diagonal(name, weights_or_fn)
 
 
@@ -302,17 +353,117 @@ def _nonzero(value: Value) -> bool:
     return value != 0
 
 
-def _bit_blocks(n_atoms: int, device: torch.device, width: int) -> list[tuple[int, torch.Tensor]]:
+def _bit_blocks(
+    n_atoms: int, device: torch.device, width: int
+) -> Iterator[tuple[int, torch.Tensor]]:
     """(start, bits) over the basis, bits [block, N] float64, block chosen so that a
-    [width, block, N] product stays near _BLOCK elements."""
+    [width, block, N] product stays near _BLOCK elements. Each block is made when it's asked
+    for, so only the one in use is held (0.1.0 built them all first: 2^N·N float64)."""
     size = 2**n_atoms
     block = max(1, min(size, _BLOCK // max(1, width * n_atoms)))
     shifts = torch.arange(n_atoms - 1, -1, -1, dtype=torch.int64, device=device)
-    out = []
     for start in range(0, size, block):
-        index = torch.arange(start, min(size, start + block), dtype=torch.int64, device=device)
-        out.append((start, ((index[:, None] >> shifts) & 1).to(torch.float64)))
+        yield start, _bits(start, min(size, start + block), shifts)
+
+
+def _bits(start: int, stop: int, shifts: torch.Tensor) -> torch.Tensor:
+    """[stop - start, N] float64: row b is basis state start + b, atom 0 first: 0.1.0's
+    `((index[:, None] >> shifts) & 1).to(float64)`, with the mask applied in place, so one
+    int64 block is its only temporary (`block_bytes`)."""
+    index = torch.arange(start, stop, dtype=torch.int64, device=shifts.device)
+    table = index[:, None] >> shifts
+    del index
+    table &= 1
+    return table.to(torch.float64)
+
+
+def block_bytes(n_atoms: int, rows: int) -> int:
+    """The most bytes the readout's bit blocks hold at once beyond its [rows, 2^N] arrays,
+    forward or backward: two blocks of at most `_BLOCK` entries (the bits and their int64
+    temporary; for correlations, the [rows, block, N] product and, in the backward pass, its
+    gradient) and the block's int64 index."""
+    size = 1 << n_atoms
+    return 2 * 8 * min(_BLOCK, rows * size * n_atoms) + 8 * min(size, _BLOCK)
+
+
+def _term(p: torch.Tensor, bits: torch.Tensor, pairs: bool) -> torch.Tensor:
+    """One block's share, 0.1.0's expressions: p [R, block] @ bits, or Σ_b p·bᵢ·bⱼ."""
+    if pairs:
+        return (p[:, :, None] * bits).transpose(1, 2) @ bits
+    return p @ bits
+
+
+def _width(rows: int, n_atoms: int, pairs: bool) -> int:
+    return rows * n_atoms if pairs else 1
+
+
+def _reduce(p: torch.Tensor, n_atoms: int, *, pairs: bool) -> torch.Tensor:
+    """`_Reduce` on p, tracked (as 0.1.0's blocks were) when autograd records this call."""
+    tracked = torch.is_grad_enabled() and p.requires_grad
+    out: torch.Tensor = _Reduce.apply(p, n_atoms, pairs, tracked)  # type: ignore[no-untyped-call,unused-ignore]  # typed in torch >= 2.5 stubs
     return out
+
+
+class _Reduce(torch.autograd.Function):
+    """p [R, 2^N] -> the raw densities [R, N] (`pairs` False) or pairs [R, N, N], over the
+    bit blocks (plan v0.1.1 §2, `_BitReduce`): 0.1.0's arithmetic (the same blocks, the same
+    expression per block, summed in the same order), but each block is made, used and freed,
+    and nothing is saved for the backward pass, which makes the blocks again (`_Transposed`).
+
+    The forward and the backward run each block's expression as 0.1.0 did under autograd
+    (a leaf that requires grad, and `torch.autograd.grad` for the block's share of p's
+    gradient), so torch picks the same kernels and the numbers are 0.1.0's, bit for bit
+    (tests/emulator/test_observables.py checks it against 0.1.0's code). Both directions
+    are linear maps with constant bits, each the other's transpose, so each one's backward
+    is the other: gradients of any order."""
+
+    @staticmethod
+    def forward(  # type: ignore[override,unused-ignore]
+        ctx: Any, p: torch.Tensor, n_atoms: int, pairs: bool, tracked: bool
+    ) -> torch.Tensor:
+        ctx.n_atoms, ctx.pairs = n_atoms, pairs
+        rows = p.shape[0]
+        total = p.new_zeros((rows, n_atoms, n_atoms) if pairs else (rows, n_atoms))
+        for start, bits in _bit_blocks(n_atoms, p.device, _width(rows, n_atoms, pairs)):
+            block = p[:, start : start + len(bits)]
+            if tracked:  # as 0.1.0 ran it under a gradient: matmul's dispatch may differ
+                with torch.enable_grad():
+                    term = _term(block.detach().requires_grad_(), bits, pairs).detach()
+            else:
+                term = _term(block, bits, pairs)
+            total = total + term
+            del bits, block, term
+        return total
+
+    @staticmethod
+    def backward(ctx: Any, grad: torch.Tensor) -> tuple[torch.Tensor, None, None, None]:  # type: ignore[override,unused-ignore]
+        transposed: torch.Tensor = _Transposed.apply(grad, ctx.n_atoms, ctx.pairs)  # type: ignore[no-untyped-call,unused-ignore]  # typed in torch >= 2.5 stubs
+        return transposed, None, None, None
+
+
+class _Transposed(torch.autograd.Function):
+    """`_Reduce`'s transpose: a cotangent of its output -> the cotangent of p, [R, 2^N],
+    block by block into one buffer (0.1.0 summed a full [R, 2^N] per block)."""
+
+    @staticmethod
+    def forward(ctx: Any, grad: torch.Tensor, n_atoms: int, pairs: bool) -> torch.Tensor:  # type: ignore[override,unused-ignore]
+        ctx.n_atoms, ctx.pairs = n_atoms, pairs
+        rows = grad.shape[0]
+        out = grad.new_zeros(rows, 2**n_atoms)
+        for start, bits in _bit_blocks(n_atoms, grad.device, _width(rows, n_atoms, pairs)):
+            stop = start + len(bits)
+            # 0.1.0's slice of p: its shape and strides (the values don't enter a linear map's
+            # gradient).
+            leaf = out[:, start:stop].detach().requires_grad_()
+            with torch.enable_grad():
+                (piece,) = torch.autograd.grad(_term(leaf, bits, pairs), leaf, grad.detach())
+            out[:, start:stop] = piece
+            del bits, leaf, piece
+        return out
+
+    @staticmethod
+    def backward(ctx: Any, grad: torch.Tensor) -> tuple[torch.Tensor, None, None]:  # type: ignore[override,unused-ignore]
+        return _reduce(grad, ctx.n_atoms, pairs=ctx.pairs), None, None
 
 
 def _bits_of(bitstring: Any) -> tuple[int, ...]:
