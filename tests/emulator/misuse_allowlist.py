@@ -133,6 +133,11 @@ MISUSE: dict[tuple[str, str, str], tuple[int, str]] = {
         "ramp.* calibration values that no first-order filter matches",
     ),
     ("_observables", "Observable.__init__", "FormatError"): (1, "name= not a non-empty string"),
+    ("_observables", "Readout._contiguous", "RuntimeError"): (
+        1,
+        "internal: a strided |psi|^2 reaching the readout's bit blocks (no caller makes one; "
+        "0.1.1 code audit m1)",
+    ),
     ("_observables", "_Probabilities.__init__", "FormatError"): (1, "allow_large not a bool"),
     ("_observables", "_Projector.__init__", "FormatError"): (
         2,

@@ -913,3 +913,25 @@ def test_a_single_chunk_keeps_its_bit_blocks_and_a_checkpointed_one_does_not(
     assert not any(seen)
     for a, b in zip(got, expected, strict=True):  # chunks sum in another order
         torch.testing.assert_close(a, b)
+
+
+def test_a_spam_rate_that_requires_grad_counts_the_readout_maps_arrays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Plan v0.1.1 B1: with a readout rate that requires grad and the read distribution asked
+    for, autograd keeps `Readout.mapped`'s per-site [D] arrays, one per atom: the front end's
+    `extra` per trajectory counts N more [D] float64 arrays than with a constant rate."""
+    seen: list[int] = []
+    chunk = _api.Emulator._chunk
+
+    def spy(self: Any, *args: Any, **kwargs: Any) -> int:
+        seen.append(args[6])  # extra
+        return chunk(self, *args, **kwargs)
+
+    monkeypatch.setattr(_api.Emulator, "_chunk", spy)
+    atoms = 3
+    for rate in (torch.tensor(0.03, dtype=F64), torch.tensor(0.03, dtype=F64, requires_grad=True)):
+        noise = NoiseModel({"spam.false_positive": rate})
+        result = DENSE.run(flat(atoms=atoms), spec=REF, observables=[probabilities()], noise=noise)
+        assert torch.isfinite(result.expectations["probabilities"]).all()
+    assert seen[1] - seen[0] == atoms * 8 * 2**atoms
