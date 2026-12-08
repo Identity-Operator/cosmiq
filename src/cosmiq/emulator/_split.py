@@ -355,6 +355,11 @@ class Backend(ABC):
     def ops(self, u: torch.Tensor, dtype: torch.dtype) -> list[object]:
         """Each cell's operand for `runner`."""
 
+    def weight_ops(self, u: torch.Tensor, dtype: torch.dtype) -> list[list[object]]:
+        """`ops` for every rotation weight of a block, u [W, B, c, N, 2, 2]: one list per
+        weight, built in turn, as `Steps` built them one weight at a time."""
+        return [self.ops(part, dtype) for part in u.unbind(0)]
+
     @abstractmethod
     def inverse_ops(self, u: torch.Tensor, dtype: torch.dtype) -> list[object]:
         """Each cell's operand for `back_runner`."""
@@ -595,16 +600,26 @@ class KronBackend(Backend):
         return total
 
     def ops(self, u: torch.Tensor, dtype: torch.dtype) -> list[object]:
-        mats = [m.to(dtype) for m in _kron.kron_factors(u, self.plan)]
-        return [[m[:, c] for m in mats] for c in range(u.shape[1])]
+        # A cell's operand: per group, a [B, K, K] view of one [B, c, K, K], `kron_factors`'
+        # products cast to dtype (`_kron.kron_blocks` builds them, bitwise).
+        return _per_cell(_kron.kron_blocks(u, self.plan, dtype), 1)
+
+    def weight_ops(self, u: torch.Tensor, dtype: torch.dtype) -> list[list[object]]:
+        """Every weight's in one build, [W, B, c, K, K] per group (0.2.0 C1-c), when no cast
+        follows (complex128): then the W blocks and the build's products stay within
+        `buffer_bytes`' (W - 1) blocks and BUILD_BYTES per entry (20·W bytes an entry against
+        16·(W - 1) + 36). In complex64 each weight's cast would come on top, so the weights
+        are built in turn; a backend with operands of its own (`triton`) builds its own."""
+        if type(self).ops is not KronBackend.ops or dtype != u.dtype:
+            return super().weight_ops(u, dtype)
+        mats = _kron.kron_blocks(u, self.plan, dtype)
+        return [_per_cell([m[w] for m in mats], 1) for w in range(len(u))]
 
     def inverse_ops(self, u: torch.Tensor, dtype: torch.dtype) -> list[object]:
-        # [c, 2B, K, K]: each cell's inverse factors for ψ̄ then λ, contiguous per cell.
-        mats = []
-        for m in _kron.kron_factors(inverse_pair(u), self.plan):  # [2, B, c, K, K]
-            k = m.shape[-1]
-            mats.append(m.to(dtype).permute(2, 0, 1, 3, 4).reshape(u.shape[1], -1, k, k))
-        return [[m[c] for m in mats] for c in range(u.shape[1])]
+        # [c, 2B, K, K]: each cell's inverse factors for ψ̄ then λ, contiguous per cell, built
+        # in that layout ([c, 2, B] leading), with no reordered copy.
+        mats = _kron.kron_blocks(inverse_pair(u), self.plan, dtype, order=(2, 0, 1))
+        return _per_cell([m.flatten(1, 2) for m in mats], 0)
 
     def runner(self, state: torch.Tensor) -> Runner:
         return _KronRunner(state, self.plan)
@@ -630,6 +645,11 @@ class KronBackend(Backend):
     def zero(self, acc: object) -> None:
         for a in _tensors(acc):
             a.zero_()
+
+
+def _per_cell(mats: Sequence[torch.Tensor], dim: int) -> list[object]:
+    """Each cell's operand, the tuple of every group's factors for it: views along `dim`."""
+    return list(zip(*(m.unbind(dim) for m in mats), strict=True))
 
 
 def _tensor(op: object) -> torch.Tensor:
@@ -698,15 +718,25 @@ class Steps:
 
     def op(self, cell: int, weight: int, *, inverse: bool = False) -> object:
         """Cell `cell`'s operand for a rotation weight; the last block built is kept, per
-        weight, forward and inverse."""
+        weight, forward and inverse. A forward block is built for every weight at once
+        (`Backend.weight_ops`), an inverse one per weight."""
         size = self.block
         block, key = cell // size, (inverse, weight)
-        if key not in self._blocks or self._blocks[key][0] != block:
-            self._blocks.pop(key, None)  # its memory, before the next block is built
-            u = self.u[weight, :, block * size : (block + 1) * size]
-            make = self.backend.inverse_ops if inverse else self.backend.ops
-            self._blocks[key] = (block, make(u, self.dtype))
-        return self._blocks[key][1][cell % size]
+        entry = self._blocks.get(key)
+        if entry is None or entry[0] != block:
+            cells = slice(block * size, (block + 1) * size)
+            if inverse:
+                self._blocks.pop(key, None)  # its memory, before the next block is built
+                entry = (block, self.backend.inverse_ops(self.u[weight, :, cells], self.dtype))
+                self._blocks[key] = entry
+            else:
+                for w in range(len(self.u)):
+                    self._blocks.pop((False, w), None)
+                built = self.backend.weight_ops(self.u[:, :, cells], self.dtype)
+                for w, ops in enumerate(built):
+                    self._blocks[False, w] = (block, ops)
+                entry = self._blocks[key]
+        return entry[1][cell - block * size]
 
     def after(self, j: int) -> torch.Tensor:
         """The phase that follows step j."""
@@ -726,6 +756,9 @@ class Steps:
             stage = j % self.stages
             op = self.op(j // self.per_cell, self.weight[stage])
             runner.step(op, self.start if j == 0 else None, self.after(j))
+            # No reference to a block outlives its step, so a block (every weight's, in one
+            # buffer) is let go of before the next one is built.
+            del op
             if keep is not None:
                 keep(j, runner.state)
         return runner.state
@@ -742,6 +775,7 @@ class Steps:
             runner.step(
                 op, self.start if j == first else None, self.end if j == last else self.post[stage]
             )
+            del op  # as in `forward`
 
 
 def block_cells(backend: Backend, batch: int) -> int:

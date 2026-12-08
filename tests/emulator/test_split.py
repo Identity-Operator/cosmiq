@@ -11,7 +11,7 @@ import pytest
 import torch
 
 from cosmiq._errors import FormatError
-from cosmiq.emulator import _precision, _split, _triton
+from cosmiq.emulator import _kron, _precision, _split, _triton
 from cosmiq.emulator._contracts import EngineOptions, Evolution, Problem
 from cosmiq.emulator._dense import evolve_dense, hamiltonians, initial_state
 from cosmiq.emulator._engine import evolve
@@ -717,6 +717,105 @@ def test_the_audits_worst_problems_keep_their_estimates_honest(
     assert evolution.info.error_estimate is not None
     actual = float((evolution.state - exact(p)).norm(dim=-1).max())
     assert actual <= evolution.info.error_estimate
+
+
+# --- 0.2.0 C1-c and C1-d: the batched operands and the flat loop are 0.1.0's steps, bitwise ----
+
+
+def base_ops(plan: list[tuple[int, int]], u: torch.Tensor, dtype: torch.dtype) -> list[object]:
+    """`KronBackend.ops` as 0.1.0 (and v020-base) wrote it."""
+    mats = [m.to(dtype) for m in _kron.kron_factors(u, plan)]
+    return [[m[:, c] for m in mats] for c in range(u.shape[1])]
+
+
+def base_inverse_ops(
+    plan: list[tuple[int, int]], u: torch.Tensor, dtype: torch.dtype
+) -> list[object]:
+    """`KronBackend.inverse_ops` as 0.1.0 wrote it."""
+    mats = []
+    for m in _kron.kron_factors(_split.inverse_pair(u), plan):
+        k = m.shape[-1]
+        mats.append(m.to(dtype).permute(2, 0, 1, 3, 4).reshape(u.shape[1], -1, k, k))
+    return [[m[c] for m in mats] for c in range(u.shape[1])]
+
+
+def flat_steps(
+    atoms: int, cells: int, batch: int, n_sub: int, scheme: _split.Scheme, dtype: torch.dtype
+) -> tuple[Steps, torch.Tensor]:
+    p = random_problem(atoms, cells, batch, per_row=batch > 1, seed=7 * atoms + n_sub)
+    tau = p.dt / n_sub
+    u = _split.scheme_u(p.omega, p.phase, p.detuning, tau, scheme)
+    phases = Phases.build(interaction_diagonal(p.positions, p.c6), tau, dtype, scheme)
+    psi = torch.randn(batch, 1 << atoms, dtype=C128, generator=torch.Generator().manual_seed(3))
+    return Steps(KronBackend(atoms), u, phases, n_sub, dtype, scheme), psi.to(dtype)
+
+
+@pytest.mark.parametrize("atoms", [1, 2, 5, 6, 10, 13, 14])
+@pytest.mark.parametrize("dtype", [C128, C64])
+def test_the_operands_are_0_1_0s_bitwise_in_the_same_layout(atoms: int, dtype: torch.dtype) -> None:
+    backend = KronBackend(atoms)
+    g = torch.Generator().manual_seed(atoms)
+    u = torch.randn(3, 2, 4, atoms, 2, 2, dtype=C128, generator=g)  # [W, B, c, N, 2, 2]
+    by_weight = backend.weight_ops(u, dtype)
+    for w in range(3):
+        for got in (backend.ops(u[w], dtype), by_weight[w]):
+            want = base_ops(backend.plan, u[w], dtype)
+            for a, b in zip(got, want, strict=True):
+                for x, y in zip(_split._tensors(a), _split._tensors(b), strict=True):
+                    assert x.stride() == y.stride()
+                    assert torch.equal(x, y)
+        inverse = backend.inverse_ops(u[w], dtype)
+        for a, b in zip(inverse, base_inverse_ops(backend.plan, u[w], dtype), strict=True):
+            for x, y in zip(_split._tensors(a), _split._tensors(b), strict=True):
+                assert x.is_contiguous()
+                assert torch.equal(x, y)
+
+
+def test_every_weight_is_built_at_once_in_double_and_in_turn_in_single(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend = KronBackend(6)
+    u = torch.randn(3, 1, 2, 6, 2, 2, dtype=C128, generator=torch.Generator().manual_seed(5))
+    calls: list[int] = []
+    real = _split._kron.kron_blocks
+
+    def spy(u: torch.Tensor, *args: object, **kw: object) -> list[torch.Tensor]:
+        calls.append(u.dim())
+        return real(u, *args, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(_split._kron, "kron_blocks", spy)
+    backend.weight_ops(u, C128)
+    assert calls == [6]  # one build, [W, B, c, N, 2, 2]
+    calls.clear()
+    backend.weight_ops(u, C64)
+    assert calls == [5, 5, 5]  # a weight at a time, each cast before the next
+    calls.clear()
+    triton = _triton.TritonBackend(6)  # operands of its own: its `ops`, a weight at a time
+    got = triton.weight_ops(u, C128)
+    assert calls == []
+    for w in range(3):
+        for x, y in zip(got[w], triton.ops(u[w], C128), strict=True):
+            assert torch.equal(_split._tensor(x), _split._tensor(y))
+
+
+def test_a_forward_block_lets_go_of_the_last_before_it_builds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_split, "BLOCK", 2)
+    steps, psi = flat_steps(4, 5, 1, 1, _split.FOURTH, C128)
+    held: list[list[tuple[bool, int]]] = []
+    real = steps.backend.weight_ops
+
+    def spy(u: torch.Tensor, dtype: torch.dtype) -> list[list[object]]:
+        held.append(list(steps._blocks))
+        return real(u, dtype)
+
+    monkeypatch.setattr(steps.backend, "weight_ops", spy)
+    steps.forward(psi.clone(), 0, steps.count)
+    assert held == [[], [], []]  # blocks 0, 1, 2 of 5 cells: nothing forward held at each build
+    steps.op(4, 1, inverse=True)
+    steps.op(0, 0)  # an inverse block stays while a forward one is rebuilt
+    assert held[-1] == [(True, 1)]
 
 
 # --- 0.2.0 C1-a: fine-at-one ---------------------------------------------------------------
