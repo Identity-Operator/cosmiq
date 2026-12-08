@@ -476,7 +476,7 @@ def test_forward_mode_is_refused_through_the_bit_blocks(pairs: bool) -> None:
     correlation() raises (their Functions have no jvp), rather than giving a wrong tangent."""
     p = random_probabilities(1, 3, seed=1)
     with fwad.dual_level():
-        dual = fwad.make_dual(p, torch.ones_like(p))
+        dual = fwad.make_dual(p, torch.ones_like(p))  # type: ignore[no-untyped-call,unused-ignore]
         reading = Readout(dual, 3)
         with pytest.raises((NotImplementedError, RuntimeError), match="jvp"):
             reading.raw_pairs if pairs else reading.raw_density  # noqa: B018 (the property raises)
