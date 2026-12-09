@@ -8,7 +8,7 @@ in one of these folders. Nothing here was measured on a real quantum computer.
 | --- | --- | --- |
 | [`sdk-comparison/`](sdk-comparison/README.md) | cosmiq 0.1.0 next to SciPy, Bloqade, Amazon Braket, Pulser and PennyLane on the same problems and the same accuracy target: time to a 10⁻⁵ density error, gradient cost at 3, 10 and 30 parameters, batches, and reach in 60 s | AMD Ryzen 9 3950X and 5900XT CPUs; NVIDIA RTX 3090 |
 | [`0.1.0/`](0.1.0/README.md) | cosmiq 0.1.0 alone: one exact gradient at 20 to 26 atoms on one GPU, and its accuracy on the CPU at 10 to 16 atoms | NVIDIA RTX 3090; AMD EPYC 7502P and Ryzen 9 3900X CPUs |
-| [`0.1.1/`](0.1.1/README.md) | cosmiq 0.1.1's memory records, including 26 and 27 atoms with a gradient on one 24 GB GPU | NVIDIA RTX 3090; AMD EPYC CPUs |
+| [`0.1.1/`](0.1.1/README.md) | cosmiq 0.1.1's memory records and their scripts, including 26 and 27 atoms with a gradient on one 24 GB GPU | NVIDIA RTX 3090; AMD EPYC CPUs |
 
 ## Run it yourself
 
@@ -31,6 +31,13 @@ cosmiq 0.1.0's own checks:
 cd cosmiq/benchmarks/0.1.0
 bash run_cpu.sh            # accuracy against the SciPy reference at 10, 12, 14 and 16 atoms
 bash run_gpu.sh            # one exact gradient at 20 to 26 atoms, NVIDIA GPU
+```
+
+cosmiq 0.1.1's GPU memory probe (26, 27 and 28 atoms with a gradient, NVIDIA GPU):
+
+```bash
+cd cosmiq/benchmarks/0.1.1/scripts
+bash run_gpu.sh
 ```
 
 Each folder's README lists every test, the exact commands, the machines and the accuracy rule.
