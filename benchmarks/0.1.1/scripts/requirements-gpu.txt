@@ -1,0 +1,5 @@
+# The GPU runs' versions (data/gate-gpu/freeze-gpu.txt), beside cosmiq from PyPI. Python 3.12.
+# torch 2.15.0 is PyPI's default Linux wheel, built with CUDA 13.2.
+torch==2.15.0
+numpy==2.5.4
+pydantic==2.14.1
