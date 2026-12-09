@@ -1,0 +1,4 @@
+# The scipy venv: the exact versions every published run installed (Linux x86_64, Python 3.12).
+# Install with ../setup.sh, or: python3.12 -m venv venvs/scipy && venvs/scipy/bin/pip install -r requirements/scipy.txt
+numpy==2.5.5
+scipy==1.18.1

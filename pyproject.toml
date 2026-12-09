@@ -152,7 +152,7 @@ exclude = ["review", "audits"]
 line-length = 100
 target-version = "py311"
 src = ["src", "tests", "tools"]
-extend-exclude = ["review", "audits"]
+extend-exclude = ["review", "audits", "benchmarks"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "PT", "S", "N"]

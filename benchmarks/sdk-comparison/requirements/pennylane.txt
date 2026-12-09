@@ -1,0 +1,29 @@
+# The pennylane venv: the exact versions every published run installed (Linux x86_64, Python 3.12).
+# Install with ../setup.sh, or: python3.12 -m venv venvs/pennylane && venvs/pennylane/bin/pip install -r requirements/pennylane.txt
+# PennyLane 0.45.1 is the newest release with qml.pulse; jax/jaxlib 0.4.38 is the newest JAX it runs with.
+appdirs==1.4.4
+autograd==1.8.0
+autoray==0.8.4
+cachetools==8.0.5
+certifi==2026.11.20
+charset-normalizer==3.5.3
+diastatic-malt==2.15.3
+gast==0.7.0
+idna==3.21
+jax==0.4.38
+jaxlib==0.4.38
+ml-dtypes==0.7.0
+networkx==3.7
+numpy==2.5.5
+opt-einsum==3.4.0
+packaging==26.4
+pennylane==0.45.1
+pennylane-lightning==0.45.0
+requests==2.34.2
+rustworkx==0.18.1
+scipy==1.18.1
+scipy-openblas32==0.3.34.481.6
+termcolor==3.4.0
+tomlkit==0.15.3
+typing-extensions==4.16.0
+urllib3==2.8.0
