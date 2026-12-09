@@ -37,7 +37,6 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 import torch
-from torch.utils.checkpoint import checkpoint
 
 from cosmiq._errors import refuse
 
@@ -639,6 +638,10 @@ def evolve(
     """The dressed state after every cell of (Ω, Δ_eff) [n_t], from |g…g⟩. `kicks[k]` = δφ
     is a phase step before cell k. `checkpointed` wraps each cell in torch's checkpoint (a
     gradient run keeps one state per cell). `watch(k, chi)` sees the state after cell k."""
+    if checkpointed:
+        # Imported here, not at the top: torch.utils.checkpoint's import pulls in sympy (about
+        # 0.6 s on torch 2.5.1), which only a gradient run needs.
+        from torch.utils.checkpoint import checkpoint
     chi = sub.initial(dtype)
     kicks = kicks or {}
     for k in range(omega.shape[0]):

@@ -365,3 +365,139 @@ def test_the_peak_is_flat_in_n_t_apart_from_the_per_cell_arrays() -> None:
         # marks), plus a state; a state-sized array per cell would be 90 states.
         growth = long["measured"] - short["measured"]
         assert growth <= long["engine"] - short["engine"] + long["state"], (short, long)
+
+
+# --- 0.1.1: a whole run's readout (plan v0.1.1 §2) ------------------------------------------------
+
+# A gradient run through the public API, density() and correlation() (and a diagonal where the
+# readout map's own arrays count), its peak measured as PROBE measures the engine's, against the
+# front end's whole estimate: the engine's, the observables' `extra` per trajectory and what the
+# run holds (`kept`), as `Emulator._chunk` sums them.
+RUN_PROBE = r"""
+import json, os, sys, tempfile
+import torch
+from torch.profiler import ProfilerActivity, profile
+import cosmiq as cq
+from cosmiq.devices import get
+from cosmiq.emulator import (
+    Emulator, NoiseModel, _api, _engine, _memory, correlation, density, diagonal,
+)
+
+cfg = json.loads(sys.argv[1])
+torch.set_num_threads(1)
+F64 = torch.float64
+atoms = cfg["atoms"]
+seen = {}
+chunk = _api.Emulator._chunk
+
+
+def counted(self, n_atoms, total, n_cells, shared, grad, device, extra, kept, options, gate,
+            table=0):
+    engine = _engine.memory_estimate(
+        n_atoms, total, shared_positions=shared, requires_grad=grad, options=options,
+        device=device, n_cells=n_cells, gate=gate,
+    )
+    seen.update(engine=engine, extra=extra, kept=kept, total=total)
+    return chunk(self, n_atoms, total, n_cells, shared, grad, device, extra, kept, options, gate,
+                 table)
+
+
+_api.Emulator._chunk = counted
+register = cq.Register.chain(atoms, 6.0)
+omega = torch.tensor(7.0, dtype=F64, requires_grad=True)
+drive = cq.GlobalDrive(cq.constant(0.2, omega), cq.constant(0.2, 2.0))
+schedule = cq.Schedule.from_drive(register, cq.Drive(drive))
+leaves = [omega]
+rates = {}
+if cfg["spam"] == "on":
+    rates = {"spam.false_positive": 0.03, "spam.false_negative": 0.11}
+elif cfg["spam"] == "grad":
+    eps = torch.tensor(0.03, dtype=F64, requires_grad=True)
+    eps2 = torch.tensor(0.11, dtype=F64, requires_grad=True)
+    rates = {"spam.false_positive": eps, "spam.false_negative": eps2}
+    leaves += [eps, eps2]
+observables = [density(), correlation()]
+if cfg["diagonal"]:
+    observables.append(diagonal(torch.linspace(-1.0, 1.0, 2**atoms, dtype=F64)))
+emulator = Emulator(precision="double")
+g = torch.Generator().manual_seed(2)
+weights = {
+    "density": torch.randn(1, atoms, generator=g, dtype=F64),
+    "correlation": torch.randn(1, atoms, atoms, generator=g, dtype=F64),
+    "diagonal": torch.ones(1, dtype=F64),
+}
+
+
+def run():
+    result = emulator.run(
+        schedule, spec=get("cosmiq-ref-1"), dt=0.02, observables=observables,
+        noise=NoiseModel(rates) if rates else None,
+    )
+    loss = sum((v * weights[k]).sum() for k, v in result.expectations.items())
+    grads = torch.autograd.grad(loss, leaves)
+    return result, grads
+
+
+run()  # warm, at the same size (kernels, caches); the second run is measured
+seen.clear()
+with profile(activities=[ProfilerActivity.CPU], profile_memory=True) as prof:
+    result, grads = run()
+with tempfile.TemporaryDirectory() as folder:
+    path = os.path.join(folder, "trace.json")
+    prof.export_chrome_trace(path)
+    with open(path) as f:
+        events = json.load(f)["traceEvents"]
+records = sorted((e for e in events if e.get("name") == "[memory]"), key=lambda e: e["ts"])
+live = top = 0
+for record in records:
+    live += record["args"]["Bytes"]
+    top = max(top, live)
+estimate = seen["engine"] + seen["total"] * seen["extra"] + seen["kept"]
+print(json.dumps({
+    "measured": top, "estimate": estimate - _memory.OVERHEAD, "engine": seen["engine"],
+    "extra": seen["extra"], "kept": seen["kept"], "row": 8 << atoms,
+    "finite": all(bool(torch.isfinite(g).all()) for g in grads),
+    "torch": torch.__version__,
+}))
+"""
+
+
+@pytest.mark.parametrize("atoms", [18, 20])
+def test_a_runs_readout_is_inside_the_estimate(atoms: int) -> None:
+    """Plan v0.1.1 §2's CPU memory rule: a gradient run with density() and correlation() at
+    N = 18 and 20, the readout errors off, on, and requiring grad (with a diagonal, so the
+    read distribution's per-site arrays are live too): the allocator's peak (OMP 1, the
+    profiler's records) is at most the front end's estimate less OVERHEAD."""
+    configs = [
+        {"atoms": atoms, "spam": "off", "diagonal": False},
+        {"atoms": atoms, "spam": "on", "diagonal": False},
+        {"atoms": atoms, "spam": "grad", "diagonal": False},
+        {"atoms": atoms, "spam": "grad", "diagonal": True},
+    ]
+    env = {**os.environ, "OMP_NUM_THREADS": "1"}
+    procs = [
+        subprocess.Popen(  # noqa: S603 (our own interpreter and code)
+            [sys.executable, "-c", RUN_PROBE, json.dumps(cfg)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+        )
+        for cfg in configs
+    ]
+    results = []
+    for proc in procs:
+        out, err = proc.communicate(timeout=900)
+        assert proc.returncode == 0, err
+        results.append(json.loads(out.strip().splitlines()[-1]))
+    path = os.environ.get("COSMIQ_READOUT_PEAKS_OUT")
+    if path:  # the box run's evidence, unrounded (plan v0.1.1 §2)
+        with open(path, "a", encoding="utf-8") as sink:
+            for cfg, result in zip(configs, results, strict=True):
+                sink.write(json.dumps({"probe": "readout", "cfg": cfg, **result}) + "\n")
+    for cfg, result in zip(configs, results, strict=True):
+        assert result["finite"], cfg
+        assert result["measured"] <= result["estimate"], (cfg, result)
+    # The readout map under ε's gradient keeps N more [D] arrays a trajectory, counted.
+    plain, held = results[2]["extra"], results[3]["extra"]
+    assert held - plain >= atoms * results[3]["row"]

@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 import pytest
 import torch
+from torch.autograd.gradcheck import gradgradcheck
 
 import cosmiq as cq
 from cosmiq import CapabilityError, FormatError, formats
@@ -34,6 +35,7 @@ from cosmiq.emulator import (
 )
 from cosmiq.emulator._contracts import EngineOptions
 from cosmiq.results import RYDBERG
+from emulator.test_observables import Readout010
 from reference._expm import evolve as reference_evolve
 from reference._schedules import spec_with
 
@@ -795,3 +797,141 @@ def test_the_guides_first_example_runs(capsys: pytest.CaptureFixture[str]) -> No
     first = re.findall(r"```python\n(.*?)```", guide.read_text(encoding="utf-8"), re.S)[0]
     exec(compile(first, str(guide), "exec"), {})  # noqa: S102 (our own document)
     assert "emulation on cosmiq-ref-1@2.0.0" in capsys.readouterr().out
+
+
+# --- 0.1.1: the readout's memory (plan v0.1.1 §2) ----------------------------------------------
+
+
+def test_a_diagonal_function_is_counted_before_it_is_called() -> None:
+    """Plan M3, M4: the [2^N, N] table a function of the bits needs is checked against the
+    budget before the function runs; a table that doesn't fit is ENG_MEMORY, and the
+    function is never called. With room, it's called once and its value is the weights'."""
+    calls: list[tuple[int, ...]] = []
+
+    def energy(bits: torch.Tensor) -> torch.Tensor:
+        calls.append(tuple(bits.shape))
+        return bits.sum(1).double()
+
+    atoms, size = 4, 16
+    table = 8 * atoms * size + 2 * 8 * size  # the weights it keeps are held, not the table's
+    schedule = flat(atoms=atoms)
+    tight = Emulator(method="dense", max_memory=_memory.OVERHEAD + table)
+    with pytest.raises(
+        MemoryError,
+        match=r"\[ENG_MEMORY\] a diagonal given as a function of the bits needs the \[2\^4, 4\] "
+        r"table first, about 64\.0 MiB, above the 64\.0 MiB budget; fix: pass the diagonal's "
+        r"2\^N weights instead of a function, raise max_memory=, or emulate fewer atoms$",
+    ):
+        tight.run(schedule, spec=REF, observables=[diagonal(energy)])
+    assert calls == []
+    # The table fits, the run doesn't: the run's own refusal, and still never called.
+    room = Emulator(method="dense", max_memory=_memory.OVERHEAD + table + 8 * size + 4096)
+    with pytest.raises(MemoryError, match=r"\[ENG_MEMORY\] one trajectory of 4 atoms needs"):
+        room.run(schedule, spec=REF, observables=[diagonal(energy)])
+    assert calls == []
+    result = DENSE.run(schedule, spec=REF, observables=[diagonal(energy), density()])
+    assert calls == [(size, atoms)]
+    index = torch.arange(size, dtype=torch.int64)
+    weights = ((index[:, None] >> torch.arange(atoms - 1, -1, -1)) & 1).sum(1).double()
+    same = DENSE.run(schedule, spec=REF, observables=[diagonal(weights)])
+    assert torch.equal(result.expectations["diagonal"], same.expectations["diagonal"])
+
+
+def test_second_order_gradients_through_dense_and_density(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Plan m4: second derivatives through method="dense" and density() at N = 3 (gradgradcheck),
+    and the same Hessian-vector product as 0.1.0's readout: its first derivative bit for bit,
+    its second within 1e-14 (relative L2)."""
+    register = cq.Register.chain(3, 7.0)
+    zero = torch.zeros(1, dtype=F64)
+
+    def f(values: torch.Tensor) -> torch.Tensor:
+        amplitude = cq.pwl(T, torch.cat([zero, values, zero]))
+        drive = cq.GlobalDrive(amplitude, cq.constant(0.2, 1.5))
+        schedule = cq.Schedule.from_drive(register, cq.Drive(drive))
+        value: torch.Tensor = DENSE.run(schedule, spec=REF, observables=[density()]).expectations[
+            "density"
+        ]
+        return value
+
+    values = torch.tensor([6.0, 9.0], dtype=F64, requires_grad=True)
+    assert gradgradcheck(f, (values,))
+    w = torch.tensor([[1.0, -2.0, 0.5]], dtype=F64)
+    v = torch.tensor([0.3, -0.7], dtype=F64)
+
+    def hvp() -> tuple[torch.Tensor, ...]:
+        value = f(values)
+        (g,) = torch.autograd.grad((value * w).sum(), values, create_graph=True)
+        (h,) = torch.autograd.grad((g * v).sum(), values)
+        return value.detach(), g.detach(), h
+
+    new = hvp()
+    monkeypatch.setattr(_api, "Readout", Readout010)
+    old = hvp()
+    assert torch.equal(new[0], old[0])
+    assert torch.equal(new[1], old[1])
+    assert float((new[2] - old[2]).norm()) <= 1e-14 * float(old[2].norm()), (new[2], old[2])
+
+
+def test_the_half_memory_hint_only_where_complex64_would_halve() -> None:
+    """A1 open item (b): "precision='single' would take about half" is said only when the
+    estimate took the run in complex128; a run already in complex64 has no half to gain."""
+    schedule = flat(atoms=4)
+    for precision, hint in (("double", True), ("auto", True), ("single", False)):
+        emulator = Emulator(precision=precision, max_memory=_memory.OVERHEAD + 1000)  # type: ignore[arg-type]
+        with pytest.raises(
+            MemoryError, match=r"\[ENG_MEMORY\] one trajectory of 4 atoms"
+        ) as caught:
+            emulator.run(schedule, spec=REF)
+        assert ("precision='single' would take about half" in str(caught.value)) is hint, precision
+
+
+def test_a_single_chunk_keeps_its_bit_blocks_and_a_checkpointed_one_does_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Audit §7: a gradient run in one chunk keeps density()'s bit blocks for the backward
+    pass; a checkpointed run keeps every chunk's graph until the backward, so its chunks make
+    them again there. The gradients are the same either way."""
+    prog = batch_program()
+    seen: list[bool] = []
+    reduce = _observables._reduce
+
+    def spy(p: torch.Tensor, n_atoms: int, *, pairs: bool, keep: bool = False) -> torch.Tensor:
+        seen.append(keep)
+        return reduce(p, n_atoms, pairs=pairs, keep=keep)
+
+    monkeypatch.setattr(_observables, "_reduce", spy)
+    whole = DENSE.run(prog(X), observables=[density()])
+    assert not whole.report.checkpointed
+    assert seen == [True]
+    expected = torch.autograd.grad(whole.expectations["density"].sum(), list(prog.parameters()))
+    seen.clear()
+    big_rows(monkeypatch)
+    chunked = Emulator(method="dense", max_memory=GIB // 2).run(prog(X), observables=[density()])
+    assert chunked.report.checkpointed
+    got = torch.autograd.grad(chunked.expectations["density"].sum(), list(prog.parameters()))
+    assert seen  # the forwards and the backward's recomputes
+    assert not any(seen)
+    for a, b in zip(got, expected, strict=True):  # chunks sum in another order
+        torch.testing.assert_close(a, b)
+
+
+def test_a_spam_rate_that_requires_grad_counts_the_readout_maps_arrays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Plan v0.1.1 B1: with a readout rate that requires grad and the read distribution asked
+    for, autograd keeps `Readout.mapped`'s per-site [D] arrays, one per atom: the front end's
+    `extra` per trajectory counts N more [D] float64 arrays than with a constant rate."""
+    seen: list[int] = []
+    chunk = _api.Emulator._chunk
+
+    def spy(self: Any, *args: Any, **kwargs: Any) -> int:
+        seen.append(args[6])  # extra
+        return chunk(self, *args, **kwargs)
+
+    monkeypatch.setattr(_api.Emulator, "_chunk", spy)
+    atoms = 3
+    for rate in (torch.tensor(0.03, dtype=F64), torch.tensor(0.03, dtype=F64, requires_grad=True)):
+        noise = NoiseModel({"spam.false_positive": rate})
+        result = DENSE.run(flat(atoms=atoms), spec=REF, observables=[probabilities()], noise=noise)
+        assert torch.isfinite(result.expectations["probabilities"]).all()
+    assert seen[1] - seen[0] == atoms * 8 * 2**atoms

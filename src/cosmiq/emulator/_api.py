@@ -25,7 +25,6 @@ from typing import Any, Literal, cast
 import numpy as np
 import numpy.typing as npt
 import torch
-from torch.utils.checkpoint import checkpoint, set_checkpoint_early_stop
 
 from cosmiq._errors import Accepted, Checks, FormatError, Hit, Refused, refuse, through
 from cosmiq._schedule import Samples, Schedule
@@ -54,7 +53,15 @@ from cosmiq.emulator._contracts import (
     Problem,
 )
 from cosmiq.emulator._noise import Draws, NoiseModel, Value
-from cosmiq.emulator._observables import Observable, Readout, refuse_large
+from cosmiq.emulator._observables import (
+    Observable,
+    Readout,
+    block_bytes,
+    kept_bits_bytes,
+    prepare,
+    refuse_large,
+)
+from cosmiq.emulator._precision import storage_dtype
 from cosmiq.emulator._report import UNVERIFIED_NOTE, EmulationReport
 from cosmiq.results import Shots
 
@@ -68,6 +75,10 @@ FRONT_END_ARRAYS = 2
 READ_ARRAYS = 3
 """More [D] arrays per trajectory while the read distribution is built (`probabilities()`,
 `projector`, `diagonal`): the last one, the next one and its two halves."""
+GRAD_ARRAYS = 1
+"""With a gradient, [D] float64 arrays per trajectory for each of `density()` and
+`correlation()`: |ψ|²'s cotangent from its bit blocks (`_observables._Transposed`), which
+autograd holds until both are summed."""
 NORM_TOLERANCE = 1e-5
 """How far from 1 a row of `initial=` may be: loose enough for a complex64 state that went
 through a few gates, tight enough to catch one that was never normalised."""
@@ -675,6 +686,7 @@ class Emulator(torch.nn.Module):
             cells = dataclasses.replace(cells, omega=filtered)
         if initial is not None:
             notes.append("the run started from the given state (initial=), not |g…g⟩")
+        # A diagonal's function of the bits runs later, once its table is counted (M4).
         evaluators = [(o.name, o.bind(n_atoms, batch, device)) for o in observables]
         readout = (model.value("spam.false_positive"), model.value("spam.false_negative"))
         grad = torch.is_grad_enabled() and cells.requires_grad(readout)
@@ -684,11 +696,23 @@ class Emulator(torch.nn.Module):
         varies = draws.present is not None or hardware.lost is not None
         entries = [(o.name, o.shape(n_atoms), o._weighted(varies)) for o in observables]
         held, adding = _Sums.footprint(entries, batch, k)
-        arrays = FRONT_END_ARRAYS + (READ_ARRAYS if any(o._full for o in observables) else 0)
+        full = any(o._full for o in observables)
+        arrays = FRONT_END_ARRAYS + (READ_ARRAYS if full else 0)
+        bit_reads = sum(o._reads_bits() for o in observables)
+        if grad and bit_reads:
+            arrays += GRAD_ARRAYS * bit_reads
+        if grad and full and _spam_requires_grad(readout):
+            arrays += n_atoms  # `Readout.mapped`: autograd keeps each site's [D] (plan B1)
         extra = (size * 8 * arrays if (evaluators or shots is not None) else 0) + adding
         if initial is not None:
             extra += size * initial.element_size()  # each chunk's rows of it
         kept = (batch * size * 16 if keep_state else 0) + held
+        kept += sum(o._held_bytes(n_atoms) for o in observables)
+        if bit_reads:
+            kept += block_bytes(n_atoms, total)
+        if grad and bit_reads:  # each one's table, kept for its backward (a single chunk)
+            kept += bit_reads * kept_bits_bytes(n_atoms)
+        table = max((o._table_bytes(n_atoms) for o in observables), default=0)
         n_cells = int(samples.t.shape[0])
         if density:  # its limits name themselves before any chunk is sized (contracts §A1)
             _density.check_size(n_atoms, grad, checks)
@@ -713,10 +737,13 @@ class Emulator(torch.nn.Module):
             kept,
             run_options,
             accepted,
+            table,
         )
         bounds = [(r0, min(total, r0 + chunk)) for r0 in range(0, total, chunk)]
         if trajectory and grad and len(bounds) > 1:
             refuse("TRAJ_CHUNK", total=total, chunks=len(bounds))
+        for _, evaluate in evaluators:
+            prepare(evaluate)
         # The point of record (contracts C5.2): a call that bypassed a refusal is counted and
         # warned about here, once; a refusal from here on leaves the count as it is.
         reason = _provenance.bypassed(self, hits) if hits else None
@@ -761,7 +788,9 @@ class Emulator(torch.nn.Module):
                     return (state, None, ())
                 p = _density.populations(state) if density else _squared(state)
                 present = None if not varies else presence[r0:r1]
-                reading = Readout(p, n_atoms, present, *readout)
+                # A checkpointed run keeps every chunk's graph until the backward, so its bit
+                # blocks aren't kept on it (`KEEP_BITS_BYTES`).
+                reading = Readout(p, n_atoms, present, *readout, keep_bits=not checkpointed)
                 values = tuple(evaluate(reading) for _, evaluate in evaluators)
                 score = evolution.score
                 if score is not None:  # gradient="trajectory": its score-function term
@@ -772,6 +801,9 @@ class Emulator(torch.nn.Module):
                 return (state if keep_state else None, p.detach(), values)
 
             if checkpointed:
+                # Imported here: on some torch versions it pulls in sympy (issue #4).
+                from torch.utils.checkpoint import checkpoint, set_checkpoint_early_stop
+
                 with set_checkpoint_early_stop(False):
                     state, p, values = checkpoint(
                         piece, r0, r1, use_reentrant=False, preserve_rng_state=False
@@ -866,11 +898,14 @@ class Emulator(torch.nn.Module):
         kept: int,
         options: EngineOptions,
         gate: Accepted,
+        table: int = 0,
     ) -> int:
         """The most trajectories one `evolve` may take: the engine's estimate plus `extra`
         bytes per trajectory (the observables), inside the budget less `kept` (states the
-        result keeps). `options` are the run's (the emulator's, but a trajectory gradient's
-        precision off the CPU), and `gate` what the call bypassed (6c-2)."""
+        result keeps, and what the observables hold through the run). `options` are the
+        run's (the emulator's, but a trajectory gradient's precision off the CPU), and `gate`
+        what the call bypassed (6c-2). `table` is what an observable builds once before the
+        first chunk (a diagonal's function of the bits): refused when it doesn't fit."""
         limit = options.max_memory
         budget = (_memory.default_max_memory(device) if limit is None else limit) - kept
 
@@ -887,18 +922,31 @@ class Emulator(torch.nn.Module):
             )
             return estimate + rows * extra
 
-        if need(total) <= budget:
+        fix = "raise max_memory=, or emulate fewer atoms"
+        if table and _memory.OVERHEAD + table > budget:
+            why = (
+                f"a diagonal given as a function of the bits needs the [2^{n_atoms}, "
+                f"{n_atoms}] table first, about {_size(_memory.OVERHEAD + table)}, above the "
+                f"{_size(max(budget, 0))} budget"
+            )
+            fix = "pass the diagonal's 2^N weights instead of a function, " + fix
+        elif need(total) <= budget:
             return total
-        if need(1) > budget:
-            # neither takes complex64
+        elif need(1) > budget:
+            # Neither density_matrix nor a trajectory gradient takes complex64, and a run the
+            # estimate already took in complex64 (precision='single', or auto on CUDA) has no
+            # half to gain.
             complex128 = options.method == "density_matrix" or options.gradient == "trajectory"
-            single = "" if complex128 else " (precision='single' would take about half)"
+            halves = not complex128 and storage_dtype(options.precision, device) == torch.complex128
+            single = " (precision='single' would take about half)" if halves else ""
             why = (
                 f"one trajectory of {n_atoms} atoms needs about {_size(need(1))}, above the "
                 f"{_size(max(budget, 0))} budget{single}"
             )
-            # A smaller batch can't help a single trajectory (audit m5).
-            refuse("ENG_MEMORY", why=why, fix="raise max_memory=, or emulate fewer atoms")
+        else:
+            why = ""
+        if why:  # a smaller batch can't help a single trajectory, nor the table (audit m5)
+            refuse("ENG_MEMORY", why=why, fix=fix)
         low, high = 1, total  # need(low) fits, need(high) doesn't
         while high - low > 1:
             middle = (low + high) // 2
@@ -1274,6 +1322,10 @@ def _moments(weighted: bool, k: int) -> int:
 def _size(count: int) -> str:
     """Bytes for people: "1.50 GiB", "64.0 MiB"."""
     return f"{count / 2**30:.2f} GiB" if count >= 2**30 else f"{count / 2**20:.1f} MiB"
+
+
+def _spam_requires_grad(readout: tuple[Value, Value]) -> bool:
+    return any(isinstance(rate, torch.Tensor) and rate.requires_grad for rate in readout)
 
 
 def _squared(state: torch.Tensor) -> torch.Tensor:

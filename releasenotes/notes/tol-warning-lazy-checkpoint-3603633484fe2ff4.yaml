@@ -1,0 +1,22 @@
+---
+fixes:
+  - |
+    The emulator's front end and its density-matrix, trajectory, blockade and tensor modules
+    import ``torch.utils.checkpoint`` when a gradient run first needs it, not when
+    ``cosmiq.emulator`` is imported. On some torch versions that import pulls in sympy (about
+    0.6 s on torch 2.5.1).
+  - |
+    A run whose error estimate ends above ``tol`` now warns (``UserWarning``), beside the note
+    it already left in the report, because its result isn't shown to meet ``tol``. This covers
+    ``precision="single"`` (with ``tol=None`` too, against complex64's default 1e-4);
+    ``precision="auto"`` in complex64 when complex128 doesn't fit ``max_memory`` (auto moves to
+    double only when double fits); and complex128 at its rounding floor. It applies to
+    ``split``, ``krylov`` and ``density_matrix``. complex64's estimate bounds its error from
+    above and can run well above the actual error, so the warning can fire on a result that did
+    meet ``tol``.
+deprecations:
+  - |
+    ``precision="single"`` with an explicit ``tol`` that the run ends above warns with
+    ``CosmiqDeprecationWarning`` instead of ``UserWarning``: from cosmiq 0.2.0, single precision
+    with a ``tol`` it can't show met is refused, and ``Emulator(..., unverified=...)`` will
+    bypass that refusal.

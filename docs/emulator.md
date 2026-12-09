@@ -124,7 +124,9 @@ ask for them, `state` with `keep_state=True`, and `report`, which says how the r
 
 - **how the run was done:** the simulator, where it ran, its precision and its time steps;
 - **how accurate it is:** the simulator's own error estimate, and after `backward()` a check on
-  the gradient;
+  the gradient. `tol` and the error estimate bound the error against the cell model at `dt`,
+  where each channel is held at its value at the middle of each cell of length `dt`. The cell
+  model's own error against a continuous pulse falls as $dt^2$ and is not estimated;
 - **which noise:** what acted, what was left out and why, the standard error over the noisy
   runs, the calibration and the seed;
 - **how long it took** and the memory it used, and every automatic choice in plain words
@@ -135,8 +137,10 @@ layer rather than through `run`.
 
 ## Gradients
 
-Gradients are exact: they flow from any value the emulator returns back through the device's
-rounding to the program's parameters, and to any network that produced them. The default method
+Gradients are exact for the cell model, the drive held at each cell's midpoint value (see
+[Results and the report](#results-and-the-report) for what that model leaves out): they flow
+from any value the emulator returns back through the device's rounding to the program's
+parameters, and to any network that produced them. The default method
 rebuilds the states on the way back instead of storing them, so a long pulse needs no more
 memory than a short one; when its own check finds a gradient too imprecise, it recomputes it
 another way, and the report says so. `gradient="none"` skips gradients when you only need values.
@@ -316,6 +320,14 @@ tensor.last_report.tensor  # the bond dimension used, and what truncation droppe
 the CPU and single precision on a GPU, keeping phases and sums in double; `"double"` forces
 double precision everywhere. Apple's `"mps"` device is refused, as it has no complex doubles.
 
+When a single-precision run's error estimate ends above `tol`, `precision="auto"` moves to
+double precision if double fits `max_memory`. Otherwise, and always with `precision="single"`,
+the run goes on and warns, beside the note in its report. With `precision="single"` and a
+`tol` you set, the warning is a `cq.CosmiqDeprecationWarning`: from cosmiq 0.2.0 that
+combination is refused, and `unverified=` will bypass the refusal. The estimate bounds
+single precision's error from above and can run well above the actual error, so the warning
+can also come with a result that did meet `tol`.
+
 A batch that doesn't fit in memory is split into pieces that do, and a gradient run recomputes
 each piece on the way back rather than holding them all. `max_memory=` sets the budget in bytes.
 `probabilities()` refuses a very large result unless you ask for it with
@@ -360,6 +372,9 @@ What a bypassed call runs, and why the other refusals stay hard, is in
 ## What it doesn't do yet
 
 - Gradients with `method="krylov"`, and exact gradients through hardware noise above 10 atoms.
+- Forward-mode differentiation (`torch.autograd.forward_ad`, `torch.func.jvp`, `jacfwd`):
+  `density()` and `correlation()` don't support it, nor do the default engine's gradients; use
+  `backward()` or `torch.autograd.grad`.
 - Observables that aren't diagonal in the measurement basis, trainable atom positions, and
   several GPUs at once.
 - `space="tensor"` beyond its tested chains: longer chains, 2D registers, local detuning or

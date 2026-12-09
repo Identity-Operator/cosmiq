@@ -498,3 +498,175 @@ case passed.
 
 The estimate isn't claimed as a bound for other sizes, batches or cell counts, and it is not
 measured anywhere else.
+
+## cosmiq 0.1.1
+
+What 0.1.1 fixes, as measured on 8 December 2026 on rented Linux machines, with each pass rule
+written before its run. The raw records are in the repository's
+[benchmarks/0.1.1/](../benchmarks/0.1.1/README.md).
+
+### Issue #4: the density matrix's gradient estimate
+
+On torch 2.5.1 and 2.8.0, `method="density_matrix"`'s memory estimate with a gradient was below
+the measured peak at the issue's cell (11 atoms, 2 cells, batch 1, one thread, the torch
+allocator's peak). The gap was 16,635,736 bytes: one array more is live at the peak on those
+versions, a quarter of a density-matrix row, made in the backward pass of the loss channel's
+index copy (an `aten::mul`). 0.1.1 counts it (`DENSITY_LOSS_GRAD`), on every torch version.
+
+Rule: the estimate is at least the measured peak, on each torch version.
+
+| torch | Measured peak (bytes) | Estimate (bytes) | Holds |
+| --- | --- | --- | --- |
+| 2.5.1 | 1,694,577,688 | 1,694,719,168 | yes |
+| 2.8.0 | 1,694,577,688 | 1,694,719,168 | yes |
+| 2.14.1 | 1,677,800,536 | 1,694,719,168 | yes |
+| 2.15.0 | 1,677,800,536 | 1,694,719,168 | yes |
+
+Measured by the release gate (`tests/emulator/test_density.py`, AMD EPYC 7402), the same numbers
+as the fix's own run.
+
+The estimate is above the closest peak by 141,480 bytes (0.008%): a measured margin at this cell,
+not a safety factor. Intel macOS's torch 2.2 is not measured.
+
+`import cosmiq.emulator` no longer imports `torch.utils.checkpoint`, which pulled in sympy on
+torch 2.5.1. On that version the import took 1.8037336911074817 s on 0.1.0 and
+0.2206101007759571 s with 0.1.1's imports (the median of 7 warm runs, AMD EPYC 7302); on torch
+2.15.0 nothing changed (0.21882311766967177 s and 0.21787682827562094 s). A test checks that
+`import cosmiq.emulator` adds no sympy, triton or scipy to what `import torch` loads
+(`tests/test_package.py`).
+
+### 27 atoms on a 24 GB GPU: the readout's memory
+
+In 0.1.0, `density()` and `correlation()` built the whole $[2^N, N]$ float64 table of bits
+before reducing, and the memory check didn't count it: about 27 GiB at 27 atoms, so the
+27-atom gradient ran out of memory on a 24 GB RTX 3090. 0.1.1 makes each block of bits, uses it
+and frees it, with 0.1.0's arithmetic: the same blocks, the same expression per block, summed in
+the same order. With a gradient, a table of at most 256 MiB (up to 20 atoms) is kept for the
+backward pass, as 0.1.0 did, and a larger one is made again there, block by block. The memory
+check now counts the blocks, the kept tables, $|\psi|^2$'s cotangent and the readout map's
+per-site arrays.
+
+**Bitwise equal to 0.1.0.** Rule: values and gradients (with respect to $|\psi|^2$, and to
+`spam.false_positive` and `spam.false_negative` when they require grad) bitwise equal to 0.1.0's
+code, kept as an oracle in `tests/emulator/test_observables.py`, at 1 to 12 atoms, batch 1 and
+3, with and without empty sites and readout errors, both backward paths. Every case is equal on
+CPU torch 2.5.1, 2.8.0, 2.14.1 and 2.15.0 (the release gate, below), and on CUDA at 10 atoms
+(the release gate: 12 cases, every value and gradient bitwise equal). The pinned values of `tests/emulator/test_pinned.py` pass unchanged.
+
+**On one RTX 3090** (24 GB, torch 2.15.0 with CUDA 13.2), the program of the 0.1.0 benchmark
+(a 25-cell random pulse, 4 ns cells, seed 5, a grid 5 µm apart, `precision="single"`, the loss
+the odd atoms' densities). Rule: each run completes, with finite gradients and the adjoint's
+certificate within its limit, or is refused with `ENG_MEMORY`; running out of memory is a fail;
+the estimate is at least the measured peak (`torch.cuda.max_memory_allocated`).
+
+| Atoms | Run | Code | Result | Peak (bytes) | Estimate (bytes) |
+| --- | --- | --- | --- | --- | --- |
+| 26 (2 × 13) | gradient | 0.1.0 | completes, 17.327583383303136 s | 17,684,522,496 | not counted |
+| 26 (2 × 13) | gradient | 0.1.1 (A1's branch) | completes, 16.43333566514775 s; gradients bitwise equal to 0.1.0's | 4,831,883,776 | 9,039,793,424 |
+| 27 (3 × 9) | gradient | 0.1.1 (A1's branch) | completes, 38.13259575981647 s | 9,663,723,520 | 17,899,210,680 |
+| 27 (3 × 9) | gradient | 0.1.1 (the release, gate) | completes, 36.4348579198122 s; error estimate 5.6754222963571955e-05, certificate 2.628150108336213e-05, finite gradients | 9,663,723,520 | 17,899,210,680 |
+| 27 (3 × 9) | no gradient | 0.1.1 (the release, gate) | completes, 11.737930263392627 s | 7,525,529,088 | 16,824,939,656 |
+| 28 (4 × 7) | gradient | 0.1.1 (A1's branch) | refused, `ENG_MEMORY` (about 33.08 GiB needed) | 3,584 | 35,616,997,984 |
+| 27, 250 cells | gradient | 0.1.1 (A1's branch) | refused, `ENG_MEMORY`: the certificate 1.0e-04 was above 1e-04 and the checkpoint fallback needs about 41.37 GiB | 12,886,206,464 | 17,906,293,144 |
+
+These sizes are claimed for this program only, in single precision on one 24 GB card. Other
+programs at 27 and 28 atoms are governed by the memory check, and not claimed.
+
+**On the CPU** (torch 2.15.0, one thread, the allocator's peak; a gradient run of `density()` and
+`correlation()`, the readout errors off, on, and requiring grad, and with a diagonal): the
+estimate held at 18 and 20 atoms in every variant (`tests/emulator/test_memory.py`, the release
+gate on an AMD EPYC 7402): at 20 atoms, peaks of 448,083,968 to 448,090,560 bytes against an
+estimate of 670,073,376, and 629,198,880 against 871,399,976 with a diagonal; at 18 atoms,
+106,635,136 to 106,640,496 against 217,052,976, and 144,750,292 against 263,190,328.
+
+**Speed.** The readout at 20 atoms (one row, 4 threads), 0.1.1 against 0.1.0 on the same idle
+machine (AMD EPYC 7402, torch 2.15.0), a fresh process per run, the two versions interleaved,
+the median of 5. Rule, written before the run: `density()` with a gradient within 1.2 times
+0.1.0's time.
+
+| Measure | 0.1.0 (s) | 0.1.1 (s) | 0.1.1 / 0.1.0 |
+| --- | --- | --- | --- |
+| `density()`, no gradient | 0.20349157403688878 | 0.13511617307085544 | 0.6639890310463749 |
+| `density()` with a gradient | 0.2377720910590142 | 0.1744430580874905 | 0.7336565755490384 (rule: at most 1.2; passes) |
+| `correlation()` with a gradient | 0.23442751297261566 | 0.3387315069558099 | 1.444930685227968 |
+
+`correlation()` with a gradient is slower than in 0.1.0 at this size: the measured ratio is
+1.444930685227968. The plan's rule for it was 1.5 times, which it meets.
+
+### Gradients against a continuous pulse
+
+The emulator's gradients are exact for its cell model: each channel held at its value at the
+middle of each cell. `tol` and the error estimate bound the error against that model at `dt`;
+the model's own error against a continuous pulse isn't estimated. On the `knots` problem of the
+0.1.0 benchmark (4 atoms, a 2 µs pulse, $P$ detuning knots), against central finite differences
+($h = 10^{-3}$) of SciPy's DOP853 (rtol $10^{-13}$), three causes were separated, with the
+outcomes named before the run (AMD EPYC 7302, torch 2.15.0, complex128, cosmiq 0.1.0's engine):
+
+| Comparison | Isolates | Rule | $P = 3$ | $P = 10$ |
+| --- | --- | --- | --- | --- |
+| the default run (G1) against `gradient="checkpoint"` at the same substeps and order | the adjoint | above 1e-7: a bug | 1.3385798024306816e-11 | 4.8539316223104685e-12 |
+| G1 against 64 substeps a 2 ns cell, order 4 (G3) | the split error in the gradient | above 1e-6: needs gradient error control | 4.3922224780827344e-07 | 9.589846162038728e-08 |
+| G3 against the reference at $dt$ = 2, 1, 0.5, 0.25 ns | the cell model | falls 3 to 5 times per halving: the cell model | 1.5871919143569824e-3, 3.968480926915874e-4, 9.921557888447413e-5, 2.48043119407002e-5 (ratios 3.9994948787380893, 3.9998566470460686, 3.9999327182172735) | 1.5367632342170676e-3, 3.8416534302571586e-4, 9.603977665676041e-5, 2.4009874408966566e-5 (ratios 4.000265151753154, 4.00006493558077, 4.000011621089281) |
+
+All values are relative L2 differences of the gradient. The default run's own error against the
+reference was 1.586944354039776e-3 ($P = 3$) and 1.5366956437792476e-3 ($P = 10$): almost all
+of it is the cell model's, falling as $dt^2$. The reference's own floor was
+3.7694305269960416e-10 and 1.556511831280874e-10. The 8-atom run was stopped before it finished,
+so 8 atoms is not measured. 0.1.1 changes only the docs here; a scheme that follows the
+continuous pulse is planned for 0.2.0.
+
+### Single precision past `tol` warns
+
+A run whose error estimate ends above `tol` now warns, beside the note it already left in its
+report: `precision="single"`, `precision="auto"` in complex64 when complex128 doesn't fit
+`max_memory`, and complex128 at its rounding floor, for `split`, `krylov` and `density_matrix`.
+With `precision="single"` and a `tol` you set, the warning is a `CosmiqDeprecationWarning` naming
+cosmiq 0.2.0, from which that combination is refused. The CPU tests are in
+`tests/emulator/test_engine.py`.
+
+On the GPU, the 0.1.0 benchmark's P-a chain at 14 atoms (3 µs, 2 ns cells, `tol=1e-5`, against
+SciPy's DOP853 at rtol $10^{-8}$). Rules, written before the run: `precision="auto"` ends in
+complex128 (`"; using double"` in its notes), raises no warning and is within 1e-5 of the
+reference in every atom's density; `precision="single"` warns with `CosmiqDeprecationWarning`
+naming 0.2.0, and keeps its note.
+
+Both rules held on the release's code (RTX 3090, driver 595.91.07, torch 2.15.0 with CUDA 13.2):
+
+| `precision` | Ran in | Error estimate | Largest density difference from the reference | Warning | Rule |
+| --- | --- | --- | --- | --- | --- |
+| `"auto"` | complex128, 3 substeps ("...; using double") | 1.3385911054485125e-07 | 4.316715348284816e-06 | none | passes |
+| `"single"` | complex64, 1 substep | 4.0633096884554686e-04 | 1.3514391077606991e-05 | `CosmiqDeprecationWarning`, naming 0.2.0 | passes |
+
+The single-precision run missed `tol` (1.35e-5 against 1e-5), so its warning was right; its
+estimate was about 30 times its actual error, which is why the warning can also come with a result
+that did meet `tol`.
+
+For the record: in 0.1.0 on the same card, complex64 didn't reach `tol=1e-5` on P-a at 14 to 18
+atoms; the smallest errors of the settings tried were 1.3514391077606991e-5 ($N = 14$),
+2.6608745032352665e-5 ($N = 16$) and 2.858860985910372e-5 ($N = 18$).
+
+### The release gate
+
+The merged code (branch v0.1.1), 8 December 2026, on rented Linux machines:
+
+- **`tools/check_all.sh`** (format, lint, types, every test with `COSMIQ_EXIT_M=1`, coverage, the
+  API snapshot, `reno lint`, the build and `twine check --strict`) on torch 2.15.0, AMD EPYC 7402,
+  pytest with 7 workers at one thread each: 3,473 passed, 97 skipped, coverage 100%. Two
+  timing tests of `tests/runtime/test_checkpoint.py` (linear-time loading, a 2 s bound) missed
+  on the loaded machine (2.07 to 2.31 s) and passed when run alone on the idle machine; the
+  steps after pytest then ran and passed.
+- **The emulator's tests on older torch** (`test_density`, `test_observables`, `test_adjoint`,
+  `tests/gradients`, `test_split`, `test_engine`, `test_api`, `tests/test_package.py`): 417
+  passed, 2 skipped (a CUDA-only test, and the opt-in 13-atom cell) on each of torch 2.5.1,
+  2.8.0 and 2.14.1.
+- **The pinned values** (`tests/emulator/test_pinned.py`) on the pinned environment, Linux
+  x86_64, AuthenticAMD, torch 2.14.1: 2 passed, unchanged.
+- **The wheel:** `tools/check_wheel.sh` passed (the wheel and the sdist in clean environments,
+  and with the pennylane extra), and the quickstart's first example ran from the wheel.
+  `cosmiq-0.1.1-py3-none-any.whl` sha256
+  `4c53c36df6173c315672bd246f1f560dbd9fdb69a618b5c7eca79675247aed97`.
+- **On the RTX 3090**, beside the runs above: `tests/emulator/test_observables.py` and
+  `test_engine.py` and the CUDA run test, 119 passed. The two Triton GPU tests failed in the
+  same way on 0.1.0's code on the same machine: Triton 3.9 warns during cosmiq's Triton
+  self-test, the test suite turns warnings into errors, and the run falls back to
+  `torch-kron`. Not measured outside the test suite.

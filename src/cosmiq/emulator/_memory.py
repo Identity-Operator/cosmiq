@@ -40,6 +40,10 @@ DENSITY_ARRAYS = 4
 """`density_matrix`: [D²] complex128 arrays per row its forward holds (contracts §A1): rho, the
 runner's two work buffers, and the phases' share (the error control's kept probe, or its
 difference with the next)."""
+DENSITY_LOSS_GRAD = 4
+"""`density_matrix` with a gradient: 1/4 of a rho row more per row (M/4 bytes), live at the
+backward's peak at a loss on torch 2.5.1 and 2.8.0 (an `aten::mul` in the backward of
+`_density.damp`, the loss channel's index_copy; issue #4), and not on 2.14 or 2.15."""
 DENSITY_SUBSTEPS = 8
 """`density_matrix` with a gradient: the substeps a cell its estimate assumes when n_sub isn't
 known yet (the front end's chunking); the engine checks the run's own n_sub."""
@@ -171,14 +175,16 @@ def density(
       whose rotation layers keep their inputs (a GEMM group's, or on `torch-ref` an atom's, of
       2N atoms) in each of its n_sub substeps (`DENSITY_SUBSTEPS` when n_sub isn't known), with
       `DENSITY_ARRAYS` more for its temporaries (at a loss: rho, its lost rows, and the
-      channel's two halves of them and their stack);
+      channel's two halves of them and their stack), and a quarter row more at a loss on older
+      torch (`DENSITY_LOSS_GRAD`);
     - the per-cell arrays: uᵢ and conj(uᵢ) for 2N atoms ([B, n_t, 2N, 2, 2]), and a piece of
       uᵢ's closed form.
 
     Exit M (6c-2) measured density N = 11 with a gradient (2 cells, batch 1, n_sub 3) at 25 rho
     rows and 78,936 bytes: the 3 kept, the cotangent, the 2 of the phase and the tables, 3·5
     layer inputs and the 4 temporaries; without the cotangent the estimate was one row short
-    (6c-2's follow-up)."""
+    (6c-2's follow-up). On torch 2.5.1 and 2.8.0 that peak was 16,635,736 bytes higher (issue
+    #4): the loss channel's quarter row, counted since 0.1.1."""
     matrix = 16 << (2 * n_atoms)
     grad = int(requires_grad)
     operands: _split.Backend = (
@@ -204,7 +210,8 @@ def density(
     kept = ((n_cells or 1) + 1) * batch * matrix
     cotangent = batch * matrix
     recompute = (substeps * layers + DENSITY_ARRAYS) * batch * matrix
-    backward = kept + cotangent + recompute + 2 * matrix + blocks
+    loss = batch * matrix // DENSITY_LOSS_GRAD  # issue #4
+    backward = kept + cotangent + recompute + loss + 2 * matrix + blocks
     return max(forward, backward) + per_cell + piece
 
 
