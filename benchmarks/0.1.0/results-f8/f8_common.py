@@ -1,8 +1,8 @@
-"""Shared helpers for the F8 CPU re-measurement (31 Oct 2026). Imports the harness's common.py
-read-only from bench/; run every script with python -B so nothing is written into bench/.
+"""Shared helpers for the CPU accuracy check. Imports ../common.py read-only; run every script with
+python -B so nothing is written next to it.
 
-Reference: the harness's own NumPy reference densities, bench/results/numpy.json (DOP853 rtol 1e-8,
-atol 1e-10, the same method as pa_accuracy.py). Error = max over sites |n_i - n_i(ref)|.
+Reference: the SciPy reference densities in ../results/numpy.json (DOP853 rtol 1e-8, atol 1e-10,
+written by ../sdk_numpy.py). Error = max over sites |n_i - n_i(ref)|.
 """
 
 import json

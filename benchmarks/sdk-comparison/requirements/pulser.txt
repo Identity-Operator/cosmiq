@@ -1,0 +1,23 @@
+# The pulser venv: the exact versions every published run installed (Linux x86_64, Python 3.12).
+# Install with ../setup.sh, or: python3.12 -m venv venvs/pulser && venvs/pulser/bin/pip install -r requirements/pulser.txt
+attrs==26.1.0
+contourpy==1.4.0
+cycler==0.12.1
+fonttools==4.69.1
+jsonschema==4.26.0
+jsonschema-specifications==2025.9.1
+kiwisolver==1.5.1
+matplotlib==3.11.2
+numpy==2.5.5
+packaging==26.4
+pillow==13.0.0
+pulser-core==1.10.1
+pulser-simulation==1.10.1
+pyparsing==3.3.3
+python-dateutil==4.0.0
+qutip==5.3.1
+referencing==0.37.0
+rpds-py==2026.9.1
+scipy==1.18.1
+typing-extensions==4.16.0
+tzdata==2026.6

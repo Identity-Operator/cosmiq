@@ -1,10 +1,10 @@
-"""stats-0.1 GPU block, cosmiq 0.1.0 from PyPI, public API only. One JSON line per result.
+"""GPU benchmark, cosmiq 0.1.0 from PyPI, public API only. One JSON line per result.
 
 Problem (C, D): a register of N atoms (chains at 6 um for N <= 24, grids 2x13 and 3x9 at 5 um),
 one global drive: amplitude pwl through 0, then cells-1 random values in [4, 12] rad/us, then 0;
 detuning pwl through cells+1 random values in [-10, 10] rad/us; one knot per 4 ns cell (seed 5).
 Spec: cosmiq-ref-1 with the window widened to 500 um, min_segment 4 ns and the slew limits lifted
-(a benchmark spec, as F8's). Emulator(device="cuda", precision="single") (complex64), everything
+(a benchmark spec, as in the CPU check). Emulator(device="cuda", precision="single") (complex64), everything
 else auto. Loss: sum of the odd sites' densities; gradient by loss.backward() to both value
 tensors. forward_s: emu.run to the densities; total_s: forward + backward (cuda synchronized).
 peak_gb: torch.cuda.max_memory_allocated over the whole call. Refusals recorded verbatim.

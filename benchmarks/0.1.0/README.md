@@ -43,6 +43,8 @@ Every row's error estimate and certificate stayed under cosmiq's 10⁻⁴ target
 
 Every setting stayed within 10⁻⁵ at every size. Each row's times are in `data/cpu/pa_cosmiq.jsonl`.
 
+The 16-atom run was repeated on an AMD Ryzen 9 3900X with 15 threads, at 2 ns steps and tol 10⁻⁶: 31.6 s, the median of 3 runs, with a largest error of 4.4 × 10⁻⁶ (`data/cpu-3900x/`).
+
 ## Limits
 
 - Nothing here was measured on a real quantum computer.
@@ -59,6 +61,12 @@ bash run_gpu.sh            # Linux with an NVIDIA GPU
 
 Times depend on the machine; the errors should come out the same.
 
+## More benchmarks
+
+- [`../sdk-comparison/`](../sdk-comparison/README.md): cosmiq 0.1.0 next to SciPy, Bloqade, Amazon Braket, Pulser and
+  PennyLane on the same problems and the same accuracy target.
+- [`../0.1.1/`](../0.1.1/README.md): 0.1.1's memory records, including 26 and 27 atoms with a gradient on one 24 GB GPU.
+
 ## Files
 
 | Path | What it is |
@@ -69,3 +77,4 @@ Times depend on the machine; the errors should come out the same.
 | `results/numpy.json` | The reference densities |
 | `data/gpu/` | The GPU rows, including the 27-atom run, and the machine |
 | `data/cpu/` | The CPU rows and the machine |
+| `data/cpu-3900x/` | The 16-atom CPU run on a Ryzen 9 3900X, and the machine |

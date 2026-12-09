@@ -1,10 +1,9 @@
-"""cosmiq (local main 020c583) on the harness's P-a sweep and P-d loop. Same device spec and emulator
-options as the audit's pa_cosmiq.py / pd_cosmiq.py (origin/audit/ngoan), reused here.
-Usage: cosmiq/.venv/bin/python -B results-f8/f8_cosmiq.py pa N [N ...]
-       cosmiq/.venv/bin/python -B results-f8/f8_cosmiq.py pd
+"""cosmiq on the P-a sweep and the P-d loop (problems in ../common.py), through its public API.
+Usage (run_cpu.sh does this): python -B f8_cosmiq.py pa N [N ...]
+                               python -B f8_cosmiq.py pd
 P-a: per setting, cold first call, then >= 3 warm runs (5 when the run is under 5 s); error vs
-bench/results/numpy.json. P-d: run_variational (20 Adam steps, N = 6) with the adjoint gradient;
-gradient error at step 0 vs bench/results/truth.json grad0 (rtol 1e-12), ||g - g_ref|| / ||g_ref||."""
+../results/numpy.json. P-d: run_variational (20 Adam steps, N = 6) with the adjoint gradient;
+gradient error at step 0 vs ../results/truth.json grad0 (rtol 1e-12), ||g - g_ref|| / ||g_ref||."""
 
 import json
 import os
