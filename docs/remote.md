@@ -15,8 +15,8 @@ with cq.remote.session("emu:gpu", max_minutes=30) as box:  # starts or reuses yo
     loss.backward()  # the gradient comes back from the box
 ```
 
-**Remote jobs aren't open yet.** `cq.remote.local()` runs the same code on your machine,
-through the same function a box answers with, and needs no account:
+`cq.remote.local()` runs the same code on your machine, through the same function a box
+answers with, and needs no account:
 
 ```python
 with cq.remote.local() as box:  # instead of cq.remote.session(...)
@@ -136,8 +136,7 @@ returns shots only, runs the device's full calibrated noise
 ([`noise="hardware"`](emulator.md#noise)),
 rounds your waveform onto the device's grid, and draws a seed you never see.
 `vqpu:cosmiq-ref-1-ideal` runs the same device without noise, and `vqpu:cosmiq-ref-1-future`
-one whose errors are all twice as small. Like remote jobs, the virtual QPU isn't open yet, and
-its digital path (Qiskit circuits) is off at launch.
+one whose errors are all twice as small. Its digital path (Qiskit circuits) is off at launch.
 
 ```python
 with cq.remote.session("vqpu:cosmiq-ref-1") as qpu:  # a queue: it starts no box
