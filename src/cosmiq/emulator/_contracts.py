@@ -81,6 +81,8 @@ Method = Literal["auto", "split", "krylov", "dense", "density_matrix"]
 Backend = Literal["auto", "torch-ref", "torch-kron", "triton"]
 Precision = Literal["auto", "single", "double"]
 Gradient = Literal["auto", "adjoint", "checkpoint", "none", "trajectory"]
+Cells = Literal["midpoint", "cf4"]
+Threads = int | Literal["auto", "torch"]
 
 RELAXATION, DEPHASING, MEASURED_R, MEASURED_G = 0, 1, 2, 3
 """A `Record` event's kinds: a relaxation or dephasing jump, a loss measurement's outcome."""
@@ -309,6 +311,16 @@ class EngineOptions:
     (`_engine.repeat`)."""
     order: Literal[2, 4] | None = None
     """The split order that goes with `n_sub`: 2 for Strang, 4 for the fourth-order scheme."""
+    cells: Cells = "midpoint"
+    """How the front end turned each cell of the user's dt into the problem's cells.
+    "midpoint": one cell, the drive at its midpoint (0.1.0). "cf4": two sub-cells of dt/2 whose
+    drives are the fourth-order commutator-free blend at the cell's Gauss points (`_cells`), so
+    the problem holds 2·n_t cells of dt/2. The engine reads it for its refusals (CF4_SCOPE:
+    density_matrix, gradient="trajectory", an open problem) and `memory_estimate`'s `sub_cells`."""
+    threads: Threads = "auto"
+    """CPU intra-op threads for this call (`_threads`). "auto": cosmiq lowers torch's count from
+    2^N·B by its table, only while no count was set by the user; "torch": torch's own (0.1.0);
+    an int k >= 1: exactly k. CUDA runs are untouched."""
 
 
 @dataclass(frozen=True)

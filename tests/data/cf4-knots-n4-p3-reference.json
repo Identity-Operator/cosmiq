@@ -1,0 +1,65 @@
+{
+ "what": "0.2.0 B1-a exit G1's reference (contracts \u00a75): the gradient of the knots problem's loss (mean Rydberg density over the sites at T) with respect to its P detuning knot values, N = 4, P = 3, copied unchanged from agent A2's raw row (v0.1.1 plan \u00a73a, \u00a710).",
+ "source": "identity-sdk/bench/v0.1.1/a2/out/cpu/diag.jsonl, the row with run == 'reference', N == 4, P == 3",
+ "script": "identity-sdk/bench/v0.1.1/a2/diag_grad.py (reference()); problem: identity-sdk/bench/v0.1.1/a2/problems.py knots(4, 3)",
+ "method": "central finite differences of the loss on SciPy DOP853 (rtol 1e-13, atol 1e-15) at h = 5e-3, 1e-2, 2e-2; ref = Richardson (4 D(h) - D(2h)) / 3 at h = 5e-3; check = the same at h = 1e-2; floor = rel L2 (check, ref)",
+ "problem": {
+  "kind": "knots",
+  "N": 4,
+  "P": 3,
+  "T_us": 2.0,
+  "spacing_um": 5.5,
+  "c6_rad_per_us_um6": "2*pi*862690",
+  "t_amp": [
+   0.0,
+   0.25,
+   1.75,
+   2.0
+  ],
+  "amp": "[0, 2*pi*2.5, 2*pi*2.5, 0]",
+  "t_det": [
+   0.0,
+   1.0,
+   2.0
+  ],
+  "det": "[-2*pi*10, 0, 2*pi*10]",
+  "phase": 0.0,
+  "loss": "mean over sites of <n_i>(T)",
+  "wrt": "the P detuning knot values"
+ },
+ "N": 4,
+ "P": 3,
+ "ref": [
+  5.5642287223138055e-05,
+  6.588051208455958e-05,
+  -2.0661788580992695e-05
+ ],
+ "check": [
+  5.564228719538248e-05,
+  6.588051206651846e-05,
+  -2.0661788585618623e-05
+ ],
+ "floor": 3.7694305269960416e-10,
+ "bench_ref": [
+  5.564228569565621e-05,
+  6.588050732725392e-05,
+  -2.0661788502351897e-05
+ ],
+ "bench_ref_vs_ref": 5.6353494851794424e-08,
+ "solver": {
+  "method": "DOP853",
+  "rtol": 1e-13,
+  "atol": 1e-15
+ },
+ "solves": 24,
+ "env": {
+  "torch": "2.15.0+cpu",
+  "cosmiq": "0.1.0",
+  "cosmiq_file": "/root/w215/src/cosmiq/__init__.py",
+  "python": "3.12.14",
+  "threads": 6,
+  "host": "55ac462d30ce",
+  "cpu": "AMD EPYC 7302 16-Core Processor"
+ },
+ "utc": "2026-12-08T09:09:08Z"
+}

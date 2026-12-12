@@ -220,8 +220,8 @@ print(shots[0].labels.shape)  # (100, 3)
 
 - **`noise="device"`** adds the device's own noise: empty sites, preparation and readout errors,
   and laser and thermal fluctuations. The default, `noise=None`, is noise-free.
-- **`result.report`** says how the run was done: the method, its error estimate, the noise used
-  and the seed.
+- **`result.report`** says how the run was done: the method, its error estimate (none for the
+  exact `dense` method, which small registers run on the CPU), the noise used and the seed.
 - [The emulator](emulator.md) has the rest: shots, noise, gradients, larger systems and memory.
 
 What was tested, and the sizes each part is claimed for, are on

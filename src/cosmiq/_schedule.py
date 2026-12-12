@@ -320,6 +320,33 @@ def sample(
     )
 
 
+def _gauss(schedule: Schedule, dt: float | None = None) -> tuple[Samples, Samples]:
+    r"""The schedule at every cell's two Gauss points :math:`t_\mp = t_j + (\tfrac{1}{2} \mp
+    \tfrac{\sqrt{3}}{6}) \cdot dt` (in that order), for the emulator's `cells="cf4"`
+    (`cosmiq.emulator._cells`). It runs `sample`'s own checks first, with its errors (the
+    duration and every breakpoint and PWC edge on the dt grid), so a cell never holds a
+    breakpoint: both points of a cell fall in the segment that holds the cell, where a PWL
+    channel is linear and a PWC channel constant. `Samples.t` holds the points' times and
+    `Samples.dt` is dt. Differentiable in the channel values, as `sample`."""
+    grid = sample(schedule, dt)
+    cells = np.arange(int(grid.t.shape[0]), dtype=np.float64)
+    local = schedule.channels.get("local_detuning")
+    out: list[Samples] = []
+    for offset in (0.5 - np.sqrt(3.0) / 6, 0.5 + np.sqrt(3.0) / 6):
+        points = (cells + offset) * grid.dt
+        out.append(
+            dataclasses.replace(
+                grid,
+                t=torch.tensor(points, dtype=torch.float64, device=grid.t.device),
+                amplitude=_sample_channel(schedule.channels["amplitude"], points),
+                detuning=_sample_channel(schedule.channels["detuning"], points),
+                phase=_sample_channel(schedule.channels["phase"], points),
+                local_detuning=None if local is None else _sample_channel(local, points),
+            )
+        )
+    return out[0], out[1]
+
+
 def _clock_period(schedule: Schedule) -> float:
     if schedule.device is None:
         raise FormatError("this schedule has no device, so no clock to sample on: pass dt= (µs)")

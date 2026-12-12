@@ -26,7 +26,7 @@ import itertools
 import math
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -96,6 +96,18 @@ Blanes-Moan against dense) on 160 random problems (N = 2-8, 5-300 cells, 1-10 ns
 smooth and random drives), and of their Richardson constants at N = 10-20 (25 cells, chains
 at 6 µm, 2-row grids at 5 µm). 90% of the n it predicts were within 0.57-1.55x of the measured
 (order 4: 0.5-1.5x)."""
+FINE_AT_ONE: dict[int, float] = {2: 1.35, 4: 1.71}
+"""C1-a's margin m per order: at a trusted (1, 2) pair whose coarse run misses tol, the fine
+run's estimate is m·‖ψ₁ - ψ₂‖/(2^p - 1) plus its rounding, and it's kept when that meets tol.
+m is 12% above the worst of two measurements, rounded up. (1) FEWEST's: on TRUNCATION_MARGIN's
+1,998 problems the fine run of a (1, 2) pair needed margins of 1.52 (order 4) and 1.20
+(Strang), so 1.52 x 1.12 = 1.71 and 1.20 x 1.12 = 1.35. (2) The 0.2.0 calibration's: on 2,200
+problems (N = 2-8; TRUNCATION_MARGIN's family plus 200 at large τ·Ω) against the exact cell
+model (bench/v0.2.0/calib/CALIB.md), the worst ratio of the fine run's error to its unmargined
+estimate was 1.204448105169476 (order 4, 1,795 rows) and 1.0160237195826345 (Strang, 1,736
+rows), which alone would give 1.35 and 1.14. P-a at N = 10-14 (held out, order 4): 0
+under-estimates, largest ratio 0.9984393714923656. An order without an entry doesn't use the
+rule."""
 REF_CHUNK = 1 << 14
 """Amplitudes per piece of `torch-ref`'s backward reductions."""
 PER_ATOM_BACKENDS = ("torch-ref", "triton")
@@ -302,6 +314,15 @@ class Runner(ABC):
     def step(self, op: object, pre: torch.Tensor | None, post: torch.Tensor) -> None:
         """state ← post · layer · [pre ·] state."""
 
+    def run(self, steps: Iterable[tuple[object, torch.Tensor]], pre: torch.Tensor | None) -> None:
+        """`step` for each (op, post) in turn, with `pre` before the first (and, with no
+        steps, alone)."""
+        for op, post in steps:
+            self.step(op, pre, post)
+            pre = None
+        if pre is not None:
+            self.state.mul_(pre)
+
 
 class BackRunner(ABC):
     """The backward sweep's pair [2, B, D], (ψ̄, λ): the rebuilt state conjugated, so that
@@ -342,6 +363,11 @@ class Backend(ABC):
     @abstractmethod
     def ops(self, u: torch.Tensor, dtype: torch.dtype) -> list[object]:
         """Each cell's operand for `runner`."""
+
+    def weight_ops(self, u: torch.Tensor, dtype: torch.dtype) -> list[list[object]]:
+        """`ops` for every rotation weight of a block, u [W, B, c, N, 2, 2]: one list per
+        weight, built in turn, as `Steps` built them one weight at a time."""
+        return [self.ops(part, dtype) for part in u.unbind(0)]
 
     @abstractmethod
     def inverse_ops(self, u: torch.Tensor, dtype: torch.dtype) -> list[object]:
@@ -544,6 +570,9 @@ class _KronRunner(Runner):
         self.cyclic.apply(_tensors(op))
         self.cyclic.state.mul_(post)
 
+    def run(self, steps: Iterable[tuple[object, torch.Tensor]], pre: torch.Tensor | None) -> None:
+        self.cyclic.layers(cast(Iterable[tuple[Sequence[torch.Tensor], torch.Tensor]], steps), pre)
+
 
 class _KronBackRunner(BackRunner):
     def __init__(self, pair: torch.Tensor, plan: list[tuple[int, int]]) -> None:
@@ -573,6 +602,13 @@ class KronBackend(Backend):
     ) -> int:
         total = super().buffer_bytes(batch, dtype, weights, cells, backward=backward)
         if not backward:
+            if dtype == torch.complex128 and type(self).ops is KronBackend.ops:
+                # C1-c's all-weights build (`weight_ops`): every weight's block is built at
+                # once, so the block being built is W weights' entries, each at BUILD_BYTES,
+                # not one weight's beside W - 1 built ones. Measured (0.2.0 integration box,
+                # N = 10, order 4, B = 2, 200 cells, no gradient): a peak of 15,538,176 bytes
+                # against 10,033,152 when built a weight at a time.
+                total += (weights - 1) * cells * self.cell_entries(batch) * (BUILD_BYTES - 16)
             return total
         total += weights * 16 * self.cell_entries(batch)  # the accumulators G_g
         if dtype == torch.complex64:  # each group's float32 runs, in both layouts
@@ -583,16 +619,26 @@ class KronBackend(Backend):
         return total
 
     def ops(self, u: torch.Tensor, dtype: torch.dtype) -> list[object]:
-        mats = [m.to(dtype) for m in _kron.kron_factors(u, self.plan)]
-        return [[m[:, c] for m in mats] for c in range(u.shape[1])]
+        # A cell's operand: per group, a [B, K, K] view of one [B, c, K, K], `kron_factors`'
+        # products cast to dtype (`_kron.kron_blocks` builds them, bitwise).
+        return _per_cell(_kron.kron_blocks(u, self.plan, dtype), 1)
+
+    def weight_ops(self, u: torch.Tensor, dtype: torch.dtype) -> list[list[object]]:
+        """Every weight's in one build, [W, B, c, K, K] per group (0.2.0 C1-c), when no cast
+        follows (complex128); `buffer_bytes` counts BUILD_BYTES per entry for all W weights
+        (the integration box measured the build above (W - 1) blocks and one weight's
+        BUILD_BYTES). In complex64 each weight's cast would come on top, so the weights are
+        built in turn; a backend with operands of its own (`triton`) builds its own."""
+        if type(self).ops is not KronBackend.ops or dtype != u.dtype:
+            return super().weight_ops(u, dtype)
+        mats = _kron.kron_blocks(u, self.plan, dtype)
+        return [_per_cell([m[w] for m in mats], 1) for w in range(len(u))]
 
     def inverse_ops(self, u: torch.Tensor, dtype: torch.dtype) -> list[object]:
-        # [c, 2B, K, K]: each cell's inverse factors for ψ̄ then λ, contiguous per cell.
-        mats = []
-        for m in _kron.kron_factors(inverse_pair(u), self.plan):  # [2, B, c, K, K]
-            k = m.shape[-1]
-            mats.append(m.to(dtype).permute(2, 0, 1, 3, 4).reshape(u.shape[1], -1, k, k))
-        return [[m[c] for m in mats] for c in range(u.shape[1])]
+        # [c, 2B, K, K]: each cell's inverse factors for ψ̄ then λ, contiguous per cell, built
+        # in that layout ([c, 2, B] leading), with no reordered copy.
+        mats = _kron.kron_blocks(inverse_pair(u), self.plan, dtype, order=(2, 0, 1))
+        return _per_cell([m.flatten(1, 2) for m in mats], 0)
 
     def runner(self, state: torch.Tensor) -> Runner:
         return _KronRunner(state, self.plan)
@@ -618,6 +664,11 @@ class KronBackend(Backend):
     def zero(self, acc: object) -> None:
         for a in _tensors(acc):
             a.zero_()
+
+
+def _per_cell(mats: Sequence[torch.Tensor], dim: int) -> list[object]:
+    """Each cell's operand, the tuple of every group's factors for it: views along `dim`."""
+    return list(zip(*(m.unbind(dim) for m in mats), strict=True))
 
 
 def _tensor(op: object) -> torch.Tensor:
@@ -671,6 +722,8 @@ class Steps:
         self.post = [self.phases[c] for c in self.post_weights]
         scheme = self.scheme
         self.start, self.end = self.phases[scheme.phases[0]], self.phases[scheme.phases[-1]]
+        self._substep = list(zip(self.weight, self.post, strict=True))
+        """One substep's (rotation weight, following phase), stage by stage."""
 
     def pack(self) -> list[torch.Tensor]:
         """u and the phase arrays, which the steps then let go of (`release`): a gradient run
@@ -681,20 +734,30 @@ class Steps:
 
     def release(self) -> None:
         """Drop u, the phases and the operands built from them."""
-        del self.u, self.phases, self.post, self.start, self.end
+        del self.u, self.phases, self.post, self.start, self.end, self._substep
         self._blocks.clear()
 
     def op(self, cell: int, weight: int, *, inverse: bool = False) -> object:
         """Cell `cell`'s operand for a rotation weight; the last block built is kept, per
-        weight, forward and inverse."""
+        weight, forward and inverse. A forward block is built for every weight at once
+        (`Backend.weight_ops`), an inverse one per weight."""
         size = self.block
         block, key = cell // size, (inverse, weight)
-        if key not in self._blocks or self._blocks[key][0] != block:
-            self._blocks.pop(key, None)  # its memory, before the next block is built
-            u = self.u[weight, :, block * size : (block + 1) * size]
-            make = self.backend.inverse_ops if inverse else self.backend.ops
-            self._blocks[key] = (block, make(u, self.dtype))
-        return self._blocks[key][1][cell % size]
+        entry = self._blocks.get(key)
+        if entry is None or entry[0] != block:
+            cells = slice(block * size, (block + 1) * size)
+            if inverse:
+                self._blocks.pop(key, None)  # its memory, before the next block is built
+                entry = (block, self.backend.inverse_ops(self.u[weight, :, cells], self.dtype))
+                self._blocks[key] = entry
+            else:
+                for w in range(len(self.u)):
+                    self._blocks.pop((False, w), None)
+                built = self.backend.weight_ops(self.u[:, :, cells], self.dtype)
+                for w, ops in enumerate(built):
+                    self._blocks[False, w] = (block, ops)
+                entry = self._blocks[key]
+        return entry[1][cell - block * size]
 
     def after(self, j: int) -> torch.Tensor:
         """The phase that follows step j."""
@@ -708,28 +771,75 @@ class Steps:
         keep: Callable[[int, torch.Tensor], None] | None = None,
     ) -> torch.Tensor:
         """Steps [start, stop) on x, which the caller hands over (it's overwritten). Step 0
-        starts with the first phase. `keep(j, state)` sees the state after each step."""
+        starts with the first phase. `keep(j, state)` sees the state after each step.
+
+        Without `keep` the steps go to the runner (`Runner.run`) a block of whole cells at a
+        time, the block's operand lists fetched once, and a part of a cell (or the run's last
+        cell) on its own (0.2.0 C1-d): the same ops on the same tensors in the same order as
+        step by step. No step sequence outlives its call, so a block's operands are let go of
+        before the next block is built."""
         runner = self.backend.runner(x)
-        for j in range(start, stop):
-            stage = j % self.stages
-            op = self.op(j // self.per_cell, self.weight[stage])
-            runner.step(op, self.start if j == 0 else None, self.after(j))
-            if keep is not None:
+        if keep is not None:
+            for j in range(start, stop):
+                stage = j % self.stages
+                op = self.op(j // self.per_cell, self.weight[stage])
+                runner.step(op, self.start if j == 0 else None, self.after(j))
+                del op  # so a block is let go of before the next one is built
                 keep(j, runner.state)
+            return runner.state
+        per_cell, size, j = self.per_cell, self.block, start
+        while j < stop:
+            cell, first = divmod(j, per_cell)
+            pre = self.start if j == 0 else None
+            # Cells [cell, whole) run whole: within this block, before stop, and not the last.
+            whole = min((cell // size + 1) * size, stop // per_cell, self.n_cells - 1)
+            if first == 0 and whole > cell:
+                runner.run(self._cells(cell, whole), pre)
+                j = whole * per_cell
+                continue
+            last = min(per_cell, stop - cell * per_cell)  # steps [first, last) of this cell
+            if cell * per_cell + last == self.count:  # the run's last step: its own phase
+                runner.run(self._layers(cell, first, last - 1), pre)
+                runner.run(self._layers(cell, last - 1, last, self.end), None)
+            else:
+                runner.run(self._layers(cell, first, last), pre)
+            j = cell * per_cell + last
         return runner.state
+
+    def _cells(self, first: int, last: int) -> Iterator[tuple[object, torch.Tensor]]:
+        """The steps of the whole cells [first, last), all in one block, as (operand,
+        following phase): the block's operands per weight fetched once."""
+        base = first - first % self.block
+        rows: list[list[object]] = []
+        for w in range(len(self.u)):
+            self.op(first, w)
+            rows.append(self._blocks[False, w][1][first - base : last - base])
+        substep, n_sub = self._substep, self.n_sub
+        cells = ([(ops[w], p) for w, p in substep] for ops in zip(*rows, strict=True))
+        if n_sub == 1:
+            return itertools.chain.from_iterable(cells)
+        repeated = (itertools.chain.from_iterable(itertools.repeat(c, n_sub)) for c in cells)
+        return itertools.chain.from_iterable(repeated)
+
+    def _layers(
+        self, cell: int, first: int, last: int, post: torch.Tensor | None = None
+    ) -> Iterator[tuple[object, torch.Tensor]]:
+        """Steps [first, last) of cell `cell` as (operand, following phase), its operands
+        fetched once per weight; with `post`, every step is followed by that phase instead."""
+        stages = self.stages
+        weights = {self.weight[s % stages] for s in range(first, min(last, first + stages))}
+        ops = {w: self.op(cell, w) for w in sorted(weights)}
+        substep = [(ops.get(w), p if post is None else post) for w, p in self._substep]
+        steps = itertools.chain.from_iterable(itertools.repeat(substep, self.n_sub))
+        return itertools.islice(steps, first, last)
 
     def cell(self, runner: Runner, cell: int) -> None:
         """Cell `cell`'s steps on `runner`, whole: its first phase before them and its last
         after, merged with neither neighbour, so a callback may act between cells
         (`integrate_cells`)."""
-        first = cell * self.per_cell
-        last = first + self.per_cell - 1
-        for j in range(first, last + 1):
-            stage = j % self.stages
-            op = self.op(cell, self.weight[stage])
-            runner.step(
-                op, self.start if j == first else None, self.end if j == last else self.post[stage]
-            )
+        last = self.per_cell - 1
+        runner.run(self._layers(cell, 0, last), self.start if last else None)
+        runner.run(self._layers(cell, last, last + 1, self.end), None if last else self.start)
 
 
 def block_cells(backend: Backend, batch: int) -> int:
@@ -826,6 +936,8 @@ class Choice:
     capped: bool = False
     """True when meeting tol needs more than the cap's substeps: n_sub is then the next run's
     n, which didn't run, and nothing is kept."""
+    fine_at_one: bool = False
+    """True when the kept run is a (1, 2) pair's fine run, reported with FINE_AT_ONE's margin."""
 
 
 def rounding_rate(
@@ -888,6 +1000,7 @@ def control(
     least: int = 1,
     smallest: bool = False,
     cap: int | None = None,
+    fine_at_one: float | None = None,
 ) -> Choice:
     """The run to keep and its estimate, from probe pairs (c, n) run on this very problem
     (`pair_for`): `run(n)` gives ψ(T) at n substeps of a method of order p = `order`.
@@ -911,6 +1024,11 @@ def control(
       fine run. When neither run of the settled pair meets tol, the one with the smaller
       estimate is kept, and `meets` is False.
     - **`cap`:** a run beyond `cap` substeps isn't started: the choice comes back `capped`.
+    - **`fine_at_one`** (m, 0.2.0 C1-a; `FINE_AT_ONE` per order): when the trusted pair (1, 2)
+      reports no run that meets tol (it reports only its coarse run), its fine run's estimate
+      is m·‖ψ₁ - ψ₂‖/(2^p - 1) plus `rounding`·2; if that meets tol, the fine run is kept
+      (`Choice.fine_at_one`). Otherwise, and with None, the control goes on as above, so a
+      result whose coarse run met tol is unchanged, to the bit.
 
     Nothing is remembered between calls, so the answer depends only on the problem, `tol`,
     the method and the dtype."""
@@ -932,6 +1050,12 @@ def control(
         if trusted and meeting:
             kept = min(meeting) if smallest else min(meeting, key=estimates.__getitem__)
             return _kept(kept, estimates, runs, (low, n), True, began)
+        if trusted and low == 1 and n == 2 and fine_at_one is not None:
+            # The pair (1, 2), whose coarse run missed: its fine run, with FINE_AT_ONE's margin
+            # (measured for (1, 2) only, so another pair at 1 doesn't take it).
+            at_one = fine_at_one * gap / (ratio**p - 1) + rounding * n
+            if at_one <= tol:
+                return _kept(n, {n: at_one}, runs, (low, n), True, began, fine_at_one=True)
         if trusted:
             target, unreachable = _next(trunc, n, p, rounding, tol, max(2, least))
             if settle or (unreachable and target < math.ceil(REUSE * n)):
@@ -997,9 +1121,11 @@ def _kept(
     pair: tuple[int, int],
     meets: bool,
     began: float,
+    *,
+    fine_at_one: bool = False,
 ) -> Choice:
     seconds = time.perf_counter() - began
-    return Choice(m, estimates[m], seconds, runs[m], pair, meets)
+    return Choice(m, estimates[m], seconds, runs[m], pair, meets, fine_at_one=fine_at_one)
 
 
 def drive_bound(

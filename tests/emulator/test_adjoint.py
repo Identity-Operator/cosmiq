@@ -7,9 +7,10 @@ from collections.abc import Callable
 import pytest
 import torch
 
-from cosmiq.emulator import _adjoint, _precision, _split
+from cosmiq.emulator import _adjoint, _engine, _precision, _split
 from cosmiq.emulator._adjoint import Run, SplitFunction
-from cosmiq.emulator._contracts import EngineInfo
+from cosmiq.emulator._contracts import EngineInfo, EngineOptions, Problem
+from cosmiq.emulator._engine import evolve
 from cosmiq.emulator._hamiltonian import interaction_diagonal, single_atom_u
 from cosmiq.emulator._precision import row_norms
 from cosmiq.emulator._split import BackRunner, KronBackend, Phases, RefBackend, Steps, ref_rotate
@@ -353,3 +354,48 @@ def test_complex64_backward_rescales_the_pair_after_every_cell(
         Steps(KronBackend(3), u, phases, N_SUB, C128), state.to(C128), grad, True
     )
     assert seen == []  # complex128 isn't rescaled
+
+
+def fine_at_one_problem(*, grad: bool) -> Problem:
+    """N = 3, 6 cells of 20 ns: a substep's angle stays under PROBE_ANGLE at one substep, so the
+    first probe pair can be (1, 2)."""
+    g = torch.Generator().manual_seed(41)
+    atoms, cells = 3, 6
+    omega = 4.0 + 8.0 * torch.rand(1, cells, atoms, generator=g, dtype=F64)
+    detuning = 20.0 * torch.rand(1, cells, atoms, generator=g, dtype=F64) - 10.0
+    positions = torch.tensor([[(8.0 * i, 0.0) for i in range(atoms)]], dtype=F64)
+    phase = torch.zeros(1, cells, dtype=F64)
+    return Problem(0.02, omega, phase, detuning.requires_grad_(grad), positions, C6)
+
+
+def test_adjoint_and_checkpoint_agree_at_a_fine_at_one_keep(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 0.2.0 C1-a's gate: the pair (1, 2) of order 4, a tol between its coarse run's estimate and
+    # its fine run's with FINE_AT_ONE's margin, so the gradient run keeps the fine run.
+    monkeypatch.setattr(_engine, "ORDERS", (4,))
+    monkeypatch.setattr(_split, "guess", lambda *args, **kw: 1)
+    plain = fine_at_one_problem(grad=False)
+    states = [
+        evolve(plain, EngineOptions(method="split", precision="double", n_sub=n, order=4)).state
+        for n in (1, 2)
+    ]
+    gap = float(row_norms(states[0] - states[1]).max())
+    assert gap * 16 / 15 <= _split.ASYMPTOTIC  # a trusted pair
+    rounding = _split.rounding_rate(3, 6, C128, _split.FOURTH, backend="torch-kron")
+    coarse = _split.TRUNCATION_MARGIN[4] * gap * 16 / 15 + rounding
+    fine = _split.FINE_AT_ONE[4] * gap / 15 + 2 * rounding
+    tol = math.sqrt(coarse * fine)
+    assert fine < tol < coarse
+    grads: dict[str, torch.Tensor] = {}
+    for mode in ("adjoint", "checkpoint"):
+        p = fine_at_one_problem(grad=True)
+        evolution = evolve(
+            p, EngineOptions(method="split", precision="double", gradient=mode, tol=tol)
+        )
+        info = evolution.info
+        assert (info.n_sub, info.order, info.error_estimate) == (2, 4, fine)
+        assert any("reported with the margin 1.71" in note for note in info.notes)
+        (grads[mode],) = torch.autograd.grad(loss_of(evolution.state), [p.detuning])
+    error = float((grads["adjoint"] - grads["checkpoint"]).norm() / grads["checkpoint"].norm())
+    assert error <= 1e-7

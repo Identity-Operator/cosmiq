@@ -10,10 +10,11 @@ MISUSE: dict[tuple[str, str, str], tuple[int, str]] = {
         "no probabilities",
     ),
     ("_api", "Emulator.__init__", "FormatError"): (
-        7,
-        "precision, method, backend or gradient not one of its literals; samples_only not a "
-        "bool; samples_only with an observable; max_memory not a whole number >= 1; space not "
-        "a literal; blockade= without space='blockade'; bond_dim= without space='tensor'",
+        9,
+        "precision, method, backend, gradient or cells not one of its literals; samples_only "
+        "not a bool; samples_only with an observable; max_memory not a whole number >= 1; space "
+        "not a literal; blockade= without space='blockade'; bond_dim= without space='tensor'; "
+        "threads not 'auto', 'torch' or an int >= 1; threads= without space='full'",
     ),
     ("_api", "Emulator.__init__", "TypeError"): (1, "observable= not an Observable"),
     ("_api", "Emulator._full", "FormatError"): (
@@ -94,10 +95,10 @@ MISUSE: dict[tuple[str, str, str], tuple[int, str]] = {
         "Problem.channels",
     ),
     ("_engine", "_check_options", "FormatError"): (
-        7,
-        "EngineOptions: a literal outside its set, max_memory not positive, n_sub without "
-        "order, n_sub not a positive int, order not 2 or 4, n_sub and order on another method, "
-        "n_sub with tol",
+        8,
+        "EngineOptions: a literal outside its set (cells among them), max_memory not positive, "
+        "n_sub without order, n_sub not a positive int, order not 2 or 4, n_sub and order on "
+        "another method, n_sub with tol, threads not 'auto', 'torch' or an int >= 1",
     ),
     ("_engine", "_evolve_density", "FormatError"): (
         1,

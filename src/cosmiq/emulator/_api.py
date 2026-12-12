@@ -3,7 +3,8 @@ expectation values and shots, with gradients back to the program's parameters.
 
 A run:
 1. finds the device (the schedule's target, or `spec=`) and samples the schedule on its cells:
-   the device clock, or a finer `dt=` (`Schedule.sample`);
+   the device clock, or a finer `dt=` (`Schedule.sample`); under `cells="cf4"`, at each cell's
+   two Gauss points, blended into two sub-cells of dt/2 (`_cells`);
 2. draws the noise of every (row, trajectory) (`_noise`);
 3. builds the engine's `Problem` chunk by chunk, sized with `memory_estimate`, and evolves it;
    a gradient run in more than one chunk checkpoints each one;
@@ -27,17 +28,19 @@ import numpy.typing as npt
 import torch
 
 from cosmiq._errors import Accepted, Checks, FormatError, Hit, Refused, refuse, through
-from cosmiq._schedule import Samples, Schedule
+from cosmiq._schedule import Samples, Schedule, _gauss
 from cosmiq._wire import CHANNEL_ORDER, ScheduleData
 from cosmiq.devices._registry import cached
 from cosmiq.devices._spec import DeviceSpec
 from cosmiq.emulator import (
     _blockade_api,
+    _cells,
     _density,
     _engine,
     _hardware,
     _memory,
     _noise,
+    _precision,
     _provenance,
     _sampling,
     _tensor_api,
@@ -101,6 +104,11 @@ TRAJECTORY_DOUBLE = "precision auto: complex128 (the trajectory gradient's teste
 """The note of a trajectory gradient off the CPU under precision="auto" (6c-2 ruling 1): there
 it runs in complex128, never in the complex64 "auto" would pick on CUDA (TRAJ_C64's untested
 case). Only a call that bypassed ENG_CPU gets there."""
+
+
+CF4_NOTE = "cells cf4: two Gauss-point sub-cells of dt/2 per cell"
+"""The report's note of a `cells="cf4"` run (contracts §2.1): its `dt` and `n_cells` are the
+user's; the engine ran twice as many cells, of dt/2 (its `infos` count those)."""
 
 
 class EmulationResult:
@@ -177,12 +185,20 @@ class Emulator(torch.nn.Module):
       and sizes that were tested, everything else refused.
     - `bond_dim`: space="tensor"'s bond dimension: None (the cell's tested :math:`\chi`), or that
       :math:`\chi`, 32 at :math:`N \le 12` and 64 at :math:`N = 16` (the tested values).
+    - `cells`: "midpoint" (each channel at its cell's midpoint), or "cf4": each cell sampled at
+      its two Gauss points and run as two sub-cells of dt/2, the fourth-order commutator-free
+      Magnus step (opt-in; full space only; not with noise="hardware", the density matrix or
+      the trajectory gradient; the phase constant within each cell).
+    - `threads`: the CPU's intra-op threads for each run: "auto" lowers torch's count for small
+      registers while no count was set by the user, and restores it afterwards; "torch" leaves
+      torch's count; an int k runs at k. Full space only; CUDA runs are left alone.
     - `unverified`: None, or the reason you run past refusals for lack of evidence (see
       "Running outside the tested range" in the Emulator guide): an untested or failed cell
       then warns (`cq.UnverifiedWarning`) and runs, and its report says `verified=False`. In
       `space="blockade"`, the cells outside its table; in the full space, the density matrix
       above 12 atoms (its gradient above 10), the trajectory gradient above 6 atoms or in
-      complex64, and either off the CPU. Hard refusals stay hard, and remote sessions,
+      complex64, either off the CPU, and precision="single" with a tol below its rounding floor
+      (ENG_TOL_SINGLE). Hard refusals stay hard, and remote sessions,
       `cq.remote.local()`, PennyLane and `cq.gradients.estimate` refuse such an emulator.
       Read-only; logged at WARNING when built and when unpickled. No accuracy claim of any kind
       applies to a result that bypassed a refusal.
@@ -207,6 +223,8 @@ class Emulator(torch.nn.Module):
         blockade: Literal["kings"] | None = None,
         unverified: str | None = None,
         bond_dim: int | None = None,
+        cells: Literal["midpoint", "cf4"] = "midpoint",
+        threads: int | Literal["auto", "torch"] = "auto",
     ) -> None:
         super().__init__()
         reason = _reason(unverified)
@@ -221,11 +239,16 @@ class Emulator(torch.nn.Module):
                 ("method", method, _METHODS),
                 ("backend", backend, _BACKENDS),
                 ("gradient", gradient, _GRADIENTS),
+                ("cells", cells, ("midpoint", "cf4")),
             ):
                 if value not in allowed:
                     raise FormatError(f"{name} must be one of {', '.join(allowed)}; got {value!r}")
             if tol is not None:
                 tol = _positive(tol, "tol")
+            if not (threads in ("auto", "torch") or (type(threads) is int and threads >= 1)):
+                raise FormatError(
+                    f"threads must be 'auto', 'torch' or an int >= 1, not {threads!r}"
+                )
             if not isinstance(samples_only, bool):
                 raise FormatError(f"samples_only must be True or False, not {samples_only!r}")
             if observable is not None and not isinstance(observable, Observable):
@@ -241,7 +264,9 @@ class Emulator(torch.nn.Module):
                 isinstance(max_memory, bool) or not isinstance(max_memory, int) or max_memory < 1
             ):
                 raise FormatError(f"max_memory is a number of bytes >= 1, not {max_memory!r}")
-            self.options = EngineOptions(method, backend, precision, gradient, tol, max_memory)
+            self.options = EngineOptions(
+                method, backend, precision, gradient, tol, max_memory, cells=cells, threads=threads
+            )
             _density.check_options(self.options)
             # TRAJ_C64 (6c-2 §1.4): strict, it raises here, as before; unverified, it's stored
             # and replayed into each call, which then reports it.
@@ -256,6 +281,10 @@ class Emulator(torch.nn.Module):
                 refuse("TRAJ_SCOPE", why=why)
             if space not in _SPACES:
                 raise FormatError(f"space must be one of {', '.join(_SPACES)}; got {space!r}")
+            if space != "full" and threads != "auto":
+                raise FormatError("threads= is for space='full'")
+            if space != "full" and cells == "cf4":
+                refuse("CF4_SCOPE", why=f"isn't built for space={space!r}")
             if space == "blockade":
                 _blockade_api.check_options(
                     self.options, samples_only, blockade, reason is not None
@@ -628,6 +657,10 @@ class Emulator(torch.nn.Module):
             parts.append(f"blockade={self.blockade!r}")
         if self.bond_dim is not None:
             parts.append(f"bond_dim={self.bond_dim!r}")
+        if o.cells != "midpoint":
+            parts.append(f"cells={o.cells!r}")
+        if o.threads != "auto":
+            parts.append(f"threads={o.threads!r}")
         if self._unverified is not None:
             parts.append(f"unverified={self._unverified!r}")
         return ", ".join(parts)
@@ -649,13 +682,23 @@ class Emulator(torch.nn.Module):
         start: float,
         checks: Checks,
     ) -> EmulationResult:
-        samples = schedule.sample(step)
+        if self.options.cells == "cf4" and model.hardware:
+            refuse(
+                "CF4_SCOPE",
+                why="isn't built for noise='hardware' (ramps, T2 and losses act per cell)",
+            )
+        cf4 = self.options.cells == "cf4"
+        # cf4 (contracts §2.1): the problem holds two sub-cells of dt/2 per cell; the report's
+        # dt and cell count stay the user's.
+        samples = _cells.blend(*_gauss(schedule, step)) if cf4 else schedule.sample(step)
         device = self.device or samples.amplitude.device
         _refuse_mps(device)
         register = schedule.register
         n_atoms, batch = len(register), schedule.batch_size
         has_local = samples.local_detuning is not None
         notes: list[str] = []
+        if cf4:
+            notes.append(CF4_NOTE)
         density = self.options.method == "density_matrix"
         trajectory = self.options.gradient == "trajectory"
 
@@ -676,7 +719,11 @@ class Emulator(torch.nn.Module):
             trajectories=k,
             root=0 if root is None else root,
         )
-        cells = _Cells.build(samples, draws, register.positions, device, initial)
+        cells = (
+            _Cells.build(samples, draws, register.positions, device, initial, halves=True)
+            if cf4
+            else _Cells.build(samples, draws, register.positions, device, initial)
+        )
         hardware = _Hardware.of(
             model, draws, shots, k, cells, n_cells=samples.t.shape[0], density=density
         )
@@ -713,12 +760,25 @@ class Emulator(torch.nn.Module):
         if grad and bit_reads:  # each one's table, kept for its backward (a single chunk)
             kept += bit_reads * kept_bits_bytes(n_atoms)
         table = max((o._table_bytes(n_atoms) for o in observables), default=0)
-        n_cells = int(samples.t.shape[0])
+        n_cells = int(samples.t.shape[0]) // (2 if cf4 else 1)  # the user's cells
         if density:  # its limits name themselves before any chunk is sized (contracts §A1)
             _density.check_size(n_atoms, grad, checks)
             _engine.check_cpu(device, "method='density_matrix'", checks)
         if trajectory and grad:
             _engine.check_cpu(device, "gradient='trajectory'", checks)
+        options = self.options
+        if options.precision == "single" and options.tol is not None and options.method != "dense":
+            cells_run = n_cells * (2 if options.cells == "cf4" else 1)
+            floor = _precision.single_floor(
+                n_atoms,
+                cells_run,
+                krylov=options.method in ("auto", "krylov") and not grad,
+                per_atom=options.backend in ("torch-ref", "triton"),
+            )
+            if options.tol < floor:
+                checks.hit(
+                    "ENG_TOL_SINGLE", tol=options.tol, floor=floor, atoms=n_atoms, cells=cells_run
+                )
         # The pre-run phase ends here (6c-2 §1.3): a strict call has raised at its first hit
         # (the full space's Checks is eager); an unverified one passes the engine what it hit.
         hits = checks.close()
@@ -765,6 +825,7 @@ class Emulator(torch.nn.Module):
         )
         engine = _engine_options(run_options, model)
         presence = cells.present if hardware.lost is None else hardware.presence(cells.present)
+        cell_dt = step / 2 if cf4 else step  # the problem's cells
 
         for index, (r0, r1) in enumerate(bounds):
 
@@ -772,7 +833,7 @@ class Emulator(torch.nn.Module):
                 jumps = hardware.chunk(
                     r0, r1, k, 0 if root is None else root, n_atoms, device, trajectory and grad
                 )
-                problem = cells.problem(r0, r1, step, spec.species.c6, jumps, density=density)
+                problem = cells.problem(r0, r1, cell_dt, spec.species.c6, jumps, density=density)
                 # A checkpoint's backward recomputes this chunk, but the engine's backward
                 # fills in the first forward's EngineInfo (its node's), so that one is kept.
                 # The recompute takes that forward's steps (`_engine.repeat`), so it can't
@@ -985,7 +1046,12 @@ class _Cells:
         positions: npt.ArrayLike,
         device: torch.device,
         initial: torch.Tensor | None = None,
+        *,
+        halves: bool = False,
     ) -> "_Cells":
+        """`halves`: the samples are cf4's sub-cells, two per cell (`_cells.blend`), so a
+        negative Ω names its sub-cell."""
+
         def on(t: torch.Tensor | None) -> torch.Tensor | None:
             return None if t is None else t.to(device)
 
@@ -993,8 +1059,11 @@ class _Cells:
         negative = omega.detach() < 0
         if bool(negative.any()):
             b, cell = (int(i) for i in negative.nonzero()[0])
+            place = f"cell {cell}"
+            if halves:
+                place = f"sub-cell {'ab'[cell % 2]} of cell {cell // 2} (cells='cf4')"
             raise FormatError(
-                f"Ω is {float(omega[b, cell].detach())} rad/µs in cell {cell} (batch row {b}), "
+                f"Ω is {float(omega[b, cell].detach())} rad/µs in {place} (batch row {b}), "
                 "but the emulator needs Ω >= 0 (R7); fix: keep Ω >= 0, or target the program "
                 "at a device, which checks it"
             )

@@ -1,0 +1,13 @@
+---
+features:
+  - |
+    ``precision="single"`` with a ``tol`` below single precision's rounding floor over the
+    run's cells, on every path the options leave open, is refused before the run starts with
+    ``ENG_TOL_SINGLE``. ``Emulator(..., unverified="reason")`` bypasses it, and the bypassed
+    run's report and warning name the code. ``method="dense"`` runs in double precision and is
+    never refused for it.
+deprecations:
+  - |
+    The deprecation announced in 0.1.1 is carried out: ``precision="single"`` with a ``tol``
+    it can't show met is refused (above). A run whose estimate still ends above ``tol`` warns
+    with a ``UserWarning`` again, not a ``CosmiqDeprecationWarning``.

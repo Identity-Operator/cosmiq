@@ -1,0 +1,10 @@
+---
+prelude: >
+  Version 0.2.0 adds an opt-in fourth-order cell model (``cells="cf4"``) and a per-call CPU
+  thread count (``threads="auto"``, the default). ``method="auto"`` now runs ``dense`` for up to
+  4 atoms on the CPU; the split method's error control can keep the fine run of its first probe
+  pair; and ``precision="single"`` with a ``tol`` below its rounding floor is refused
+  (``ENG_TOL_SINGLE``), while a single-precision run whose own estimate ends above ``tol`` still
+  warns, as the Limits page states. Remote runs and sweeps are available on GPU boxes with an
+  API key and a plan with GPU time. The notes below list each change, with three upgrade notes
+  and the deprecation announced in 0.1.1 carried out.

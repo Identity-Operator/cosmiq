@@ -35,6 +35,17 @@ from cosmiq.emulator._triton import (
     self_test,
 )
 
+pytestmark = pytest.mark.filterwarnings("ignore:TRITON_DEFAULT_FP_FUSION is unset:UserWarning")
+"""Triton 3.9 warns (UserWarning) at its first kernel compile when TRITON_DEFAULT_FP_FUSION is
+unset. pytest's `filterwarnings = ["error"]` turns that warning into an exception inside
+`_triton`'s self-test, whose `except Exception` then reads it as a failed self-test, so triton
+falls back to torch-kron and the GPU tests that ask for triton fail (0.1.1 gate GPU box,
+`bench/v0.1.1/gate/raw/gpu/logs/gpu-tests.log`: test_an_explicit_triton_run_matches_dense_on_the_gpu
+and both rows of test_an_explicit_triton_gradient_has_triton_reductions_on_the_gpu, the same on
+0.1.0). Outside pytest the warning is only printed and the self-test passes. Only that warning
+is ignored, by its text; the self-test's numbers are checked as before. The self-test caches are
+emptied for each test (`clean_state`), so any test of this file can be the one that compiles:
+the filter is the module's."""
 F64, C64, C128 = torch.float64, torch.complex64, torch.complex128
 MEASURED = dict(_triton.THRESHOLDS)  # before the fixture empties them
 MEASURED_REDUCTIONS = dict(_triton.REDUCTION_THRESHOLDS)

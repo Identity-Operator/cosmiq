@@ -55,7 +55,9 @@ BLOCKADE = {
     "BLK_READOUT_CUDA",
 }
 """contracts C3.1: what the hatch opens in the blockade space (6c-1), and nothing else."""
-BYPASSABLE = BLOCKADE | FULL
+FAILED_FULL = {"ENG_TOL_SINGLE"}
+"""0.2.0 B3: the full space's FAILED code, bypassed by unverified= (contracts §2.2)."""
+BYPASSABLE = BLOCKADE | FULL | FAILED_FULL
 KINDS = {
     "BLK_REGISTER": "NOT_IMPLEMENTED",
     "BLK_BAND": "NOT_IMPLEMENTED",
@@ -107,6 +109,9 @@ KINDS = {
     "API_STATE_NOISE": "NOT_IMPLEMENTED",
     "API_MPS": "NOT_IMPLEMENTED",
     "ENG_TOL_FLOOR": "INVALID",
+    "ENG_TOL_SINGLE": "FAILED",
+    "CF4_SCOPE": "NOT_IMPLEMENTED",
+    "CF4_PHASE": "NOT_IMPLEMENTED",
     "ENG_CONVERGE": "INVALID",
     "ENG_MEMORY": "LIMIT",
     "ENG_NSUB": "LIMIT",
@@ -169,6 +174,8 @@ ALTERNATIVES = {
     "NOISE_HW_GRAD": "noise='device'",
     "API_MPS": "device='cpu'",
     "ENG_TOL_FLOOR": "a larger tol",
+    "CF4_SCOPE": "cells='midpoint'",
+    "CF4_PHASE": "a PWC phase on the dt grid, or cells='midpoint'",
     "ENG_CONVERGE": "method='split'",
     "ENG_MEMORY": "max_memory=",
     "ENG_NSUB": "a larger dt or tol",
@@ -211,6 +218,8 @@ def test_failed_iff_measured_and_rule() -> None:
         assert failed or (refusal.measured is None and refusal.rule is None), code
     tri = REFUSALS["BLK_FAILED"]
     assert (tri.measured, tri.rule) == (1.0022708198137997e-3, 1e-3)
+    single = REFUSALS["ENG_TOL_SINGLE"]
+    assert (single.measured, single.rule) == (5.578978378950605e-05, 1e-05)
 
 
 def test_the_full_space_opens_its_five_untested_codes() -> None:

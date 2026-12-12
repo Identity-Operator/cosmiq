@@ -10,7 +10,15 @@ import pytest
 
 from emulator import _pinned
 
+NOT_REPINNED = {
+    "darwin-x86_64-torch2.2.2": "not re-pinned for 0.2.0: method='auto' now runs dense at N <= 4 "
+    "(B2), which moves these floats, and there is no macOS box to regenerate them (no compute "
+    "on the Macs); 0.2.0 is pinned bitwise on Linux (torch 2.14.1, AMD) only",
+}
+"""Pinned environments whose block predates 0.2.0: the bitwise test skips there; the
+same-shots test still compares their shots."""
 PINNED = {
+    # Not re-pinned for 0.2.0 (NOT_REPINNED): cosmiq 0.1's values.
     "darwin-x86_64-torch2.2.2": {
         "noiseless.density": "7f49e5e6e23c765dc737df66",
         "noiseless.correlation": "16112ecc9d1f4764bd8a3600",
@@ -28,20 +36,20 @@ PINNED = {
         "device.gradient[0]": "0x1.3a5613c5e9dacp-6",
     },
     "linux-x86_64-AuthenticAMD-torch2.14.1": {
-        "noiseless.density": "9bc4842b1ecdeba498436e99",
-        "noiseless.correlation": "0702270265a15c80ccd6d32f",
-        "noiseless.density[0]": "0x1.790616b7c5ab1p-3",
+        "noiseless.density": "a6181325a0cba9f039cb3153",
+        "noiseless.correlation": "301b2ea3ff19e54ebd3147cd",
+        "noiseless.density[0]": "0x1.790617e79dc51p-3",
         "noiseless.shots": "c86b5913fc6b6d3d9b733e44",
-        "device.density": "07c3a3b157b4c38312afa7ef",
-        "device.correlation": "34748273f2479f20af3520cc",
-        "device.stderr": "6bfa7cfda0433700c750f432",
-        "device.density[1]": "0x1.5076973d82ab6p-3",
+        "device.density": "4e49f119ffa12e25aec22f95",
+        "device.correlation": "120fbf5afa78a577695bc6f3",
+        "device.stderr": "468b83ba85e7282e9a226e60",
+        "device.density[1]": "0x1.507697e2abdcdp-3",
         "device.labels": "7a4b3aa5f4982bd8880bf52d",
         "device.pre": "5bf90435cd45d0475cbb0ace",
         "device.post": "9429cf80198342e1db90853b",
         "samples_only.labels": "8edd0b8ab76596a9eea0bea2",
-        "device.gradient": "87cf860c52227e0a6d2ac8e3",
-        "device.gradient[0]": "0x1.3a5613c5e9dd4p-6",
+        "device.gradient": "0571aa4e53097035fbbb4fae",
+        "device.gradient[0]": "0x1.3a5613dc00098p-6",
     },
 }
 SHOTS = ("noiseless.shots", "device.labels", "device.pre", "device.post", "samples_only.labels")
@@ -53,6 +61,10 @@ def found() -> dict[str, str]:
     return _pinned.runs()
 
 
+@pytest.mark.skipif(
+    _pinned.environment() in NOT_REPINNED,
+    reason=NOT_REPINNED.get(_pinned.environment(), ""),
+)
 def test_device_and_noiseless_runs_are_bitwise_unchanged(found: dict[str, str]) -> None:
     pinned = PINNED.get(_pinned.environment())
     if pinned is not None:

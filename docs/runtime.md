@@ -227,8 +227,9 @@ shots are never the virtual QPU's own.
 
 ## Remote runs, on your own GPU box
 
-`train.submit(cfg)` runs the same packed function on a GPU box in the cloud. **Remote runs
-aren't open yet;** `train.local(cfg)` runs the same function on your machine.
+`train.submit(cfg)` runs the same packed function on a GPU box in the cloud, with your
+[API key](remote.md#the-api-key); `train.local(cfg)` runs the same function on your machine,
+with no account.
 
 ```python
 run = train.submit({"lr": 0.02, "steps": 2000})  # returns at once; prints the run's id
@@ -245,6 +246,8 @@ ckpt = run.checkpoint().load()  # its latest checkpoint, downloaded, checked and
 
 - **GPU only** in this release (`target="emu:gpu"`). The emulator runs in the run's own
   process, on the device you name (`cq.Emulator(device="cuda:0")`).
+- **A paid plan.** A remote run opens a GPU session on your account, so it needs a plan (or an
+  organization seat) that includes GPU time; the free plan's GPU hours aren't open yet.
 - **One torch thread to start with:** call `torch.set_num_threads(n)` in your function for
   more.
 - **`submit` checks the package against the box's installed packages,** so an import
@@ -272,7 +275,7 @@ of refusals are in [the runtime reference](https://github.com/Identity-Operator/
 ## Sweeps
 
 `cq.runtime.sweep(train, cfgs, boxes=k, key=None)` runs `train` once per cfg, each point as its
-own remote run, at most `k` at once. Like remote runs, sweeps aren't open yet.
+own remote run, at most `k` at once.
 
 ```python
 sw = cq.runtime.sweep(train, [{"lr": 1e-3}, {"lr": 3e-3}, {"lr": 1e-2}], boxes=2, key="lr-scan-1")

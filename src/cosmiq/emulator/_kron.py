@@ -15,7 +15,8 @@ already applied to the other groups don't change it, since they act on both ψ a
 sweep carries ψ̄, the conjugated state, so that GEMM has no conjugate operand to copy.
 """
 
-from collections.abc import Callable
+import functools
+from collections.abc import Callable, Iterable, Sequence
 from typing import Protocol
 
 import torch
@@ -27,7 +28,14 @@ REDUCE_ROWS = 1024
 
 
 def groups(atoms: int, size: int = GROUP) -> list[tuple[int, int]]:
-    """Balanced runs of consecutive atoms, as (first atom, count), atom 0's group first."""
+    """Balanced runs of consecutive atoms, as (first atom, count), atom 0's group first. The
+    plan depends on `atoms` and `size` alone, so it's made once per process (0.2.0 C1-c); each
+    call gets a list of its own."""
+    return list(_groups(atoms, size))
+
+
+@functools.cache
+def _groups(atoms: int, size: int) -> tuple[tuple[int, int], ...]:
     count = -(-atoms // size)
     base, extra = divmod(atoms, count)
     out, start = [], 0
@@ -35,7 +43,7 @@ def groups(atoms: int, size: int = GROUP) -> list[tuple[int, int]]:
         k = base + (1 if g < extra else 0)
         out.append((start, k))
         start += k
-    return out
+    return tuple(out)
 
 
 def kron_factors(u: torch.Tensor, plan: list[tuple[int, int]]) -> list[torch.Tensor]:
@@ -48,6 +56,58 @@ def kron_factors(u: torch.Tensor, plan: list[tuple[int, int]]) -> list[torch.Ten
             m = torch.einsum("...ij,...kl->...ikjl", m, u[..., start + t, :, :])
             m = m.reshape(*m.shape[:-4], 2 << t, 2 << t)
         out.append(m)
+    return out
+
+
+def kron_blocks(
+    u: torch.Tensor,
+    plan: list[tuple[int, int]],
+    dtype: torch.dtype,
+    order: Sequence[int] | None = None,
+) -> list[torch.Tensor]:
+    """`kron_factors`' M_g in `dtype`, bitwise, for operands (no autograd), with u's leading
+    dims laid out in `order` (by default u's own): group g's [*lead[order], K, K], contiguous.
+
+    The same products in the same order as `kron_factors`' einsums, built with fewer ops: the
+    groups of one size (a balanced plan has at most two sizes) at once, a group's last product
+    written straight into its place in the result, and one cast per size. Each product is one
+    elementwise complex multiply, whose loop runs over two entries whatever the batch, so the
+    batching doesn't move a bit (`tests/emulator/test_kron.py` holds it to `torch.equal`).
+    Peak bytes per result entry: its complex128 product and a quarter for the product it's made
+    from, and the cast when `dtype` is complex64; no reordered copy."""
+    lead = tuple(u.shape[:-3])
+    n = len(lead)
+    layout = tuple(range(n)) if order is None else tuple(order)
+    shape = [lead[d] for d in layout]
+    # A dim d of u's leading dims sits at 1 + layout.index(d) in a buffer [G, *shape, ...].
+    to_lead = [1 + layout.index(d) for d in range(n)]
+    out: list[torch.Tensor] = []
+    first = 0
+    while first < len(plan):
+        start, k = plan[first]
+        count = 1
+        while first + count < len(plan) and plan[first + count][1] == k:
+            count += 1
+        size = 1 << k
+        buf = torch.empty(count, *shape, size, size, dtype=u.dtype, device=u.device)
+        x = u[..., start : start + count * k, :, :].view(*lead, count, k, 2, 2)
+        if k == 1:
+            buf.view(count, *shape, 2, 2).permute(*to_lead, 0, n + 1, n + 2).copy_(x[..., 0, :, :])
+        else:
+            m = x[..., 0, :, :]
+            for t in range(1, k):
+                a, b = m[..., :, None, :, None], x[..., t, None, :, None, :]
+                if t < k - 1:
+                    m = (a * b).reshape(*lead, count, 2 << t, 2 << t)
+                    continue
+                half = size >> 1
+                into = buf.view(count, *shape, half, 2, half, 2)
+                torch.mul(a, b, out=into.permute(*to_lead, 0, *range(n + 1, n + 5)))
+            del m
+        if dtype != buf.dtype:
+            buf = buf.to(dtype)
+        out.extend(buf.unbind(0))
+        first += count
     return out
 
 
@@ -108,6 +168,42 @@ class Cyclic:
                 self.reductions[self.current][t].into(acc[g])
             torch.bmm(mats[g], src, out=dst)
         self.current ^= self.flips
+
+    def layers(
+        self,
+        steps: Iterable[tuple[Sequence[torch.Tensor], torch.Tensor]],
+        pre: torch.Tensor | None = None,
+    ) -> None:
+        """For each (mats, post) in turn, `apply(mats)` and then state ← post·state; with
+        `pre`, state ← pre·state first. The same kernels on the same buffers in the same order
+        as those calls (0.2.0 C1-d), in one loop, with one and two groups written out."""
+        bmm, buffers, cur = torch.bmm, self.buffers, self.current
+        if pre is not None:
+            buffers[cur].mul_(pre)
+        plans = self.gemms
+        if len(plans[0]) == 1:  # one group: the buffers alternate
+            (_, src0, dst0), (_, src1, dst1) = plans[0][0], plans[1][0]
+            sources, targets = (src0, src1), (dst0, dst1)
+            phased = (buffers[1].mul_, buffers[0].mul_)
+            for mats, post in steps:
+                bmm(mats[0], sources[cur], out=targets[cur])
+                phased[cur](post)
+                cur ^= 1
+        elif len(plans[0]) == 2:  # two groups: back in the same buffer after each layer
+            (g1, src1, dst1), (g2, src2, dst2) = plans[cur]
+            phase = buffers[cur].mul_
+            for mats, post in steps:
+                bmm(mats[g1], src1, out=dst1)
+                bmm(mats[g2], src2, out=dst2)
+                phase(post)
+        else:
+            flips = self.flips
+            for mats, post in steps:
+                for g, src, dst in plans[cur]:
+                    bmm(mats[g], src, out=dst)
+                cur ^= flips
+                buffers[cur].mul_(post)
+        self.current = cur
 
 
 class _Reduction:

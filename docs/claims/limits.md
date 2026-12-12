@@ -11,6 +11,8 @@ What cosmiq doesn't do, doesn't claim, or hasn't measured, collected from the gu
   refused by name ([Refusal codes](refusals.md)). A result that bypassed a refusal
   (`unverified=`) carries no accuracy claim of any kind.
 - **Operating systems.** Tested on Linux at every release; macOS less often; Windows never.
+- **Bitwise pins.** 0.2.0's results are pinned bitwise on Linux (torch 2.14.1, AMD); macOS isn't
+  re-measured.
 - **Intel Macs** take PyTorch 2.2 and NumPy 1, on Python 3.11 or 3.12, so the `pennylane`,
   `qiskit` and `qec` extras aren't available there ([Installation](../get-started/install.md)).
 
@@ -37,11 +39,26 @@ What cosmiq doesn't do, doesn't claim, or hasn't measured, collected from the gu
   falls as $dt^2$ and isn't estimated. On one 4-atom problem with a 2 ns cell, it put the
   gradient 1.5871919143569824e-3 (relative) from a continuous-time reference
   ([the evidence](https://github.com/Identity-Operator/cosmiq/blob/main/evidence/emulator-evidence.md#gradients-against-a-continuous-pulse)).
+- **`cells="cf4"`** is opt-in. Its gradient against a continuous pulse was measured on one
+  problem (the knots problem, $N = 4$ and 8): within 1e-5 at `dt` of 2 and 5 ns, not at 10 ns;
+  other programs, sizes and `dt` aren't claimed. It isn't built for the blockade and tensor
+  spaces, `noise="hardware"`, the density matrix or the trajectory gradient, and it needs a
+  phase that is constant within each cell. Remote jobs don't carry it.
+- **`method="auto"` at $N \le 4$ on the CPU** runs `dense`, which shows no error estimate (it
+  is exact for the cell model).
+- **CPU threads:** `threads="auto"` only lowers torch's count, for $2^N B \le 4096$; above
+  that, torch's count is left as it is. The gradient's backward pass isn't covered, and the
+  count is process-wide (runs from several Python threads share it).
+- **CPU speed at $N = 8$:** 0.2.0 takes 0.71× 0.1.0's time, short of the 0.55 target; no
+  speed-up is claimed at this size.
 - **Single precision on a GPU** didn't reach `tol=1e-5` on the 3 µs P-a chain at 14 to 18 atoms
   (cosmiq 0.1.0, torch 2.15.0, one RTX 3090, 8 December 2026). The smallest errors of the
   settings tried: 1.3514391077606991e-5 at $N = 14$, 2.6608745032352665e-5 at $N = 16$ and
-  2.858860985910372e-5 at $N = 18$. Such a run warns from 0.1.1
+  2.858860985910372e-5 at $N = 18$. Such a run warns from 0.1.1, and from 0.2.0 a `tol` below
+  single precision's rounding floor is refused (`ENG_TOL_SINGLE`; `unverified=` bypasses it)
   ([GPU, precision and memory](../emulator.md#gpu-precision-and-memory)).
+- **Single precision:** a run whose own error estimate exceeds `tol` raises the accuracy
+  warning; it isn't refused or marked unverified. Check `report.error_estimate`.
 
 ## The digital path and Qiskit
 
@@ -75,8 +92,8 @@ What cosmiq doesn't do, doesn't claim, or hasn't measured, collected from the gu
 
 ## Runs and remote jobs
 
-- **Remote runs and sweeps aren't open to the public yet** (remote jobs and the virtual QPU
-  are). `train.local` runs the same code on your machine.
+- **Remote runs and sweeps** run on GPU boxes only (`emu:gpu`) and need a plan with GPU time.
+  `train.local` runs the same code on your machine.
 - **Practice runs** model only some of the site's submit rules, and none of its queue waits,
   maintenance windows or target status. CUDA is untested there.
 - **Sweeps** were tested against simulated sites only, not on real boxes.

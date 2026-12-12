@@ -3,7 +3,8 @@
 from typing import TYPE_CHECKING
 
 # First, before torch: in `python -m cosmiq.remote._worker` only, an early SIGINT exits 130.
-from cosmiq import _entry  # noqa: F401
+# Then torch's thread count at import (0.2.0 C1-e, `_threads_seen`).
+from cosmiq import _entry, _threads_seen  # noqa: F401
 from cosmiq._deprecation import CosmiqDeprecationWarning
 from cosmiq._drives import Drive, GlobalDrive, LocalDetuning
 from cosmiq._errors import (

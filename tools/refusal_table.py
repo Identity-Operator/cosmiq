@@ -68,6 +68,10 @@ REFUSES = {
     "API_STATE_NOISE": "keep_state or initial= with noise",
     "API_MPS": "Apple's MPS device",
     "ENG_TOL_FLOOR": "tol below the precision's floor",
+    "ENG_TOL_SINGLE": "precision='single' with a tol below complex64's rounding over the run",
+    "CF4_SCOPE": "cells='cf4' with space='blockade' or 'tensor', noise='hardware', "
+    "method='density_matrix' or gradient='trajectory'",
+    "CF4_PHASE": "cells='cf4' with a phase that changes within a cell",
     "ENG_CONVERGE": "krylov not converging",
     "ENG_MEMORY": "a run above the memory budget",
     "ENG_NSUB": "more substeps per cell than the limit",

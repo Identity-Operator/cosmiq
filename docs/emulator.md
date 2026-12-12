@@ -48,6 +48,8 @@ device with `spec=` (from `cosmiq.devices.get`).
 | `space` | `"full"` (the default), `"blockade"` or `"tensor"`: see [Choosing a simulator](#choosing-a-simulator) |
 | `max_memory` | the memory budget in bytes; a batch is split to fit it |
 | `unverified` | a reason to run past refusals for lack of evidence: see [below](#running-outside-the-tested-range) |
+| `cells` | `"midpoint"` (the default) or `"cf4"`, a fourth-order cell model: see [Cells](#cells-midpoint-or-cf4) |
+| `threads` | `"auto"` (the default), `"torch"` or a number: the CPU threads a run uses, see [CPU threads](#cpu-threads) |
 | `backend`, `tol`, `blockade`, `bond_dim` | fine-tuning for the engine and the special spaces (see the API reference) |
 
 | `run(...)` argument | What it does |
@@ -126,7 +128,10 @@ ask for them, `state` with `keep_state=True`, and `report`, which says how the r
 - **how accurate it is:** the simulator's own error estimate, and after `backward()` a check on
   the gradient. `tol` and the error estimate bound the error against the cell model at `dt`,
   where each channel is held at its value at the middle of each cell of length `dt`. The cell
-  model's own error against a continuous pulse falls as $dt^2$ and is not estimated;
+  model's own error against a continuous pulse falls as $dt^2$ and is not estimated
+  (`cells="cf4"` makes it fall as $dt^4$: see [Cells](#cells-midpoint-or-cf4)). A run on
+  `method="dense"`, which `method="auto"` picks for small registers on the CPU
+  ([The default](#the-default)), reports no estimate: it is exact for the cell model;
 - **which noise:** what acted, what was left out and why, the standard error over the noisy
   runs, the calibration and the seed;
 - **how long it took** and the memory it used, and every automatic choice in plain words
@@ -137,8 +142,9 @@ layer rather than through `run`.
 
 ## Gradients
 
-Gradients are exact for the cell model, the drive held at each cell's midpoint value (see
-[Results and the report](#results-and-the-report) for what that model leaves out): they flow
+Gradients are exact for the cell model, the drive held at each cell's midpoint value, or
+`cells="cf4"`'s (see [Results and the report](#results-and-the-report) for what that model
+leaves out, and [Cells](#cells-midpoint-or-cf4)): they flow
 from any value the emulator returns back through the device's rounding to the program's
 parameters, and to any network that produced them. The default method
 rebuilds the states on the way back instead of storing them, so a long pulse needs no more
@@ -156,6 +162,31 @@ for _ in range(5):
     loss.backward()
     optimizer.step()
 ```
+
+### Cells: midpoint or cf4
+
+The emulator turns the schedule into cells of length `dt`. By default each channel is held at
+its value at the middle of the cell, a model whose error against the continuous pulse falls as
+$dt^2$, for values and gradients alike. `cq.Emulator(cells="cf4")` samples each cell at its two
+Gauss points instead and runs it as two sub-cells of `dt/2`, the fourth-order commutator-free
+Magnus step, so that error falls as $dt^4$. It takes about twice the steps at the same `dt`,
+and it is opt-in.
+
+```python
+accurate = cq.Emulator(cells="cf4")
+result = accurate.run(program(), observables=[density()])
+result.report.dt, result.report.n_cells  # your dt and cell count, as on midpoint cells
+```
+
+- **Measured:** on one 8-atom problem, its gradient met a continuous-time reference within
+  1e-5 (relative) at `dt` of 2 ns and 5 ns, and missed it at 10 ns. Use `dt` of 5 ns or less
+  when the gradient's accuracy against the continuous pulse matters; the numbers are in
+  [What is tested](claims/tested.md#the-emulator-the-full-space).
+- **The phase** must be constant within each cell (a piecewise-constant phase on the `dt`
+  grid): a phase that moves inside a cell is refused with `CF4_PHASE`.
+- **Not built** for `space="blockade"` or `"tensor"`, `noise="hardware"`,
+  `method="density_matrix"` or `gradient="trajectory"`: each is refused with `CF4_SCOPE`.
+- **Remote:** remote jobs and `cq.remote.local()` don't carry `cells=`; they run midpoint cells.
 
 ### Server-side gradients: `vjp`
 
@@ -234,6 +265,14 @@ is in [Claims and limits](https://github.com/Identity-Operator/cosmiq/blob/main/
 The full quantum state of the register, on the CPU or a GPU, with every kind of noise and exact
 gradients. Each extra atom doubles the memory it needs, so your machine sets the largest
 register.
+
+For up to 4 atoms on the CPU, `method="auto"` runs `method="dense"`: the exact exponential of
+each cell, faster than the split method at these sizes. It is exact for the cell model, so its
+report shows no error estimate, and its gradients are plain autograd. It does so with
+`gradient="auto"` or `"none"`, `backend="auto"`, a precision other than `"single"`, no fixed
+substeps, and when dense fits `max_memory`; otherwise, and on a GPU, the split method runs, as
+before. `method="split"` asks for the split method at any size. A note in the report says
+which ran.
 
 ### `method="density_matrix"`: exact hardware noise, small registers
 
@@ -322,11 +361,39 @@ double precision everywhere. Apple's `"mps"` device is refused, as it has no com
 
 When a single-precision run's error estimate ends above `tol`, `precision="auto"` moves to
 double precision if double fits `max_memory`. Otherwise, and always with `precision="single"`,
-the run goes on and warns, beside the note in its report. With `precision="single"` and a
-`tol` you set, the warning is a `cq.CosmiqDeprecationWarning`: from cosmiq 0.2.0 that
-combination is refused, and `unverified=` will bypass the refusal. The estimate bounds
+the run goes on and warns (`UserWarning`), beside the note in its report. The estimate bounds
 single precision's error from above and can run well above the actual error, so the warning
 can also come with a result that did meet `tol`.
+
+With `precision="single"` and a `tol` you set, a run that can't show `tol` met is refused
+before it starts, with `ENG_TOL_SINGLE`: when `tol` is below the rounding error that single
+precision's estimate counts over the run's cells on any path the options leave open. Use
+`precision="double"` or a larger `tol`; or, for a study of your own,
+`cq.Emulator(..., unverified="reason")` bypasses it
+([Running outside the tested range](#running-outside-the-tested-range)), and a bypassed run's
+warning says so. `method="dense"` runs in double precision whatever you ask, so it is never
+refused for this.
+
+### CPU threads
+
+On the CPU, PyTorch uses every core by default, which is slower than a few threads on small
+registers. With `threads="auto"`, the default, cosmiq lowers torch's thread count for each run
+of a small register (2^N times the batch size up to 4,096), never raises it, and puts it back
+when the run returns or raises; the report notes the count it set. It does so only while nobody
+else has set a count: setting `OMP_NUM_THREADS`, `MKL_NUM_THREADS` or `TORCH_NUM_THREADS`, or
+calling `torch.set_num_threads` after `import cosmiq`, turns it off. A count set before
+`import cosmiq` can't be told from torch's default.
+
+- `threads="torch"` leaves torch's count alone (cosmiq 0.1's behaviour); `threads=4` runs at
+  exactly 4 threads.
+- **What it covers:** the run itself. The gradient's backward pass runs after the run returns,
+  at torch's count, except when a batch was split to fit memory: each piece is recomputed on
+  the way back, at the count chosen for it.
+- **The count is process-wide.** Runs started from several Python threads at once all run at
+  the count the first of them set, for `"auto"` and a number alike, and the last to finish puts
+  torch's back. Use `threads="torch"` if you manage threads yourself.
+- GPU runs are left alone, and `threads=` is for `space="full"` only. Remote jobs and
+  `cq.remote.local()` don't carry it; they run at `"auto"`.
 
 A batch that doesn't fit in memory is split into pieces that do, and a gradient run recomputes
 each piece on the way back rather than holding them all. `max_memory=` sets the budget in bytes.
@@ -351,8 +418,9 @@ print(result.report.bypassed)  # ('BLK_SIZE',)
 through the same emulator keeps its claim, and reports `verified=True`.
 
 - **What it opens:** only the refusals for lack of evidence, marked "yes" in the
-  [refusal table](claims/refusals.md): the blockade mode's untested cases, and the density
-  matrix and the trajectory gradient beyond their tested sizes or off the CPU. Refusals for
+  [refusal table](claims/refusals.md): the blockade mode's untested cases, the density
+  matrix and the trajectory gradient beyond their tested sizes or off the CPU, and single
+  precision with a `tol` it can't show met (`ENG_TOL_SINGLE`). Refusals for
   what would be wrong, isn't built or doesn't fit stay hard.
 - **How:** on the emulator object only, with a reason of 1 to 500 characters, read-only and
   shown in its repr. There's no global switch, context manager or environment variable.

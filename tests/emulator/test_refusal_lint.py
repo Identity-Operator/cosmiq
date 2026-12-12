@@ -67,6 +67,8 @@ PRE_RUN = frozenset(
         ("emulator._trajectory", "check"),
         ("emulator._trajectory", "check_options"),
         ("emulator._engine", "check_cpu"),
+        # 0.2.0 B3: ENG_TOL_SINGLE's hit, in `_run`'s pre-run phase (before `checks.close()`).
+        ("emulator._api", "Emulator._run"),
     }
 )
 """The pre-run functions of contracts C1's phase table, where `Checks` collects, and the full

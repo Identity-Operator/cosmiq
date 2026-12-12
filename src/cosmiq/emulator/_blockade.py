@@ -648,6 +648,11 @@ def evolve(
         if k in kicks:
             chi = sub.kick(chi, kicks[k])
         if checkpointed:
+            if chi.dtype == C64 and omega.requires_grad:
+                # Refused (BLK_C64_OMEGA_GRAD) here, outside the checkpoint: on torch 2.5.1 and
+                # 2.8.0 an exception inside a non-reentrant checkpoint's forward leaves its state
+                # behind, and a later checkpoint in the process recomputes this step instead.
+                sub.step(chi, omega[k], deff[k], dt)
             chi = checkpoint(
                 sub.step, chi, omega[k], deff[k], dt, use_reentrant=False, preserve_rng_state=False
             )

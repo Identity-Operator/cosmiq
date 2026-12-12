@@ -112,6 +112,19 @@ def tensor_guard() -> Any:
     return _tensor_tdvp.evolve(mpo, drive, drive * 0, dt=0.02, chi=1, checkpointed=False)
 
 
+def cf4_phase() -> Any:
+    """0.2.0: CF4_PHASE through an unverified emulator: a schedule whose phase is a PWL ramp,
+    built by hand (`GlobalDrive` refuses one, R16), moves between cell 0's two Gauss points."""
+    from cosmiq._schedule import Channel
+
+    base = short(2)
+    channels = dict(base.channels)
+    values = torch.tensor([[0.0, 0.4]], dtype=F64)
+    channels["phase"] = Channel("phase", "pwl", (0.0, 0.2), values, (False, False))
+    moving = dataclasses.replace(base, channels=channels)
+    return full(cells="cf4").run(moving, spec=REF)
+
+
 GRADIENT = [OM, 10.0, 7.0, -40.0, 36.5, 113.0]
 HOT = layout([3.4, 3.4, 3.4, -99.0, 25.5, 25.5])
 """Kings 3x4 at 4.8 µm: min G/(Ω·w) = 8.79 < κ (the 6b API test's)."""
@@ -297,6 +310,9 @@ HARD: list[tuple[str, Callable[[pytest.MonkeyPatch], Callable[[], Any]]]] = [
     ),
     ("API_MPS", plain(lambda: full(device="mps"))),
     ("ENG_TOL_FLOOR", plain(lambda: full(tol=1e-20).run(short(2), spec=REF))),
+    # 0.2.0 (contracts §4): cells="cf4" outside its scope, and a phase that moves in a cell.
+    ("CF4_SCOPE", plain(lambda: blockade(cells="cf4"))),
+    ("CF4_PHASE", plain(cf4_phase)),
     ("ENG_CONVERGE", krylov_unresolved),
     ("ENG_MEMORY", plain(lambda: full(max_memory=1000).run(short(4), spec=REF))),
     ("ENG_NSUB", n_sub_limit),
@@ -437,6 +453,14 @@ def test_a_complex64_omega_gradient_stays_hard_after_the_point_of_record() -> No
     assert lines[0].startswith("[BLK_C64_OMEGA_GRAD] a complex64 step takes Ω as a constant")
     assert lines[0].endswith("; fix: complex128 (precision='double')")
     assert lines[-1] == "this call had bypassed: BLK_C64"
+    # The refusal is raised outside torch.utils.checkpoint: on torch 2.5.1 and 2.8.0, one raised
+    # inside a checkpoint's forward left its state behind, and the process's next checkpoint
+    # recomputed the blockade step (the 0.2.0 integration box). This one recomputes its own.
+    from torch.utils.checkpoint import checkpoint
+
+    x = torch.tensor([1.5], dtype=F64, requires_grad=True)
+    (grad,) = torch.autograd.grad(checkpoint(torch.sin, x, use_reentrant=False).sum(), [x])
+    assert torch.equal(grad, torch.cos(x.detach()))
 
 
 def test_the_frame_refusal_says_what_the_call_had_bypassed(
