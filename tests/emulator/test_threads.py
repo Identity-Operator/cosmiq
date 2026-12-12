@@ -417,6 +417,58 @@ def test_overlapping_calls_on_torch_each_keep_their_own_count(
     assert seen["b after"] == seen["b before"]
 
 
+def test_a_thread_started_during_a_call_on_torch_isnt_left_at_its_count() -> None:
+    """Real torch, no stand-in: thread A holds an int count; thread B starts while it does,
+    records the count it picked up, and runs "auto" past the table (which leaves the count
+    alone). B mustn't be left at A's count, and this thread's count must come back as it was,
+    whatever torch keeps per thread on this build."""
+    before = torch.get_num_threads()
+    torch.set_num_threads(before)  # the count a new thread starts from, on lazy-start builds
+    held = 2 if before != 2 else 3
+    a_in, release = threading.Event(), threading.Event()
+    seen: dict[str, Any] = {}
+
+    def a() -> None:
+        with _threads.applied(2, 1, held, CPU) as note:
+            seen["a in"] = (note, torch.get_num_threads())
+            a_in.set()
+            assert release.wait(10)
+
+    def b() -> None:
+        seen["b picked up"] = torch.get_num_threads()
+        with _threads.applied(13, 1, "auto", CPU):  # 2^13 rows: past the table
+            seen["b in"] = torch.get_num_threads()
+        seen["b after"] = torch.get_num_threads()
+
+    first = threading.Thread(target=a)
+    first.start()
+    try:
+        assert a_in.wait(10)
+        second = threading.Thread(target=b)
+        second.start()
+        second.join(20)
+        assert not second.is_alive()
+    finally:
+        release.set()
+        first.join(20)
+    assert not first.is_alive()
+    found = (
+        f"B picked up {seen.get('b picked up')}, ran at {seen.get('b in')} and was left at "
+        f"{seen.get('b after')}; A held {held}; this thread had {before}; the count at import "
+        f"is {_threads_seen.AT_IMPORT}"
+    )
+    assert seen.get("a in") == (f"threads: {held} (threads={held})", held), found
+    assert "b after" in seen, found  # B finished
+    assert torch.get_num_threads() == before, found
+    assert _threads._HOLDS == {}, found
+    if held == _threads_seen.AT_IMPORT:
+        pytest.skip(
+            f"torch's count at import is {held}, A's held count, so B may rightly be at it "
+            f"({found})"
+        )
+    assert seen["b after"] != held, found
+
+
 def test_a_torch_or_cuda_call_inside_a_held_count_doesnt_join(per_thread: _PerThread) -> None:
     with _threads.applied(2, 1, "auto", CPU):
         cases: tuple[tuple[Literal["auto", "torch"] | int, torch.device], ...] = (
