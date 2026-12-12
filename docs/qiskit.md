@@ -110,8 +110,8 @@ EstimatorV2(
 
 ## Remote
 
-Remote jobs aren't open yet; `cq.remote.local()` runs the same code on your machine, through
-the same path a remote job takes. The primitives take a `session=`:
+`cq.remote.local()` runs the same code on your machine, through the same path a remote job
+takes. The primitives take a `session=`:
 
 ```python
 local = cq.remote.local()  # this machine, no account needed

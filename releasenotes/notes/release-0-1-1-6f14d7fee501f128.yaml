@@ -1,0 +1,8 @@
+---
+prelude: >
+  Version 0.1.1 fixes what 0.1.0's measurements found. ``density()`` and ``correlation()`` no
+  longer build the whole bit table, and the emulator's memory check counts what the readout
+  holds; ``method="density_matrix"``'s memory estimate with a gradient counts the array issue #4
+  found; a run whose error estimate ends above ``tol`` warns; and ``torch.utils.checkpoint`` is
+  imported only when a gradient run needs it. The notes below list each change, with two
+  upgrade notes and one deprecation.
