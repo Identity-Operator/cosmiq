@@ -211,7 +211,7 @@ def build(
 
 
 BLOCKADE_LOCAL_ONLY = "blockade_local_only"
-"""RemoteError's code for an Emulator(space="blockade") given to a session (fix audit m8)."""
+"""RemoteError's code for an Emulator(space="blockade") given to a session."""
 
 
 def refuse_blockade(emulator: Emulator) -> None:
@@ -231,8 +231,7 @@ def refuse_blockade(emulator: Emulator) -> None:
 
 
 UNVERIFIED_LOCAL_ONLY = "unverified_local_only"
-"""RemoteError's code for an `Emulator(..., unverified=...)` given to a session (Stage 6c-1,
-contracts C6)."""
+"""RemoteError's code for an `Emulator(..., unverified=...)` given to a session."""
 
 
 def refuse_unverified(emulator: Emulator) -> None:
@@ -249,14 +248,34 @@ def refuse_unverified(emulator: Emulator) -> None:
         )
 
 
+CELLS_LOCAL_ONLY = "cells_local_only"
+"""RemoteError's code for an `Emulator(cells="cf4")` given to a session."""
+
+
+def refuse_cells(emulator: Emulator) -> None:
+    """A job carries no `cells`, so a session (remote or `local()`) would run midpoint cells
+    without a word: any `cells` but "midpoint" is refused on every session path."""
+    cells = emulator.options.cells
+    if cells != "midpoint":
+        raise RemoteError(
+            f"cells={cells!r} runs only in this process, through Emulator.run: a session's job "
+            "(remote or local()) carries no cells, so the box would run midpoint cells instead; "
+            "fix: run that Emulator here, or give the session an Emulator with "
+            "cells='midpoint'",
+            code=CELLS_LOCAL_ONLY,
+        )
+
+
 def emulator_options(emulator: Emulator, target: Target) -> dict[str, Any]:
     """A job's `emulator` section: the options as the box will run them, `precision="auto"`
-    resolved as the box would (double on the CPU, single on CUDA). `unverified=` and
-    `space="blockade"` are refused (`refuse_unverified` first, audit m7: the hatch opens
-    blockade only, so an unverified emulator is nearly always a blockade one, and it is named
-    for what it is): the section has no field for them."""
+    resolved as the box would (double on the CPU, single on CUDA). `unverified=`,
+    `space="blockade"` and `cells="cf4"` are refused, in that order (`refuse_unverified`
+    first: `unverified=` opens the blockade space only, so an unverified emulator is nearly
+    always a blockade one, and it is named for what it is): the section has no field for
+    them."""
     refuse_unverified(emulator)
     refuse_blockade(emulator)
+    refuse_cells(emulator)
     options = emulator.options
     precision = options.precision
     if precision == "auto":

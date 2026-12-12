@@ -9,8 +9,8 @@ features:
     (K = 1); T0, T1 and the lost atoms are drawn per row. A lost atom gets the
     channel ``K0 = |g><g|``, ``K1 = |g><r|`` at the end of its loss cell. Gradients come from autograd,
     checkpointed per cell (``gradient_mode`` reads ``"autograd"``), with ``noise="hardware"``
-    and ``vjp`` too. Against a dense Lindblad solver at :math:`N \le 4`, ``tol=1e-11`` gives :math:`\rho` within
-    1e-10; without T2 or loss, :math:`\rho` equals ``|ψ><ψ|`` of ``split`` to 1e-12 at :math:`N \le 10`.
+    and ``vjp`` too. It agrees with a dense Lindblad solver on small registers, and without T2 or
+    loss :math:`\rho` equals ``|ψ><ψ|`` of ``split`` within rounding.
 other:
   - |
     The ramp filter keeps :math:`\Omega`'s graph under ``method="density_matrix"``, so gradients pass through

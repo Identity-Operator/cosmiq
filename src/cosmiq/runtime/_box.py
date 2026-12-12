@@ -1281,7 +1281,7 @@ def boot(argv0: str | None = None) -> None:
     Only the real main module's call boots. A child that multiprocessing's spawn or forkserver
     starts (`DataLoader(..., multiprocessing_context="spawn")`, `torch.multiprocessing.spawn`)
     runs the main script again as `__mp_main__`: there `boot()` does nothing, so the child never
-    runs the run again (the code audit's M4)."""
+    runs the run again."""
     if sys._getframe(1).f_globals.get("__name__") != "__main__":
         return
     script = os.path.dirname(os.path.realpath(sys.argv[0] if argv0 is None else argv0))

@@ -11,7 +11,7 @@ features:
     kings programs, one phase step at exactly 2 µs and the six-knot gradient layout, each at its
     tested sizes, precisions and observables (the table in docs/emulator.md). A program matches
     a class as a function of time, not on the 20 ns cells. Everything else is refused with a
-    CapabilityError naming the limit, the gradient layout on tri 3x3 (it missed the 1e-3 density
+    CapabilityError naming the limit, the gradient layout on tri 3x3 (it missed its density
     rule against the 4 ns clock) and on square 4x6 (its Jacobians weren't run) included. No error
     estimate is computed or shown. Every batch
     row passes the regime check (:math:`\kappa = 10`) and, with a phase step, the 1e-4 jump rule before any
@@ -31,7 +31,6 @@ other:
     Programs with :math:`\varphi` ramps and per-atom :math:`\Omega` weights aren't open through the API: a
     cosmiq program can't express them (its phase is piecewise-constant,
     R16), so a local detuning is refused in ``space="blockade"``. The 20 ns step's own error was
-    measured at :math:`N \le 12`, at :math:`N = 16` (18 programs) and at :math:`N = 20` (one program: kings 4x5 at
-    (4.8 µm, :math:`\Omega` 3.4), the gradient layout on one tested pulse) only; elsewhere it is not
-    claimed. Time and peak memory on CUDA were measured at one cap only (the chain 28 sweep in
-    complex128); at the other caps they are not measured.
+    measured up to the exact size and on a few larger programs only; elsewhere it is not
+    claimed. Time and peak memory on CUDA were measured at one size only; at the others they are
+    not measured.

@@ -57,9 +57,9 @@ of `split`. Per device class. CPU (Intel i7, torch 2.2, N = 6-14, 4-6 µm): a Kr
 costs as much as 100-1700 split substeps, while split needed only 18-96, so split wins
 throughout and Krylov is kept for extreme interactions. CUDA: set by the GPU session."""
 N_DENSE = 4
-"""method="auto" runs `dense` on the CPU up to this many atoms (0.2.0 B2; bench/v0.2.0/calib/
-CALIB.md: the batched prototype beat split auto at N = 2-4 without and with a gradient, and lost
-with a gradient at N = 5). Below 2, no routing (`_routed`)."""
+"""method="auto" runs `dense` on the CPU up to this many atoms: there, dense was faster than
+split's auto path, with a gradient and without; above it, it wasn't with a gradient. Below 2,
+no routing (`_routed`)."""
 
 C128 = torch.complex128
 _METHODS = ("auto", "split", "krylov", "dense", "density_matrix")
@@ -173,9 +173,9 @@ def _noted(evolution: Evolution, note: str | None) -> Evolution:
 def _routed(
     problem: Problem, options: EngineOptions, grad: bool, device: torch.device, limit: int
 ) -> bool:
-    """B2 (contracts §2.7): `method="auto"` runs `dense` when all hold: N_DENSE ≥ 2, the CPU,
-    at most N_DENSE atoms, a closed problem, `gradient` "auto" or "none" (the lead's ruling 2,
-    8 Dec: dense is exact for the cell model and was measured faster without a gradient too),
+    """`method="auto"` runs `dense` when all hold: N_DENSE ≥ 2, the CPU, at most N_DENSE atoms,
+    a closed problem, `gradient` "auto" or "none" (dense is exact for the cell model, and
+    faster without a gradient too),
     `backend` "auto", `precision` not "single" (dense runs in complex128), no `n_sub`, and
     dense's memory within `limit` (`max_memory`). Otherwise split's path, as in 0.1.0."""
     return (

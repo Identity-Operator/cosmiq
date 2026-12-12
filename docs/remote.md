@@ -102,6 +102,7 @@ A few arguments don't travel, and are refused with what to do instead:
 | `diagonal` weights that require grad | `weights.detach()`, or run locally |
 | an `Observable` of your own | `density()`, `correlation()`, `probabilities()`, `projector(...)`, `diagonal(weights)` |
 | `Emulator(space="blockade")` | run it locally: a job carries no space |
+| `Emulator(cells="cf4")` | run it locally: a job carries no cells |
 
 ### Gradients
 
@@ -206,6 +207,7 @@ ones you're likely to meet:
 | `result_gone` | the result was collected more than a day ago, and is gone |
 | `mismatched_result` | the result didn't belong to the job sent; it's never used |
 | `vqpu_budget`, `bad_receipt` | a virtual QPU cap, or a receipt that failed its check |
+| `cells_local_only` | an `Emulator(cells="cf4")` went to a session, `cq.remote.local()` or the `cosmiq.remote` device: run it locally |
 
 Transient errors are retried safely: a retried submit never creates a duplicate job. Every
 request is logged at DEBUG on `cosmiq.remote.http`, without the key or any body. The full list

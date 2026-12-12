@@ -90,6 +90,8 @@ site (default `https://identityoperator.com`).
   (the box failed to boot), `session_closed`, `result_gone` (results are kept 24 hours after
   they are first fetched), `mismatched_result`, `blockade_local_only` (an
   `Emulator(space="blockade")` given to a session or to the `cosmiq.remote` device),
+  `cells_local_only` (an `Emulator(cells="cf4")` given to a session or to the `cosmiq.remote`
+  device),
   `vqpu_budget` and `bad_receipt`.
 
 A `ConstraintError` from the box is the device check: the box checks the values as they came,

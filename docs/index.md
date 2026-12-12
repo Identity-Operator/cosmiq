@@ -15,7 +15,7 @@ and checks every program against what the device can actually do, so what you tr
 within the hardware's limits. It works inside PennyLane and Qiskit, and exports programs to
 Pulser and Amazon Braket.
 
-`pip install cosmiq` · Apache-2.0 · Python 3.11–3.13 · Status: alpha (v0.1)
+`pip install cosmiq` · Apache-2.0 · Python 3.11–3.13 · Status: alpha
 
 ```{cosmiq-buttons}
 ```

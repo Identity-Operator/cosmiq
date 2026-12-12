@@ -8,6 +8,7 @@ features:
     never refused for it.
 deprecations:
   - |
-    The deprecation announced in 0.1.1 is carried out: ``precision="single"`` with a ``tol``
-    it can't show met is refused (above). A run whose estimate still ends above ``tol`` warns
-    with a ``UserWarning`` again, not a ``CosmiqDeprecationWarning``.
+    Part of the deprecation announced in 0.1.1 is carried out: a ``tol`` below single
+    precision's rounding floor is now refused (above). A single-precision run whose estimate
+    ends above ``tol`` still runs and warns, now with a ``UserWarning``. A later release will
+    refuse this case too.

@@ -19,8 +19,7 @@ features:
     register's CZ pairs).
 other:
   - |
-    The MIS quality claim covers the default 4 µs sweep on kings graphs of 8-12
-    atoms with noise off; other durations run, ungraded. No quantum
+    The MIS quality claim covers the default sweep on the tested kings graphs with noise off; other durations run, ungraded. No quantum
     benefit is claimed for the reservoir (its test reports polynomial baselines)
     or the kernels. Not built: an embedder for arbitrary graphs, weighted MIS,
     QAOA, graph kernels, the reservoir on the virtual QPU, remote batching.

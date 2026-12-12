@@ -174,6 +174,30 @@ def test_backward_through_a_session_is_local_autograd(
     assert site.count("POST", "/v1/jobs") == (2 if gradient == "vjp" else 1)
 
 
+def test_a_remote_session_refuses_cells_cf4_before_sending_a_job(site: FakeSite) -> None:
+    """A job carries no cells, so the box would run midpoint cells: the session's emulator, and
+    a run's or a submit's `emulator=`, are refused by code, and no job is sent."""
+    cf4 = Emulator(cells="cf4")
+    with open_box(site) as box, torch.no_grad():
+        schedule_ = make(2)()
+
+        def assign() -> None:
+            box.emulator = cf4
+
+        for attempt in (
+            assign,
+            lambda: box.run(schedule_, emulator=cf4),
+            lambda: box.submit(schedule_, emulator=cf4),
+        ):
+            with pytest.raises(
+                RemoteError, match=r"^cells='cf4' runs only in this process"
+            ) as info:
+                attempt()
+            assert info.value.code == "cells_local_only"
+        assert box.emulator.options.cells == "midpoint"
+    assert site.count("POST", "/v1/jobs") == 0
+
+
 # --- retries, idempotency and long-polls -----------------------------------------------------
 
 

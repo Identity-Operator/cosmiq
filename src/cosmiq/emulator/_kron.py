@@ -10,7 +10,7 @@ GEMM applies it to every row at once, with no permute copy, by a cyclic layout:
 - after every group, the bits are back in their order.
 
 The adjoint's reductions ride on the same layout: when group g is lowest, λᵀ·ψ̄ over Y is one
-[B, K, K] GEMM, and its partial traces give each atom's 2 x 2 (plan §3, audit m1). The inverses
+[B, K, K] GEMM, and its partial traces give each atom's 2 x 2. The inverses
 already applied to the other groups don't change it, since they act on both ψ and λ. The
 sweep carries ψ̄, the conjugated state, so that GEMM has no conjugate operand to copy.
 """

@@ -6,8 +6,8 @@ features:
     atom's partial trace of it, into the same accumulators as ``torch-kron``. complex128 is
     float64 throughout; complex64 multiplies and sums runs of at most 1,024 spectator rows in
     float32 and adds the runs in float64, as ``torch-kron`` does. Against ``torch-kron`` they
-    match to a relative 1e-12 in complex128 and 1e-5 in complex64 (checked under
-    ``TRITON_INTERPRET=1`` up to 12 atoms, both schemes). They run only after a backward
+    match within their rules in both precisions (checked under ``TRITON_INTERPRET=1`` on small
+    registers, both schemes). They run only after a backward
     self-test at 14 atoms, once per device and precision; if it fails, the sweep uses
     ``torch-kron``'s reductions. Under ``backend="auto"`` they're off until a GPU session
     measures them faster than ``torch-kron``'s, so an automatic Triton run's gradient uses

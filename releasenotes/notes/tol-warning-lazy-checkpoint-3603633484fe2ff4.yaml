@@ -3,8 +3,8 @@ fixes:
   - |
     The emulator's front end and its density-matrix, trajectory, blockade and tensor modules
     import ``torch.utils.checkpoint`` when a gradient run first needs it, not when
-    ``cosmiq.emulator`` is imported. On some torch versions that import pulls in sympy (about
-    0.6 s on torch 2.5.1).
+    ``cosmiq.emulator`` is imported. On some torch versions that import pulls in sympy, which
+    takes noticeable time.
   - |
     A run whose error estimate ends above ``tol`` now warns (``UserWarning``), beside the note
     it already left in the report, because its result isn't shown to meet ``tol``. This covers

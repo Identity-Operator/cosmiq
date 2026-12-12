@@ -33,8 +33,7 @@ features:
     A precision policy and a memory model: complex128 on the CPU, complex64 storage with
     float64 phases, norms and reductions on CUDA, MPS refused. When complex64's rounding
     would keep the estimate above ``tol``, ``precision="auto"`` runs ``krylov`` in complex64
-    from 20 atoms when no gradient is needed (faster than double on an RTX 3090, and more
-    accurate), and complex128 otherwise; an explicit ``precision="single"`` keeps complex64
+    from 20 atoms when no gradient is needed, and complex128 otherwise; an explicit ``precision="single"`` keeps complex64
     and says so in the report. The engine estimates the memory a batch needs (states, the
     per-cell arrays and its bounded buffers; tests check it against the measured peak) and
     refuses one that can't fit (by default 80% of the free CUDA memory, or half of the RAM).
@@ -42,6 +41,5 @@ features:
     total memory, or ``max_memory``), so they don't depend on how much happens to be free.
   - |
     An optional fused Triton kernel for the split step on CUDA. It's used only after a
-    one-time self-test against ``torch-kron``, and, for ``backend="auto"``, only at sizes
-    where a benchmark measured it faster: on an RTX 3090, from 22 atoms, or from 20 atoms
-    with a batch of 16 or more.
+    one-time self-test against ``torch-kron``, and, for ``backend="auto"``, only from 22 atoms,
+    or from 20 atoms with a batch of 16 or more.

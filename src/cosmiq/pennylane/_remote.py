@@ -11,7 +11,7 @@ measurements and observables. The box rebuilds the circuit and runs it with the 
 device's executor, so the numbers are the local device's.
 
 **One request per training step.** PennyLane calls `execute` for the forward pass and
-`compute_vjp` for the backward pass (`grad_on_execution=False`, `device_vjp=True`; audit B3).
+`compute_vjp` for the backward pass (`grad_on_execution=False`, `device_vjp=True`).
 So `execute` sends every tape of the call in one job, asking for the Jacobian (every
 measurement with respect to every trainable parameter) whenever a tape has trainable
 parameters, and caches it by the tape's content. `compute_vjp` and `compute_derivatives`
@@ -61,7 +61,12 @@ from cosmiq.pennylane._device import (
     _targeted,
 )
 from cosmiq.pennylane._operation import RydbergEvolution
-from cosmiq.remote._build import emulator_options, refuse_blockade, refuse_unverified
+from cosmiq.remote._build import (
+    emulator_options,
+    refuse_blockade,
+    refuse_cells,
+    refuse_unverified,
+)
 from cosmiq.remote._errors import RemoteError
 from cosmiq.remote._session import _Session
 
@@ -144,8 +149,9 @@ class RemoteDevice(EmulatorDevice):
         if isinstance(chosen, Emulator):  # before the local device's own PL_UNVERIFIED
             refuse_unverified(chosen)
         super().__init__(wires=wires, target=target, emulator=chosen)
-        refuse_unverified(self._emulator)  # a job carries no unverified= (6c-1, contracts C6)
-        refuse_blockade(self._emulator)  # nor space (fix audit m8)
+        refuse_unverified(self._emulator)  # a job carries no unverified=
+        refuse_blockade(self._emulator)  # nor space
+        refuse_cells(self._emulator)  # nor cells
         self._session = session
         self._sent_spec = None if isinstance(target, str) else self.target
         self._spec_digest = _canonical.sha256(self.target.model_dump(mode="json"))

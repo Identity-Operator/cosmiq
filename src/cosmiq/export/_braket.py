@@ -1,5 +1,4 @@
-"""Export to Braket's analog (AHS) IR, and shots to Braket's bit layout (WP8, agent B;
-notes: stage-1-plan §3, stage-1-audit M1, M8).
+"""Export to Braket's analog (AHS) IR, and shots to Braket's bit layout.
 
 SI units (s, m, rad/s). Local detuning, by default, by the exact rewrite
 Δ' = Δ + δ, h' = 1 - c, Δ_local' = -δ >= 0, re-checked against the global limits on the

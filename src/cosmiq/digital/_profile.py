@@ -2,7 +2,7 @@
 noise model, read from digital/data/<device>.json, keyed to the device id.
 
 The profile is separate from the device spec on purpose: cosmiq-ref-1 stays at capabilities
-2.0.0, and `devices/*` and `schemas/device-1.json` are unchanged (contracts 8.1a, ruling M5). Each
+2.0.0, and `devices/*` and `schemas/device-1.json` are unchanged. Each
 profile has its own `profile_version`.
 
 Units: µm, µs, rad/µs; rates are probabilities, except `idle_dephasing`, which is 1/T2 in 1/µs.

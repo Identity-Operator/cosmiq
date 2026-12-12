@@ -11,7 +11,7 @@ c = (1/2, 1/2); `FOURTH` is order 4. Neighbouring end phases merge, between subs
 between cells (V is the same in every cell), so a run is one flat sequence of
 n_t·n_sub·S steps, each a rotation layer followed by a phase.
 
-Error control (plan §3, audit M2; follow-ups W2): the kept run is one of a probe pair (n/2, n),
+Error control: the kept run is one of a probe pair (n/2, n),
 the fine one unless a gradient run's coarse one already meets `tol`, and its estimate is
 Richardson's on that pair, max_b ‖ψ_n/2 - ψ_n‖₂/(2^p - 1) for the fine run of order p (1/3 for
 Strang, 1/15 for order 4) with a margin, plus the rounding over every rotation layer (`control`).
@@ -63,11 +63,10 @@ PROBE_ANGLE = 1.0
 (`least_n`), L the largest local field and reach the scheme's largest stage (1 for Strang, 0.43
 for the fourth-order scheme): the single-atom terms over the whole substep, the interaction
 over a stage. With only the fine run held to it, the coarse one could sit before Richardson's
-asymptotic range, and the fine run's estimate came out low (up to 1.16x under on an audit's
-sweep, at Δ near 2π·20 MHz and 20-50 ns cells). With Ω and Δ also over a stage only, it was up
-to 1.46x under (a Δ-dominated problem), and the fourth-order scheme's margins needed, 1.11 at
-3-4 substeps, fell to 1.04 with them over the substep. The interaction over the whole substep
-too gained nothing measurable (1.04 and 1.02), and cost 2.4x on 2-row grids at 5 µm."""
+asymptotic range, and the fine run's estimate could come out low. Ω and Δ are held over the
+whole substep because over a stage only, the estimate could come out lower still and the
+fourth-order scheme needed larger margins. Holding the interaction over the whole substep too
+gained nothing measurable and made small grids slower."""
 ASYMPTOTIC = 0.05
 """A probe pair whose coarse run's estimate is above this isn't trusted to predict n; the next
 pair doubles it."""
@@ -97,17 +96,12 @@ smooth and random drives), and of their Richardson constants at N = 10-20 (25 ce
 at 6 µm, 2-row grids at 5 µm). 90% of the n it predicts were within 0.57-1.55x of the measured
 (order 4: 0.5-1.5x)."""
 FINE_AT_ONE: dict[int, float] = {2: 1.35, 4: 1.71}
-"""C1-a's margin m per order: at a trusted (1, 2) pair whose coarse run misses tol, the fine
+"""The margin m per order: at a trusted (1, 2) pair whose coarse run misses tol, the fine
 run's estimate is m·‖ψ₁ - ψ₂‖/(2^p - 1) plus its rounding, and it's kept when that meets tol.
-m is 12% above the worst of two measurements, rounded up. (1) FEWEST's: on TRUNCATION_MARGIN's
-1,998 problems the fine run of a (1, 2) pair needed margins of 1.52 (order 4) and 1.20
-(Strang), so 1.52 x 1.12 = 1.71 and 1.20 x 1.12 = 1.35. (2) The 0.2.0 calibration's: on 2,200
-problems (N = 2-8; TRUNCATION_MARGIN's family plus 200 at large τ·Ω) against the exact cell
-model (bench/v0.2.0/calib/CALIB.md), the worst ratio of the fine run's error to its unmargined
-estimate was 1.204448105169476 (order 4, 1,795 rows) and 1.0160237195826345 (Strang, 1,736
-rows), which alone would give 1.35 and 1.14. P-a at N = 10-14 (held out, order 4): 0
-under-estimates, largest ratio 0.9984393714923656. An order without an entry doesn't use the
-rule."""
+m is 12% above the largest margin the fine run of a (1, 2) pair needed in two calibrations,
+rounded up: one on TRUNCATION_MARGIN's problems, and one against the exact cell model on
+problems of 2-8 atoms (TRUNCATION_MARGIN's family plus problems at large τ·Ω). A held-out
+check at larger N found no under-estimate. An order without an entry doesn't use the rule."""
 REF_CHUNK = 1 << 14
 """Amplitudes per piece of `torch-ref`'s backward reductions."""
 PER_ATOM_BACKENDS = ("torch-ref", "triton")

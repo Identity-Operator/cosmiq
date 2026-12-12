@@ -2,7 +2,7 @@
 features:
   - |
     ``method="dense"`` exponentiates the cells in batches (one ``matrix_exp`` per chunk of
-    cells), within 1e-13 of the per-cell product.
+    cells), in agreement with the per-cell product.
 upgrade:
   - |
     ``method="auto"`` now runs ``method="dense"`` for up to 4 atoms on the CPU (with

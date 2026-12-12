@@ -5,6 +5,7 @@ prelude: >
   4 atoms on the CPU; the split method's error control can keep the fine run of its first probe
   pair; and ``precision="single"`` with a ``tol`` below its rounding floor is refused
   (``ENG_TOL_SINGLE``), while a single-precision run whose own estimate ends above ``tol`` still
-  warns, as the Limits page states. Remote runs and sweeps are available on GPU boxes with an
-  API key and a plan with GPU time. The notes below list each change, with three upgrade notes
-  and the deprecation announced in 0.1.1 carried out.
+  warns, as the Limits page states. Remote runs and sweeps work on GPU boxes once they open for
+  your account, with an API key and a plan with GPU time. The notes below list each change,
+  with three upgrade notes and part of the deprecation announced in 0.1.1 carried out (see the
+  Limits page).

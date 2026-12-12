@@ -6,11 +6,12 @@ features:
     and puts it back when the run returns or raises; the report notes the count it set. It
     never raises the count, and it does nothing while you have set one: an
     ``OMP_NUM_THREADS``, ``MKL_NUM_THREADS`` or ``TORCH_NUM_THREADS`` variable, or
-    ``torch.set_num_threads`` after ``import cosmiq``. ``threads="torch"`` leaves torch's count
-    alone, as 0.1 did; ``threads=k`` runs at exactly k. GPU runs are untouched.
+    ``torch.set_num_threads`` after ``import cosmiq`` in that thread. ``threads="torch"``
+    leaves torch's count alone, as 0.1 did; ``threads=k`` runs at exactly k. GPU runs are
+    untouched.
 upgrade:
   - |
-    The count is process-wide: runs started from several Python threads at once run at the
-    count the first of them set (for ``"auto"`` and an int alike), and the last to finish puts
-    torch's back. A gradient's backward pass runs at torch's count, except a split batch's
-    recompute. Use ``threads="torch"`` to manage threads yourself.
+    Each Python thread has its own count: runs started from several Python threads at once
+    each set and restore their own thread's count, and nothing is left set. A gradient's
+    backward pass runs at torch's count, except a split batch's recompute. Use
+    ``threads="torch"`` to manage threads yourself.
