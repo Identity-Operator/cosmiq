@@ -19,9 +19,9 @@ answer instead of inf. The free gauge part, a common phase of u_i and v_i, is dr
 (F_ii = 0): a loss of the state (densities) doesn't depend on it, so nothing is lost. The
 relative-phase term is kept, since it moves the state (A_k changes when A does by
 i·ε·u_1·v_1^H): this is the exact derivative of the truncated forward, for complex A,
-Lorentzian-broadened only at degenerate values (contracts B1 as corrected by the lead, 14 Nov:
-Liao et al.'s real-SVD formula alone drops that term). S⁻¹ acts only on entries with a nonzero
-cotangent, which are kept, so a zero singular value among the discarded never divides.
+Lorentzian-broadened only at degenerate values (Liao et al.'s real-SVD formula alone drops that
+term). S⁻¹ acts only on entries with a nonzero cotangent, which are kept, so a zero singular
+value among the discarded never divides.
 """
 
 from typing import Any

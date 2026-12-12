@@ -250,7 +250,7 @@ class RemoteSamplerV2(SamplerV2):
     ) -> None:
         self._remote = remote(session, register, device, seed, options)
         if default_shots is None:
-            default_shots = _digital.MAX_SHOTS  # the target's maximum (the lead's ruling)
+            default_shots = _digital.MAX_SHOTS  # the target's maximum
         whole(default_shots, "default_shots", 1)
         self._default_shots = vqpu_shots(default_shots)
 

@@ -307,7 +307,7 @@ def _verify(
     block = result.get("vqpu")
     ran = block.get("profile_version") if isinstance(block, Mapping) else None
     # Stage 8.1b (B5): a digital job's profile. Without the job, a result that names a profile
-    # marks the job digital too (8.1b audit m1).
+    # marks the job digital too.
     digital = (isinstance(payload, Mapping) and "digital" in payload) or ran is not None
     named = isinstance(ran, str) and receipt.get("profile_version") == ran
     if (digital or "profile_version" in receipt) and not named:

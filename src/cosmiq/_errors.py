@@ -503,7 +503,7 @@ _TABLE: tuple[Refusal, ...] = (
         FormatError,
         measured=5.578978378950605e-05,
         rule=1e-05,
-        record="sdk-0.1 results/gpu/t2.jsonl: RTX 3090, precision='single', P-a N = 14, dt 1 ns, "
+        record="RTX 3090, precision='single', P-a N = 14, dt 1 ns, "
         "tol 1e-5 (also 1.3514391077606991e-05 at N = 14 and 2.6608745032352665e-05 at N = 16, "
         "dt 2 ns, and 2.858860985910372e-05 at N = 18, dt 5 ns)",
     ),
@@ -888,7 +888,7 @@ class Checks:
     """One call's pre-run checks (contracts C1; 6c-2 §1.1): bypassable hits are recorded, and
     `close` raises them, or returns them when the emulator is unverified.
 
-    `eager` (the full space's, 6c-2 audit M1): a strict `Checks` raises a bypassable hit at
+    `eager` (the full space's): a strict `Checks` raises a bypassable hit at
     once, with the type and text `refuse` gives it, so a strict call stops where it stopped
     before 6c-2. An unverified one records it either way. `space="blockade"` keeps
     `eager=False`: every hit first, then one error at `close`."""
@@ -957,7 +957,7 @@ class Accepted:
 
     def hit(self, code: str, **detail: object) -> None:
         """Returns for a code this call bypassed; raises any other as `refuse` would. A held or
-        hard code raises even when the set holds it (6c-2 audit m1): the set is trusted only
+        hard code raises even when the set holds it: the set is trusted only
         for codes `unverified=` can open."""
         if code in self.codes and REFUSALS[code].bypassable:
             return

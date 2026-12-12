@@ -173,9 +173,28 @@ def test_auto_at_torchs_own_count_sets_nothing(monkeypatch: pytest.MonkeyPatch) 
         assert forced == "threads: 1 (threads=1)"  # the user's count is always said
 
 
+class _PerThread:
+    """torch's count as its OpenMP builds keep it, standing in for torch's own: one count per
+    thread, and a thread's first read takes the count last set in any thread (torch's lazy
+    start), or the count at the start when none was."""
+
+    def __init__(self, count: int) -> None:
+        self.last = count
+        self.mine = threading.local()
+
+    def get(self) -> int:
+        if not hasattr(self.mine, "count"):
+            self.mine.count = self.last
+        count: int = self.mine.count
+        return count
+
+    def set(self, count: int) -> None:
+        self.mine.count = count
+        self.last = count
+
+
 class _Pool:
-    """A process-wide count standing in for torch's, so that the two-thread tests below see
-    one count whatever torch's threading backend keeps per thread."""
+    """torch's count as one value for the whole process (a build without per-thread counts)."""
 
     def __init__(self, count: int) -> None:
         self.count = count
@@ -187,39 +206,81 @@ class _Pool:
         self.count = count
 
 
-@pytest.fixture
-def pool(monkeypatch: pytest.MonkeyPatch) -> _Pool:
-    """torch's count as one shared value, 23 at import, none of ENV set."""
-    shared = _Pool(23)
+def _stand_in(monkeypatch: pytest.MonkeyPatch, counts: _PerThread | _Pool) -> None:
+    """torch's get/set replaced by `counts`, 23 at import, none of ENV set."""
     for name in _threads.ENV:
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(torch, "get_num_threads", shared.get)
-    monkeypatch.setattr(torch, "set_num_threads", shared.set)
+    monkeypatch.setattr(torch, "get_num_threads", counts.get)
+    monkeypatch.setattr(torch, "set_num_threads", counts.set)
     monkeypatch.setattr(_threads_seen, "AT_IMPORT", 23)
+
+
+@pytest.fixture
+def per_thread(monkeypatch: pytest.MonkeyPatch) -> _PerThread:
+    counts = _PerThread(23)
+    _stand_in(monkeypatch, counts)
+    assert torch.get_num_threads() == 23  # this thread starts at 23
+    return counts
+
+
+@pytest.fixture
+def pool(monkeypatch: pytest.MonkeyPatch) -> _Pool:
+    shared = _Pool(23)
+    _stand_in(monkeypatch, shared)
     return shared
 
 
-def overlapped(first: Any, second: Any, pool: _Pool) -> dict[str, Any]:
-    """Thread A enters `applied` with `first`; thread B then enters with `second` while A is
-    inside; A leaves first, then B (the audit's interleaving, ordered by events)."""
-    a_in, b_in, a_out = threading.Event(), threading.Event(), threading.Event()
+def overlapped(
+    first: Any,
+    second: Any,
+    *,
+    a_leaves_first: bool = True,
+    b_starts_late: bool = False,
+    b_atoms: int = 2,
+) -> dict[str, Any]:
+    """Thread A enters `applied` (2 atoms) with `first`; thread B then enters (`b_atoms`) with
+    `second` while A is inside; A leaves first, or B does. Each records its own thread's count
+    before, inside, while the other is inside, alone and after, ordered by events.
+    `b_starts_late`: B reads no count until A is inside (a thread that starts during A's call)."""
+    a_in, b_in, a_seen, first_out = (threading.Event() for _ in range(4))
+    ready = threading.Barrier(2, timeout=10)
     seen: dict[str, Any] = {}
 
     def a() -> None:
+        seen["a before"] = torch.get_num_threads()
+        ready.wait()
         with _threads.applied(2, 1, first, CPU) as note:
-            seen["a"] = (note, pool.count)
+            seen["a in"] = (note, torch.get_num_threads())
             a_in.set()
             assert b_in.wait(10)
-        seen["after a"] = pool.count
-        a_out.set()
+            seen["a with b"] = torch.get_num_threads()
+            a_seen.set()
+            if not a_leaves_first:
+                assert first_out.wait(10)
+                seen["a alone"] = torch.get_num_threads()
+        seen["a after"] = torch.get_num_threads()
+        seen["a chooses"] = _threads.choose(2, 1, "auto", CPU)
+        if a_leaves_first:
+            first_out.set()
 
     def b() -> None:
+        if not b_starts_late:
+            seen["b before"] = torch.get_num_threads()
+        ready.wait()
         assert a_in.wait(10)
-        with _threads.applied(2, 1, second, CPU) as note:
-            seen["b"] = (note, pool.count)
+        if b_starts_late:
+            seen["b before"] = torch.get_num_threads()
+        with _threads.applied(b_atoms, 1, second, CPU) as note:
+            seen["b in"] = (note, torch.get_num_threads())
             b_in.set()
-            assert a_out.wait(10)
-        seen["after b"] = pool.count
+            assert a_seen.wait(10)
+            if a_leaves_first:
+                assert first_out.wait(10)
+                seen["b alone"] = torch.get_num_threads()
+        seen["b after"] = torch.get_num_threads()
+        seen["b chooses"] = _threads.choose(2, 1, "auto", CPU)
+        if not a_leaves_first:
+            first_out.set()
 
     workers = [threading.Thread(target=a), threading.Thread(target=b)]
     for worker in workers:
@@ -227,28 +288,136 @@ def overlapped(first: Any, second: Any, pool: _Pool) -> dict[str, Any]:
     for worker in workers:
         worker.join(20)
     assert not any(worker.is_alive() for worker in workers)
+    assert {"a after", "b after"} <= seen.keys(), seen  # neither thread failed
     return seen
 
 
-def test_overlapping_calls_from_two_threads_leave_no_count_set(pool: _Pool) -> None:
-    # The audit's case: A "auto" sets 1 (torch had 23); B threads=4 starts while A is inside.
-    # B joins A's count (no note), A's exit leaves it, B's exit restores torch's 23.
-    seen = overlapped("auto", 4, pool)
-    assert seen["a"] == ("threads: 1 (cosmiq's choice for 2^N·B = 4; torch had 23)", 1)
-    assert seen["b"] == (None, 1)
-    assert (seen["after a"], seen["after b"]) == (1, 23)
-    assert _threads._Held.depth == 0
-    # So "auto" still chooses afterwards: torch's count is back at AT_IMPORT.
+AUTO_4 = "threads: 1 (cosmiq's choice for 2^N·B = 4; torch had 23)"
+
+
+@pytest.mark.parametrize("a_leaves_first", [True, False])
+def test_overlapping_calls_each_run_at_their_own_count_and_get_their_own_back(
+    per_thread: _PerThread, a_leaves_first: bool
+) -> None:
+    # A "auto" sets 1 on its thread (torch had 23); B threads=4 starts while A is inside and
+    # sets 4 on its own. Neither sees the other's, and each gets 23 back whoever leaves first.
+    seen = overlapped("auto", 4, a_leaves_first=a_leaves_first)
+    assert (seen["a before"], seen["b before"]) == (23, 23)
+    assert seen["a in"] == (AUTO_4, 1)
+    assert seen["b in"] == ("threads: 4 (threads=4)", 4)
+    assert seen["a with b"] == 1
+    assert seen.get("b alone", seen.get("a alone")) == (4 if a_leaves_first else 1)
+    assert (seen["a after"], seen["b after"]) == (23, 23)
+    # So "auto" still chooses afterwards, in both threads and in this one.
+    assert (seen["a chooses"], seen["b chooses"]) == (1, 1)
     assert _threads.choose(2, 1, "auto", CPU) == 1
+    assert _threads._HOLDS == {}
     # Two int callers, likewise.
-    seen = overlapped(3, 5, pool)
-    assert seen["a"] == ("threads: 3 (threads=3)", 3)
-    assert seen["b"] == (None, 3)
-    assert (seen["after a"], seen["after b"]) == (3, 23)
-    assert _threads._Held.depth == 0
+    seen = overlapped(3, 5, a_leaves_first=a_leaves_first)
+    assert (seen["a in"], seen["b in"]) == (
+        ("threads: 3 (threads=3)", 3),
+        ("threads: 5 (threads=5)", 5),
+    )
+    assert seen["a with b"] == 3
+    assert (seen["a after"], seen["b after"]) == (23, 23)
+    assert _threads._HOLDS == {}
 
 
-def test_a_torch_or_cuda_call_during_a_held_count_doesnt_join(pool: _Pool) -> None:
+@pytest.mark.parametrize(
+    ("second", "b_atoms", "inside"),
+    [
+        ("auto", 13, (None, 23)),  # past the table: run at 23, not at A's 1
+        ("auto", 2, (AUTO_4, 1)),  # decided from 23: the table's 1, said as usual
+        (4, 2, ("threads: 4 (threads=4)", 4)),
+    ],
+)
+def test_a_thread_that_starts_during_a_call_isnt_left_at_its_count(
+    per_thread: _PerThread, second: Any, b_atoms: int, inside: tuple[str | None, int]
+) -> None:
+    """B starts while A holds 1, so torch hands B A's 1 (the stand-in's lazy start): B is
+    taken to be at the 23 beneath it, "auto" stays on, and B gets 23 back, not 1."""
+    seen = overlapped("auto", second, b_starts_late=True, b_atoms=b_atoms)
+    assert seen["a in"] == (AUTO_4, 1)
+    assert seen["b before"] == 1  # borrowed from A's call
+    assert seen["b in"] == inside
+    assert seen["a with b"] == 1
+    assert (seen["a after"], seen["b after"]) == (23, 23)
+    assert (seen["a chooses"], seen["b chooses"]) == (1, 1)
+    assert _threads._HOLDS == {}
+
+
+def test_a_count_set_in_one_thread_turns_auto_off_there_only(per_thread: _PerThread) -> None:
+    seen: list[tuple[str | None, int]] = []
+
+    def worker() -> None:
+        torch.set_num_threads(5)  # the user's, after import, in this thread
+        with _threads.applied(2, 1, "auto", CPU) as note:
+            seen.append((note, torch.get_num_threads()))
+        seen.append((None, torch.get_num_threads()))
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    thread.join(20)
+    assert seen == [(None, 5), (None, 5)]  # left alone, and kept
+    with _threads.applied(2, 1, "auto", CPU) as note:
+        assert torch.get_num_threads() == 1
+    assert note == AUTO_4  # this thread still at 23: "auto" chooses here
+    assert torch.get_num_threads() == 23
+
+
+@pytest.mark.parametrize("a_leaves_first", [True, False])
+def test_overlapping_calls_leave_no_count_set_where_it_is_process_wide(
+    pool: _Pool, a_leaves_first: bool
+) -> None:
+    # One count for the process: B reads A's 1, is taken to be at the 23 beneath it, and
+    # whoever leaves last puts 23 back.
+    seen = overlapped("auto", 4, a_leaves_first=a_leaves_first)
+    assert seen["a in"] == (AUTO_4, 1)
+    assert seen["b in"] == ("threads: 4 (threads=4)", 4)
+    assert (seen["a after"], seen["b after"], pool.count) == (23, 23, 23)
+    assert _threads._HOLDS == {}
+    assert _threads.choose(2, 1, "auto", CPU) == 1
+
+
+def _process_wide() -> bool:
+    """Whether torch's count is one for the process on this build (a count set in another
+    thread shows in this one), rather than one per OS thread (its OpenMP builds)."""
+    mine = torch.get_num_threads()
+    worker = threading.Thread(target=torch.set_num_threads, args=(mine + 1,))
+    worker.start()
+    worker.join(20)
+    shared = torch.get_num_threads() == mine + 1
+    torch.set_num_threads(mine)  # this thread's count, and the one a new thread starts from
+    return shared
+
+
+@pytest.mark.parametrize("a_leaves_first", [True, False])
+def test_overlapping_calls_on_torch_each_keep_their_own_count(
+    three: int, a_leaves_first: bool
+) -> None:
+    """Real torch, no stand-in: two threads, each inside `applied` with its own int, read their
+    own count inside and their own original count after, whoever leaves first."""
+    process_wide = _process_wide()
+    seen = overlapped(4, 5, a_leaves_first=a_leaves_first)
+    assert seen["a in"] == ("threads: 4 (threads=4)", 4)
+    assert seen["b in"][0] == "threads: 5 (threads=5)"
+    assert torch.get_num_threads() == three  # this thread's count, untouched or put back
+    assert _threads._HOLDS == {}
+    assert _threads._HELD.depth == 0
+    if process_wide:
+        assert (seen["a after"], seen["b after"]) == (three, three)  # nothing left set
+        pytest.skip(
+            "torch's thread count is process-wide on this build, so each thread can't keep "
+            "its own; checked only that no count is left set"
+        )
+    assert seen["b in"][1] == 5
+    assert seen["a with b"] == 4  # B's 5 didn't reach A
+    assert seen.get("b alone", seen.get("a alone")) == (5 if a_leaves_first else 4)
+    assert seen["a after"] == seen["a before"]
+    assert seen["b after"] == seen["b before"]
+
+
+def test_a_torch_or_cuda_call_inside_a_held_count_doesnt_join(per_thread: _PerThread) -> None:
     with _threads.applied(2, 1, "auto", CPU):
         cases: tuple[tuple[Literal["auto", "torch"] | int, torch.device], ...] = (
             ("torch", CPU),
@@ -257,23 +426,23 @@ def test_a_torch_or_cuda_call_during_a_held_count_doesnt_join(pool: _Pool) -> No
         )
         for setting, device in cases:
             with _threads.applied(2, 1, setting, device) as note:
-                assert (note, pool.count, _threads._Held.depth) == (None, 1, 1)
-        assert pool.count == 1
-    assert (pool.count, _threads._Held.depth) == (23, 0)
+                assert (note, torch.get_num_threads(), _threads._HELD.depth) == (None, 1, 1)
+        assert torch.get_num_threads() == 1
+    assert (torch.get_num_threads(), _threads._HELD.depth, _threads._HOLDS) == (23, 0, {})
 
 
-def test_overlapping_calls_restore_after_an_exception(pool: _Pool) -> None:
+def test_nested_calls_restore_after_an_exception(per_thread: _PerThread) -> None:
     seen: list[tuple[str | None, int, int]] = []
 
     def inner() -> None:
         with _threads.applied(2, 1, "auto", CPU), _threads.applied(2, 1, 6, CPU) as note:
-            seen.append((note, pool.count, _threads._Held.depth))
+            seen.append((note, torch.get_num_threads(), _threads._HELD.depth))
             raise RuntimeError("inner")
 
     with pytest.raises(RuntimeError, match="inner"):
         inner()
     assert seen == [(None, 1, 2)]
-    assert (pool.count, _threads._Held.depth) == (23, 0)
+    assert (torch.get_num_threads(), _threads._HELD.depth, _threads._HOLDS) == (23, 0, {})
 
 
 # --- evolve -----------------------------------------------------------------------------------

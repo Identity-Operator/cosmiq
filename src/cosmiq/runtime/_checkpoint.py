@@ -135,7 +135,7 @@ SHOWN = 80
 class _At:
     """A place in a tree: a chain of (parent, part), one O(1) step per level, rendered
     (`state['a'][3]`) only when a refusal names it. So a long key over a long list costs no
-    copying (code audit M4)."""
+    copying."""
 
     __slots__ = ("literal", "parent", "part")
 

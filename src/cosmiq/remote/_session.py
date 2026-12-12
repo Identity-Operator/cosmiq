@@ -45,6 +45,7 @@ from cosmiq.remote._build import (
     build,
     circuits_job,
     refuse_blockade,
+    refuse_cells,
     refuse_unverified,
 )
 from cosmiq.remote._decode import Decoded, decode, per_group
@@ -408,8 +409,9 @@ class _Session(ABC):
     def emulator(self, emulator: Emulator) -> None:
         if not isinstance(emulator, Emulator):
             raise TypeError(f"emulator must be a cq.Emulator, not {type(emulator).__name__}")
-        refuse_unverified(emulator)  # first (audit m7), as in `emulator_options`
+        refuse_unverified(emulator)  # first, as in `emulator_options`
         refuse_blockade(emulator)
+        refuse_cells(emulator)
         self._emulator = emulator
 
     @abstractmethod

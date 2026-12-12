@@ -283,6 +283,34 @@ def test_space_blockade_is_refused_on_every_session_path() -> None:
     assert box.run(schedule_, observables=[density()]).expectations["density"].shape == (1, 2)
 
 
+def test_cells_cf4_is_refused_on_every_session_path() -> None:
+    """A job carries no cells, so a session given Emulator(cells="cf4") would run midpoint cells
+    without a word: every session path refuses it first, by its code."""
+    cf4 = Emulator(cells="cf4")
+    box = local()
+    with torch.no_grad():
+        schedule_ = make(2)()
+
+    def assign() -> None:
+        box.emulator = cf4
+
+    attempts: list[Callable[[], object]] = [
+        lambda: local(emulator=cf4),
+        assign,
+        lambda: box.run(schedule_, emulator=cf4),
+        lambda: box.submit(schedule_, emulator=cf4),
+        lambda: request(emulator=cf4),
+        lambda: _build.emulator_options(cf4, "emu:gpu"),
+    ]
+    for attempt in attempts:
+        with pytest.raises(RemoteError, match=r"^cells='cf4' runs only in this process") as info:
+            attempt()
+        assert info.value.code == "cells_local_only"
+        assert "fix: run that Emulator here" in str(info.value)
+    assert box.emulator.options.cells == "midpoint"  # the refused emulator wasn't kept
+    assert box.run(schedule_, observables=[density()]).expectations["density"].shape == (1, 2)
+
+
 def test_dt_and_trajectories_and_diagonal_weights_are_carried() -> None:
     with torch.no_grad():
         schedule_ = make(2)()

@@ -1,4 +1,4 @@
-"""Export to Pulser's abstract representation (WP8, agent B; notes: stage-1-audit M7).
+"""Export to Pulser's abstract representation.
 
 The device is a Pulser virtual device built from the schedule's target (N-2): named after it,
 with its C6 (as Pulser's Rydberg level 70, whose C6 is cosmiq-ref-1's exactly), its atom

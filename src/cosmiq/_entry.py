@@ -1,4 +1,4 @@
-"""The job process's first line of defence (Stage 5a audit, vQPU F6): `python -m
+"""The job process's first line of defence: `python -m
 cosmiq.remote._worker` imports `cosmiq` (and with it torch, about two seconds) before the
 worker's own code runs, so a SIGINT in that window used to end it with a traceback or not at
 all. `guard()` runs as this module is imported, first in `cosmiq/__init__.py`: in that process

@@ -259,8 +259,11 @@ def test_construction_refusals() -> None:
     with pytest.raises(TypeError, match=r"session must be a cq.remote session"):
         RemoteDevice(2, session=cq.Emulator())
     with pytest.raises(RemoteError, match=r"^space='blockade' runs only in this process") as info:
-        RemoteDevice(2, session=local(), emulator=cq.Emulator(space="blockade"))  # fix audit m8
+        RemoteDevice(2, session=local(), emulator=cq.Emulator(space="blockade"))
     assert info.value.code == "blockade_local_only"
+    with pytest.raises(RemoteError, match=r"^cells='cf4' runs only in this process") as info:
+        RemoteDevice(2, session=local(), emulator=cq.Emulator(cells="cf4"))
+    assert info.value.code == "cells_local_only"
     with pytest.raises(TypeError, match="missing 1 required keyword-only argument: 'session'"):
         qml.device("cosmiq.remote", wires=2)
 

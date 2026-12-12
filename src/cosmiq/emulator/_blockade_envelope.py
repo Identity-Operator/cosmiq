@@ -51,7 +51,7 @@ translation."""
 KINGS_PAIRS = ((4.8, 3.4), (5.2, 2.2), (5.6, 1.4))
 """(spacing µm, peak Ω rad/µs): the kings pairs round 5's P3 ran (`run5.KINGS_PAIRS`)."""
 REFUSED_BAND = (5.15, 5.45)
-"""µm: the band P4 sampled, refused for every family (contracts §B2, audit B1)."""
+"""µm: the band P4 sampled, refused for every family (contracts §B2)."""
 C6 = 5420158.53
 """rad·µm⁶/µs: the C6 every round ran with (`feas_t.C6`, cosmiq-ref-1's species.c6)."""
 OMEGA_MAX = 15.079644737231007
@@ -144,7 +144,7 @@ REFUSED_CODES: Mapping[tuple[str, str, int], str] = {
     ("square", "f", 24): "BLK_UNRUN",
 }
 """Each `REFUSED` cell's code: tri 3x3's failed its rule (FAILED), square 4x6's wasn't run
-(UNTESTED; audit m6)."""
+(UNTESTED)."""
 C64_CELLS: Mapping[tuple[str, str], Mapping[int, str]] = {
     ("chain", "a"): {24: DENSITY},
     ("chain", "b"): dict.fromkeys((24, 28), DENSITY),
@@ -179,7 +179,7 @@ CUDA_REFUSED: Mapping[tuple[str, str, int], str] = {
         "was compared only up to 2 µs"
     ),
 }
-"""complex128 cells refused on CUDA by name (fix audit M1); they stay allowed on the CPU."""
+"""complex128 cells refused on CUDA by name; they stay allowed on the CPU."""
 CUDA_STEP_BASES: Mapping[str, tuple[str, str]] = {
     "chain": ("b", CONSTANT),
     "tri": ("b", CONSTANT),
@@ -189,7 +189,7 @@ CUDA_STEP_BASES: Mapping[str, tuple[str, str]] = {
 """Class e on CUDA, per family: the base program (kind, drive) the GPU session's step case ran
 in (round 5's P5 at N = 24: the constant drive on chain, tri and kings, the sweep on square).
 The other base's cases weren't run on CUDA (their lane produced nothing), so a step inside it is
-refused there (fix audit m1)."""
+refused there."""
 KINGS_ONLY_FIRST_PAIR = frozenset({"e", "f"})
 """Kings classes tested only at (4.8 µm, 3.4): the phase step (P5) and gradients (P3 FD)."""
 
@@ -272,7 +272,7 @@ FEATURES_REFUSED = (
     "piecewise-constant, R16, and the weights are the local detuning's), so no cosmiq program "
     "matches a tested one"
 )
-"""Why class c is refused (contracts §B2's c can't be met; written up for the lead)."""
+"""Why class c is refused (contracts §B2's c can't be met)."""
 
 
 # --- the register --------------------------------------------------------------------------

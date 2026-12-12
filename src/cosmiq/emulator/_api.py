@@ -101,7 +101,7 @@ FORWARD_ONLY = (
 )
 """NOISE_HW_GRAD's text at the front end (its fix: one of those, or noise='device')."""
 TRAJECTORY_DOUBLE = "precision auto: complex128 (the trajectory gradient's tested precision)"
-"""The note of a trajectory gradient off the CPU under precision="auto" (6c-2 ruling 1): there
+"""The note of a trajectory gradient off the CPU under precision="auto": there
 it runs in complex128, never in the complex64 "auto" would pick on CUDA (TRAJ_C64's untested
 case). Only a call that bypassed ENG_CPU gets there."""
 
@@ -406,8 +406,8 @@ class Emulator(torch.nn.Module):
         return result
 
     def _checks(self) -> Checks:
-        """One call's `Checks`: eager in the full space (6c-2 audit M1), so that a strict call
-        stops at its first bypassable hit, as before 6c-2."""
+        """One call's `Checks`: eager in the full space, so that a strict call stops at its
+        first bypassable hit."""
         return Checks(allow_unverified=self._unverified is not None, eager=self.space == "full")
 
     def _call(
@@ -784,7 +784,7 @@ class Emulator(torch.nn.Module):
         hits = checks.close()
         accepted = Accepted.of(hits)
         run_options = self.options
-        if trajectory and grad:  # off the CPU, only once ENG_CPU is bypassed (6c-2 ruling 1)
+        if trajectory and grad:  # off the CPU, only once ENG_CPU is bypassed
             run_options = _tested_precision(run_options, device, notes)
         chunk = self._chunk(
             n_atoms,
@@ -1006,7 +1006,7 @@ class Emulator(torch.nn.Module):
             )
         else:
             why = ""
-        if why:  # a smaller batch can't help a single trajectory, nor the table (audit m5)
+        if why:  # a smaller batch can't help a single trajectory, nor the table
             refuse("ENG_MEMORY", why=why, fix=fix)
         low, high = 1, total  # need(low) fits, need(high) doesn't
         while high - low > 1:
@@ -1565,7 +1565,7 @@ def _trajectory_rules(model: NoiseModel, atoms: int, checks: Checks) -> None:
 def _tested_precision(
     options: EngineOptions, device: torch.device, notes: list[str]
 ) -> EngineOptions:
-    """The trajectory gradient's options on `device` (6c-2 ruling 1): off the CPU,
+    """The trajectory gradient's options on `device`: off the CPU,
     precision="auto" becomes "double", with `TRAJECTORY_DOUBLE` in `notes`, so that a call
     that bypassed ENG_CPU runs in the tested complex128. CPU calls keep their options."""
     if device.type == "cpu" or options.precision != "auto":

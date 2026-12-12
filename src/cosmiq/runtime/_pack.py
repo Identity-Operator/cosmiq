@@ -80,7 +80,7 @@ DENY_NAMES = (
 )
 """Names never packed, matched without regard to case against every component of a path (so a
 file named inside `.git`, `.ssh` or `.aws` is excluded too); the contract's list (R3.2), widened
-after the code audit. Code that imports an excluded module is refused (NOT_IN_PACKAGE)."""
+beyond it. Code that imports an excluded module is refused (NOT_IN_PACKAGE)."""
 
 GIT_TIMEOUT = 60.0
 
@@ -429,7 +429,7 @@ def excluded_modules(excluded: dict[str, str], root: Path | None = None) -> dict
     the `root`, an excluded directory counts only when it's a regular package (it holds an
     `__init__.py`): one without is at most a namespace portion, which an installed package of
     that name wins over at import, so a gitignored `wandb/`, `venv/` or `build/` doesn't make
-    `import wandb` refused (7a code audit m22). A module that's missing is still NOT_IN_IMAGE."""
+    `import wandb` refused. A module that's missing is still NOT_IN_IMAGE."""
     out: dict[str, str] = {}
     for path, code in excluded.items():
         parts = list(PurePosixPath(path.rstrip("/")).parts)

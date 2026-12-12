@@ -1,4 +1,4 @@
-"""The reversible adjoint (WP4, agent A; plan §3, audit B1): one autograd Function per run.
+"""The reversible adjoint: one autograd Function per run.
 
 Forward: integrate, and keep only ψ(T). It, ψ₀, u and the phases are tensors autograd saves,
 so they're freed after the backward pass (unless the graph is retained); the `Run` the graph

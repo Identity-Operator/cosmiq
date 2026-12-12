@@ -57,9 +57,8 @@ def bond(n: int) -> int:
 
 
 def reach(n: int) -> int:
-    """r_c = N - 1: the MPO holds every pair, so nothing is dropped (the lead's rule R1, 14 Nov:
-    the probe found r_c = 8's dropped tail 6.8e-6 off the full space at N = 10 and 2.0e-4 at
-    N = 16, against 1.1e-10 and 4.4e-9 with every pair)."""
+    """r_c = N - 1: the MPO holds every pair, so nothing is dropped (a shorter reach's dropped
+    tail moved the state measurably off the full space; every pair kept it close)."""
     return n - 1
 
 

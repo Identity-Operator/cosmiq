@@ -3,7 +3,7 @@ and atom loss as a heralded erasure per qubit per round (the atom is replaced).
 
 `noise_from_device` maps a device's calibration and its digital profile onto these rates. The
 mapping is a modelling choice, listed in `DEVICE_MAPPING`; it is not the device's QEC
-performance (audit m3)."""
+performance."""
 
 import math
 from collections.abc import Mapping

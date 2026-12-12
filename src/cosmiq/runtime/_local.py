@@ -50,7 +50,7 @@ SECRET = re.compile(
     "TOKEN|KEY|SECRET|PASSWORD|PASSWD|AUTH|CREDENTIAL|COOKIE|PRIVATE|(^|_)PASS($|_)",
     re.IGNORECASE,
 )
-"""Environment names the child doesn't get (R4.2, widened after the code audit)."""
+"""Environment names the child doesn't get (R4.2, widened beyond it)."""
 CREDENTIALED_URL = re.compile(r"://[^/?#\s@]+@")
 """A value holding a URL with credentials in it (`scheme://user:password@host`, or a token as
 the user): the child doesn't get the variable. It starts at the literal `://`, so it's linear in

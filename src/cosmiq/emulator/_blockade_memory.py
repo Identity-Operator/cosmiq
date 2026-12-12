@@ -172,7 +172,7 @@ def available() -> int:
 
 
 def default_budget(device: torch.device) -> int:
-    """The guard's budget without `max_memory=` (audit m3): on CUDA 80% of the free memory
+    """The guard's budget without `max_memory=`: on CUDA 80% of the free memory
     (`_memory.default_max_memory`); on the CPU half the machine's total RAM or, on Linux, the
     memory available now, whichever is less, so a loaded machine refuses instead of swapping
     (off Linux, half the total RAM). The full space keeps `_memory.default_max_memory` (its
@@ -395,7 +395,7 @@ def cell_terms(
     largest: int | None = None,
 ) -> tuple[int, int]:
     """(K summed over every row's cells, the largest K), each cell's K from its own |Ω| and
-    |Δ_eff| (audit M3). `omega` and `detuning` are [batch, n_cells] arrays, or a float for
+    |Δ_eff|. `omega` and `detuning` are [batch, n_cells] arrays, or a float for
     every cell."""
     s = _spectrum(geometry, largest)
     om = np.broadcast_to(np.abs(np.asarray(omega, dtype=np.float64)), (batch, n_cells))
@@ -595,7 +595,7 @@ def _readout(
     """R: the readout's bytes (the module docstring). Without a gradient a row's observables
     are read one after another, so their chunks' temporaries peak one at a time; what each row
     keeps (and, with a gradient, every chunk its graph saves) adds up. `probabilities()`'s
-    dense rows are composed by phase (audit M4): while a row's distribution is built (2 dense
+    dense rows are composed by phase: while a row's distribution is built (2 dense
     arrays, 5 through the readout map of T3 errors, its own result among them) the earlier
     rows' results are kept, at most batch - 1; while any other temporary peaks, at most
     batch; and the rows' concatenation at the end holds 2 per row."""

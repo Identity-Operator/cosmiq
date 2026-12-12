@@ -72,7 +72,7 @@ NO_ESTIMATE = (
     "error bound); its accuracy is the tested cell's, in Claims and limits"
 )
 MAX_MEMORY_NOTE = "max_memory= not applied: the guard is for bypassing calls only"
-"""A tested call through an unverified emulator with max_memory= (D75, re-check N1)."""
+"""A tested call through an unverified emulator with max_memory=."""
 _KINDS: tuple[tuple[type[Observable], str], ...] = (
     (_Density, "density"),
     (_Correlation, "correlation"),
@@ -87,7 +87,7 @@ def check_options(
 ) -> None:
     """The constructor's options that space='blockade' runs with: the tested ones. max_memory=
     is the memory guard's budget (contracts C7), and only a call that bypassed a refusal meets
-    the guard (D75), so a strict emulator refuses it, as in 6b (re-check N1)."""
+    the guard, so a strict emulator refuses it."""
     if blockade not in (None, "kings"):
         raise FormatError(f"blockade must be None or 'kings', not {blockade!r}")
     fixed = {"method": options.method, "backend": options.backend}
@@ -192,7 +192,7 @@ def run(
         for p in programs:
             envelope.check_gradient(schedule, p, checks)
     # 3. Strict: every bypassable refusal met so far, in one error. Unverified: go on. Then
-    # the readout's own refusals, still before the guard and the point of record (audit m1).
+    # the readout's own refusals, still before the guard and the point of record.
     hits = checks.close()
     _check_readout(chosen, shape.n)
     # 4.-5. 63 atoms; the geometry (N² couplings, no keys) and, for a call that bypassed a
@@ -334,7 +334,7 @@ def _guarded(hits: tuple[Hit, ...]) -> bool:
 
 
 def _check_readout(chosen: list[Observable], n: int) -> None:
-    """The readout's own refusals before the point of record (audit m1): a projector's
+    """The readout's own refusals before the point of record: a projector's
     bitstring of the wrong length, and PROBS_LARGE (one row's 2^N distribution), so neither is
     counted, warned about, guarded or evolved before it's refused."""
     for o in chosen:
