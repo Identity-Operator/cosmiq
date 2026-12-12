@@ -301,7 +301,7 @@ def test_check_phase_names_the_first_cell_whose_phase_moves() -> None:
 
 
 def test_the_frozen_values() -> None:
-    assert _threads.TABLE == ((10, 1), (11, 2), (12, 8))
+    assert _threads.TABLE == ((10, 1), (11, 2), (12, 1))
     assert [bound for bound, _ in _threads.TABLE] == sorted(b for b, _ in _threads.TABLE)
     assert _threads.ENV == ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "TORCH_NUM_THREADS")
     assert _engine.N_DENSE == 4

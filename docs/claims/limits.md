@@ -49,6 +49,7 @@ What cosmiq doesn't do, doesn't claim, or hasn't measured, collected from the gu
 - **CPU threads:** `threads="auto"` only lowers torch's count, for $2^N B \le 4096$; above
   that, torch's count is left as it is. The gradient's backward pass isn't covered, and the
   count is process-wide (runs from several Python threads share it).
+- **CPU speed at $N = 8$:** not claimed faster than 0.1.0 at $N = 8$ on the tested CPU.
 - **Single precision on a GPU** didn't reach `tol=1e-5` on the 3 µs P-a chain at 14 to 18 atoms
   (cosmiq 0.1.0, torch 2.15.0, one RTX 3090, 8 December 2026). The smallest errors of the
   settings tried: 1.3514391077606991e-5 at $N = 14$, 2.6608745032352665e-5 at $N = 16$ and

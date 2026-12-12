@@ -65,7 +65,7 @@ def eight(monkeypatch: pytest.MonkeyPatch) -> Iterator[int]:
 
 
 def test_auto_takes_the_first_entry_whose_bound_covers_two_to_the_n_times_b(three: int) -> None:
-    assert _threads.TABLE == ((10, 1), (11, 2), (12, 8))
+    assert _threads.TABLE == ((10, 1), (11, 2), (12, 1))
     for atoms, batch, expected in (
         (2, 1, 1),
         (10, 1, 1),
@@ -74,8 +74,8 @@ def test_auto_takes_the_first_entry_whose_bound_covers_two_to_the_n_times_b(thre
         (11, 1, 2),
         (10, 2, 2),  # 2^11
         (9, 3, 2),  # S = 1536: the 2^11 entry
-        (10, 3, 3),  # S = 3072: the 2^12 entry, 8, but only lowered: torch has 3
-        (12, 1, 3),
+        (10, 3, 1),  # S = 3072: the 2^12 entry
+        (12, 1, 1),
         (13, 1, None),  # past the table: torch's count is left
         (10, 5, None),  # S = 5120 > 2^12
         (16, 64, None),
@@ -345,7 +345,7 @@ RESULTS = [(2, 1), (4, 1), (6, 1), (8, 1), (8, 8), (9, 2), (10, 1), (11, 1), (12
 
 @pytest.mark.parametrize(("atoms", "batch"), RESULTS)
 def test_the_chosen_count_changes_no_result(eight: int, atoms: int, batch: int) -> None:
-    """At the table's counts (1 thread up to 2^10, 2 at 2^11, 8 at 2^12) against torch's 8:
+    """At the table's counts (1 thread up to 2^10, 2 at 2^11, 1 at 2^12) against torch's 8:
     the same choices, and the state within 1e-14 (bitwise or not, recorded with
     COSMIQ_THREADS_OUT)."""
     p = chain(atoms, batch=batch, seed=atoms)

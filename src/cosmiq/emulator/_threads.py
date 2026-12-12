@@ -27,14 +27,14 @@ import torch
 
 from cosmiq import _threads_seen
 
-TABLE: tuple[tuple[int, int], ...] = ((10, 1), (11, 2), (12, 8))
+TABLE: tuple[tuple[int, int], ...] = ((10, 1), (11, 2), (12, 1))
 """(largest log2(2^N·B), threads), ascending: a call with S = 2^N·B amplitude-rows takes the
 first entry whose bound is ≥ log2(S); beyond the last entry, torch's count is left as it is.
-Provisional (the lead's decision, 8 Dec): from the thread-only box (EPYC 7552,
+The 2^10 and 2^11 entries are from the thread-only box (EPYC 7552,
 bench/v0.2.0/calib/CALIB.md "Thread table, second box"), worst 1.002x torch's default under it.
-The 2^11 and 2^12 entries rest on one B = 64 cell each, timed once or twice; the 18 Dec
-mid-build box re-times them, and if any cell is slower than torch's default by more than
-1.02x, the table falls back to ((10, 1),)."""
+The 2^12 entry is 1 thread since 12 Dec (founder's D2), from the evidence box (EPYC 7302,
+bench/v0.2.0/evidence/RESULTS.md): at N = 12, B = 1, 1 thread took 1.755 s, 4 took 3.295 s
+and 8 took 3.323 s."""
 ENV = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "TORCH_NUM_THREADS")
 """A count set through any of these turns "auto" off (torch's count is left as it is)."""
 
