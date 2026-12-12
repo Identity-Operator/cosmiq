@@ -5,7 +5,7 @@ type: software
 authors:
   - name: "Identity Quantum Computing"
 version: 0.2.0
-date-released: "2026-12-17"
+date-released: "2026-12-12"
 license: Apache-2.0
 repository-code: "https://github.com/Identity-Operator/cosmiq"
 url: "https://docs.identityoperator.com/cosmiq/"
