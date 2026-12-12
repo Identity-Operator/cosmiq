@@ -1,7 +1,6 @@
 ---
 other:
   - |
-    Remote runs (``train.submit``) and sweeps (``cq.runtime.sweep``) are open to every account
-    with this release, on GPU boxes (``emu:gpu``), with your API key. ``train.local`` still runs
-    the same function on your machine with no account. docs/runtime.md and the Limits page no
-    longer say they aren't open.
+    Remote runs (``train.submit``) and sweeps (``cq.runtime.sweep``) are available on GPU boxes
+    (``emu:gpu``) with an API key, and docs/runtime.md and the Limits page no longer say they
+    aren't open. ``train.local`` still runs the same function on your machine with no account.
