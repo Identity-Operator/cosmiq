@@ -185,8 +185,9 @@ result.report.dt, result.report.n_cells  # your dt and cell count, as on midpoin
   grid): a phase that moves inside a cell is refused with `CF4_PHASE`.
 - **Not built** for `space="blockade"` or `"tensor"`, `noise="hardware"`,
   `method="density_matrix"` or `gradient="trajectory"`: each is refused with `CF4_SCOPE`.
-- **Local runs only:** remote sessions and `cq.remote.local()` refuse an emulator with
-  `cells="cf4"` (`CELLS_LOCAL_ONLY`).
+- **Local runs only:** remote sessions, `cq.remote.local()` and the `cosmiq.remote` PennyLane
+  device refuse an emulator with `cells="cf4"`, with a `cq.remote.RemoteError` of code
+  `cells_local_only`.
 
 ### Server-side gradients: `vjp`
 
@@ -382,16 +383,18 @@ registers. With `threads="auto"`, the default, cosmiq lowers torch's thread coun
 of a small register (2^N times the batch size up to 4,096), never raises it, and puts it back
 when the run returns or raises; the report notes the count it set. It does so only while nobody
 else has set a count: setting `OMP_NUM_THREADS`, `MKL_NUM_THREADS` or `TORCH_NUM_THREADS`, or
-calling `torch.set_num_threads` after `import cosmiq`, turns it off. A count set before
-`import cosmiq` can't be told from torch's default.
+calling `torch.set_num_threads` after `import cosmiq` in the run's own thread, turns it off. A
+count set before `import cosmiq` can't be told from torch's default.
 
 - `threads="torch"` leaves torch's count alone (cosmiq 0.1's behaviour); `threads=4` runs at
   exactly 4 threads.
 - **What it covers:** the run itself. The gradient's backward pass runs after the run returns,
   at torch's count, except when a batch was split to fit memory: each piece is recomputed on
   the way back, at the count chosen for it.
-- **Several Python threads.** Runs that overlap from several Python threads each set and
-  restore their own thread's count. Use `threads="torch"` if you manage threads yourself.
+- **Each Python thread has its own count.** Runs started from several Python threads at once
+  each run at their own count, and each thread gets its own back when its run ends. A
+  `torch.set_num_threads` call turns `"auto"` off in the thread that made it. Use
+  `threads="torch"` if you manage threads yourself.
 - GPU runs are left alone, and `threads=` is for `space="full"` only. Remote jobs and
   `cq.remote.local()` don't carry it; they run at `"auto"`.
 

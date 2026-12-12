@@ -45,13 +45,15 @@ What cosmiq doesn't do, doesn't claim, or hasn't measured, collected from the gu
   problem ([the knots problem](https://github.com/Identity-Operator/cosmiq/blob/main/benchmarks/sdk-comparison/README.md)): measured at small step sizes; not at the largest step
   tested. Other programs, sizes and `dt` aren't claimed. It isn't built for the blockade and tensor
   spaces, `noise="hardware"`, the density matrix or the trajectory gradient, and it needs a
-  phase that is constant within each cell. Local runs only: remote sessions and
-  `cq.remote.local()` refuse it (`CELLS_LOCAL_ONLY`).
+  phase that is constant within each cell. Local runs only: remote sessions,
+  `cq.remote.local()` and the `cosmiq.remote` PennyLane device refuse it (a `RemoteError`,
+  `cells_local_only`).
 - **`method="auto"` at $N \le 4$ on the CPU** runs `dense`, which shows no error estimate (it
   is exact for the cell model).
 - **CPU threads:** `threads="auto"` only lowers torch's count, for $2^N B \le 4096$; above
-  that, torch's count is left as it is. The gradient's backward pass isn't covered. Runs that
-  overlap from several Python threads each set and restore their own thread's count.
+  that, torch's count is left as it is. The gradient's backward pass isn't covered. Each Python
+  thread has its own count: runs from several threads at once each run at their own, and each
+  thread gets its own back, with nothing left set.
 - **CPU speed at $N = 8$:** no speed-up over 0.1.0 is claimed at this size.
 - **Single precision on a GPU:** a `tol` below its rounding floor is refused (`ENG_TOL_SINGLE`;
   `unverified=` bypasses it). A run that isn't refused but whose own estimate ends above `tol`

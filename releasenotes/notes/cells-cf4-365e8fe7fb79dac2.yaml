@@ -11,5 +11,6 @@ features:
     its measured accuracy is on the Claims page, and other programs aren't claimed. It isn't
     built for ``space="blockade"`` or ``"tensor"``, ``noise="hardware"``,
     ``method="density_matrix"`` or ``gradient="trajectory"`` (refused with ``CF4_SCOPE``), and
-    a phase that moves within a cell is refused with ``CF4_PHASE``. Local runs only; remote
-    sessions refuse it.
+    a phase that moves within a cell is refused with ``CF4_PHASE``. Local runs only: remote
+    sessions, ``cq.remote.local()`` and the ``cosmiq.remote`` PennyLane device refuse it with a
+    ``RemoteError`` of code ``cells_local_only``.
