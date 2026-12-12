@@ -181,8 +181,8 @@ priced.** It tells you, before you queue a loop on the virtual QPU, how many job
 sends and how long the site would project them to take.
 
 By default a practice run reads the virtual QPU's numbers (its shot rate and its overhead per
-job) from identityoperator.com, which needs an API key. Remote access isn't open yet, so pass
-numbers of your own, as here:
+job) from identityoperator.com, which needs an [API key](remote.md#the-api-key). Without one,
+pass numbers of your own, as here:
 
 ```python
 numbers = cq.remote.TargetStatus(

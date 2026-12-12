@@ -230,9 +230,9 @@ PennyLane's own device test suite runs against the device, with and without shot
 
 ## Remote: cosmiq.remote
 
-Remote jobs aren't open yet; `cq.remote.local()` runs the same code on your machine. The device
-`cosmiq.remote` runs the same circuits through a `cq.remote` session ([Remote jobs](remote.md)),
-with the same values and gradients as running locally:
+The device `cosmiq.remote` runs the same circuits through a `cq.remote` session
+([Remote jobs](remote.md)), or through `cq.remote.local()` on your machine, with the same values
+and gradients as running locally:
 
 ```python
 import cosmiq as cq

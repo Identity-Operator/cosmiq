@@ -11,7 +11,7 @@
 # 2. estimate the same gradient with SPSA from shots, all evaluation points in one job;
 # 3. submit a job and collect it later.
 #
-# Remote jobs aren't open yet, and `local()` lets you write and test this code now.
+# `local()` runs it on this machine with no account; `cq.remote.session(...)` runs it on a box.
 #
 # Run it with `python docs/tutorials/04_remote_offline.py`. `COSMIQ_TUTORIAL_QUICK=1` gives a
 # quick version, which runs in a few seconds. docs/remote.md has the details.

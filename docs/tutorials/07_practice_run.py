@@ -13,7 +13,7 @@
 # 5. rehearse the loop against the virtual QPU: its jobs, its shots and the seconds the site
 #    would book, with no job sent and nothing priced.
 #
-# The virtual QPU isn't open yet; a practice run sends nothing, so it runs now, on this machine.
+# A practice run sends nothing, so it runs here, on this machine, with no account.
 #
 # Run it with `python docs/tutorials/07_practice_run.py`. `COSMIQ_TUTORIAL_QUICK=1` gives a
 # quick version, which runs in a few seconds. docs/runtime.md has the details.
