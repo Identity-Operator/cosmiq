@@ -670,3 +670,97 @@ The merged code (branch v0.1.1), 8 December 2026, on rented Linux machines:
   same way on 0.1.0's code on the same machine: Triton 3.9 warns during cosmiq's Triton
   self-test, the test suite turns warnings into errors, and the run falls back to
   `torch-kron`. Not measured outside the test suite.
+
+## cosmiq 0.2.0
+
+What 0.2.0 adds, as measured on 12 December 2026 on rented Linux machines, with each pass rule
+written before its run. The builds are cosmiq 0.2.0 development builds (`0.2.0.dev0`) of the
+code released as 0.2.0; each record names its commit. The problems are the cross-SDK
+benchmark's, defined in [benchmarks/sdk-comparison/](../benchmarks/sdk-comparison/README.md):
+the 3 µs sweep on a chain 5.5 µm apart, and knots(N, P), a 2 µs pulse whose detuning runs
+through P trainable knots.
+
+### Cells: cf4 on the knots problem
+
+`cells="cf4"`'s gradient against a continuous-time reference, in complex128 on order 4. All
+values are relative L2 differences of the gradient.
+
+**At `dt` = 2 ns** (commit c6a7f7f; torch 2.15.0 with CUDA 13.2; the CPU rows on an Intel Xeon
+E5-2690 v4, the CUDA row on an RTX 3090). Split, `tol=1e-9`. Rules: against the reference within
+1e-5; the split part (against 64 substeps a cell) within 1e-6; the adjoint against
+`gradient="checkpoint"` at the same substeps and order within 1e-7.
+
+| Problem | Device | Substeps | Against the reference | Split part | Adjoint against checkpoint | Rules |
+| --- | --- | --- | --- | --- | --- | --- |
+| knots(8, 3) | CPU | 4 | 1.243494523461691e-07 | 3.3643874028476117e-10 | 3.0009479518534006e-10 | held |
+| knots(8, 10) | CPU | 4 | 3.43357128624667e-08 | 1.0818576946707006e-10 | 4.3457697684251887e-11 | held |
+| knots(8, 30) | CPU | 4 | 3.50655332300469e-08 | 9.14572152776448e-11 | 1.3268297046049467e-11 | held |
+| a held-out PWL pulse, 6 atoms, 8 knots | CPU | 3 | 2.9038904852844256e-09 | 1.984791948087057e-10 | 3.553276751525237e-13 | held |
+| knots(8, 3) | CUDA | 4 | 1.2427348584620738e-07 | 7.199122335200541e-10 | 2.0415679056309045e-10 | held |
+
+The knots references are central finite differences ($h = 10^{-3}$) of SciPy's DOP853 at rtol
+$10^{-12}$. The held-out pulse was fixed before any run: Ω through 6 knots, 2π × 1.5 to
+2π × 2.5 MHz inside; Δ through 8 knots at k × 2/7 µs, drawn from U(−2π × 10, 2π × 10) rad/µs
+with seed 707071; the Δ knots are trainable. Its reference is central finite differences on
+DOP853 at rtol $10^{-12}$, Richardson-extrapolated over $h = 2 \times 10^{-3}$ and $10^{-3}$, with
+a floor of 1.4e-8.
+
+**At `dt` = 10 and 5 ns** (commit c6a7f7f; torch 2.15.0, CPU wheel; AMD EPYC 7302, 15 CPUs).
+The benchmark's `tol=1e-5`, double precision. Rule: within 1e-5 of the same reference. The
+largest `dt` is tried first and halved while it misses:
+
+| Problem | cf4 at 10 ns | cf4 at 5 ns | Midpoint cells at 2 ns |
+| --- | --- | --- | --- |
+| knots(8, 3) | 5.839214744765098e-05 (misses) | 2.0123744462145787e-06 | 9.079037704110204e-04 |
+| knots(8, 10) | 1.5605120225494823e-05 (misses) | 9.506300451001965e-07 | 3.9014617598676657e-04 |
+| knots(8, 30) | 2.1233593472867656e-05 (misses) | 1.3430182940053426e-06 | 7.07260023464318e-04 |
+
+cf4 misses at 10 ns on every P and meets the rule at 5 ns; midpoint cells at 2 ns, the default,
+are further from the reference (cosmiq 0.1.0's midpoint cells give the same values). Only these
+problems and step sizes were measured; other programs, sizes and `dt` aren't claimed. The
+4-atom knots cell at 2 ns runs at every merge (`tests/emulator/test_gradient_accuracy.py`).
+
+### Single precision on a GPU
+
+The 3 µs sweep at 14, 16 and 18 atoms, 2 ns cells unless stated, `tol=1e-5` (commit 60606cb;
+torch 2.15.0 with CUDA 13.2, Triton 3.9.0; an RTX 3090, driver 615.71). References: SciPy's
+DOP853 at rtol $10^{-8}$ at 14 and 16 atoms; at 18 atoms, cosmiq 0.1.0 in complex128 at 0.5 ns
+cells and `tol=1e-9`. Rule: each row meets `tol`, or is refused or marked unverified, or warns.
+
+| N | `precision="single"`, 10 ns cells | `"single"` at 5, 2 and 1 ns, and at `tol=2e-6` at 2 and 1 ns | `precision="auto"` |
+| --- | --- | --- | --- |
+| 14 | ran in complex64; error 1.0632617851757953e-04, estimate 2.258894515040631e-04; warned | refused, `ENG_TOL_SINGLE` | complex128; error 4.316715348284816e-06 |
+| 16 | ran in complex64; error 1.1132281677950218e-04, estimate 2.3591244467062783e-04; warned | refused, `ENG_TOL_SINGLE` | complex128; error 4.438409416551714e-06 |
+| 18 | ran in complex64; error 1.1465482189809695e-04, estimate 2.602328064277467e-04; warned | refused, `ENG_TOL_SINGLE` | complex128; error 4.7593711862692345e-06 |
+
+Every row held the rule. At 10 ns the cell count is small enough that the pre-run floor doesn't
+refuse, and the run's own estimate ends above `tol`, so it warns. Most of that error is the
+10 ns cell model's: the same runs in complex128 miss too (1.0698512690576756e-04,
+1.099417599479402e-04 and 1.2864773958168318e-04).
+
+At the default `tol` (1e-4), on the same card: `precision="single"` at 12 and 14 atoms, batch 1
+and 8, ran in complex64 with errors of 9.732249659111236e-06 (12 atoms) and
+1.3514391077606991e-05 (14 atoms), within `tol`; their estimates (2.996364392232493e-04 to
+4.451929824409896e-04) ended above it, so each warned. `precision="auto"` at the same sizes, at
+`tol=1e-5` and at the default, ran in complex128, with errors from 4.316715348284816e-06 to 5.485902776158902e-06.
+torch's CPU thread count was the same before and after every CUDA run.
+
+### What the tests cover
+
+0.2.0's other changes are claimed by tests that run at every merge: `method="auto"`'s dense
+routing at up to 4 atoms (`tests/emulator/test_dense.py`), the split control's fine run at 2
+substeps (`tests/emulator/test_split.py`), `threads="auto"` (`tests/emulator/test_threads.py`)
+and `ENG_TOL_SINGLE` (`tests/emulator/test_unverified_full.py`,
+`tests/emulator/test_precision.py`). At commit 60606cb (AMD EPYC 7302; torch 2.15.0, CPU wheel;
+`COSMIQ_EXIT_M=0`): `tools/check_all.sh` 3,738 passed, 100 skipped, coverage 100%; the
+emulator's tests on torch 2.5.1 and 2.8.0, 1,494 passed and 93 skipped each; the pinned values
+on torch 2.14.1, 2 passed.
+
+On the 3 µs sweep at 12 atoms, batch 8, `tol=1e-5` (commit c6a7f7f, the same CPU): the split
+control kept the fine run at 2 substeps where cosmiq 0.1.0 ran 3, with an error of
+5.484424650203934e-06 against SciPy's DOP853 at rtol $10^{-8}$.
+
+`threads="auto"` sets 1 thread up to $2^N B = 2^{10}$, 2 up to $2^{11}$ and 1 up to $2^{12}$.
+The $2^{12}$ entry comes from the 3 µs sweep at 12 atoms, batch 1 (commit c6a7f7f, the same CPU,
+15 CPUs): 1.755 s at 1 thread, 3.295 s at 4 and 3.323 s at 8 (the median of warm forward runs,
+one process each).
