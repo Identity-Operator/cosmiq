@@ -246,6 +246,8 @@ ckpt = run.checkpoint().load()  # its latest checkpoint, downloaded, checked and
 
 - **GPU only** in this release (`target="emu:gpu"`). The emulator runs in the run's own
   process, on the device you name (`cq.Emulator(device="cuda:0")`).
+- **A paid plan.** A remote run opens a GPU session on your account, so it needs a plan (or an
+  organization seat) that includes GPU time; the free plan's GPU hours aren't open yet.
 - **One torch thread to start with:** call `torch.set_num_threads(n)` in your function for
   more.
 - **`submit` checks the package against the box's installed packages,** so an import
