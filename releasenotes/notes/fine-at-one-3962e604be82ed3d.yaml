@@ -3,8 +3,8 @@ features:
   - |
     The split method's error control can now keep the fine run of its first probe pair (1 and
     2 substeps a cell) when the coarse run misses ``tol`` but the fine run meets it, estimated
-    with a margin measured for that pair (1.71 for the fourth-order scheme, 1.35 for Strang),
-    instead of running a further pair. The report notes when it did. A result whose coarse run
+    with a margin measured for that pair for each scheme, instead of running a further pair.
+    The report notes when it did. A result whose coarse run
     already met ``tol``, open problems (``noise="hardware"``) and the density matrix are
     unchanged, bit for bit.
 upgrade:

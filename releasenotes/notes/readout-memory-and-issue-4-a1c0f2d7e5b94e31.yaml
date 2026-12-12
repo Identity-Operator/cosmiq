@@ -12,13 +12,13 @@ upgrade:
 fixes:
   - |
     ``density()`` and ``correlation()`` no longer build the whole :math:`[2^N, N]` float64 bit
-    table (about 27 GiB at 27 atoms) before reducing. Each block of bits is made, used and
+    table before reducing. Each block of bits is made, used and
     freed, in the forward pass and again in the backward pass, so their memory no longer grows
     with :math:`N \cdot 2^N`. With a gradient, a table of at most 256 MiB (up to 20 atoms) is
     kept for the backward pass instead of made again, as in 0.1.0, unless the run is
     checkpointed in chunks. The arithmetic is 0.1.0's (the same blocks, expressions and order):
-    values and gradients are bitwise equal to 0.1.0's, checked against 0.1.0's code at 1 to 12
-    atoms on torch 2.5.1, 2.8.0, 2.14.1 and 2.15.0. Second derivatives through them work.
+    values and gradients are bitwise equal to 0.1.0's, checked against 0.1.0's code on small
+    registers on torch 2.5.1, 2.8.0, 2.14.1 and 2.15.0. Second derivatives through them work.
   - |
     The emulator's memory check now counts what the readout holds: the bit blocks; with a
     gradient, the cotangent of :math:`|\psi|^2` from ``density()`` and ``correlation()``; the
@@ -30,9 +30,10 @@ fixes:
     ``ENG_MEMORY``'s message no longer suggests ``precision='single'`` for a run the estimate
     already took in single precision (``precision="single"``, or ``"auto"`` on CUDA).
   - |
-    Issue #4: ``method="density_matrix"``'s memory estimate with a gradient was 16,635,736 bytes
-    under the measured peak at 11 atoms on torch 2.5.1 and 2.8.0. The missing array is a quarter
-    of a density-matrix row, live in the backward pass at a loss on those versions; the estimate
-    now counts it. Measured at that cell: torch 2.5.1 and 2.8.0, peak 1,694,577,688 bytes,
-    estimate 1,694,719,168; torch 2.14.1 and 2.15.0, peak 1,677,800,536 bytes, the same
-    estimate. Intel macOS's torch 2.2 is not measured.
+    Issue #4: ``method="density_matrix"``'s memory estimate with a gradient was under the
+    measured peak at one cell on torch 2.5.1 and 2.8.0. The missing array is a quarter of a
+    density-matrix row, live in the backward pass at a loss on those versions; the estimate now
+    counts it, and at that cell it is at or above the measured peak on torch 2.5.1, 2.8.0,
+    2.14.1 and 2.15.0
+    (https://github.com/Identity-Operator/cosmiq/blob/main/evidence/emulator-evidence.md#issue-4-the-density-matrixs-gradient-estimate).
+    Intel macOS's torch 2.2 is not measured.

@@ -6,7 +6,7 @@ features:
     layers each is guessed to cost, from the drive's bound and the problem (a truncation model
     fitted on measured errors): its probe pair, and in a gradient run its backward pass. The pair's fine run is the result, and its error
     estimate is Richardson's on that pair, :math:`\lVert\psi_{n/2} - \psi_n\rVert_2/(2^p - 1)` for order :math:`p`, with a margin
-    (1.2 for Strang, 1.25 for the fourth-order scheme), plus the rounding term: an empirically
+    for each scheme, plus the rounding term: an empirically
     honest leading-term estimate of the state returned, not an extrapolation to another
     number of substeps. Both runs of the pair keep :math:`\Omega` and :math:`\Delta` within one radian over a substep,
     and the largest local field within one radian over the scheme's largest stage, and a pair

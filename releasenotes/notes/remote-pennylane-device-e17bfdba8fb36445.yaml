@@ -7,7 +7,7 @@ features:
     this process. Analytic mode only; shots are refused (shot mode is a planned follow-up). A
     tape travels as data: its gates, each block as a one-row ``cosmiq.schedule/1`` built and
     checked on the laptop from its ``drive_fn``, and its measurements. The values and gradients
-    are the local device's (gradients to about 1e-15). A training step is one request: the
+    are the local device's, within rounding. A training step is one request: the
     forward job brings the Jacobian back, the device keeps it, and the backward pass contracts
     it on the laptop, through each block's ``drive_fn`` by autograd. The tapes of one call go in
     one job, or, past a job's limits (64 tapes, 1 MiB), in as few jobs as hold them, all sent

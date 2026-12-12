@@ -178,15 +178,15 @@ result = accurate.run(program(), observables=[density()])
 result.report.dt, result.report.n_cells  # your dt and cell count, as on midpoint cells
 ```
 
-- **Measured:** on one 8-atom problem, its gradient met a continuous-time reference within
-  1e-5 (relative) at `dt` of 2 ns and 5 ns, and missed it at 10 ns. Use `dt` of 5 ns or less
-  when the gradient's accuracy against the continuous pulse matters; the numbers are in
+- **Accuracy:** a smaller `dt` brings the gradient closer to the continuous pulse; what was
+  measured, and at which `dt`, is on
   [What is tested](claims/tested.md#the-emulator-the-full-space).
 - **The phase** must be constant within each cell (a piecewise-constant phase on the `dt`
   grid): a phase that moves inside a cell is refused with `CF4_PHASE`.
 - **Not built** for `space="blockade"` or `"tensor"`, `noise="hardware"`,
   `method="density_matrix"` or `gradient="trajectory"`: each is refused with `CF4_SCOPE`.
-- **Remote:** remote jobs and `cq.remote.local()` don't carry `cells=`; they run midpoint cells.
+- **Local runs only:** remote sessions and `cq.remote.local()` refuse an emulator with
+  `cells="cf4"` (`CELLS_LOCAL_ONLY`).
 
 ### Server-side gradients: `vjp`
 
@@ -267,7 +267,7 @@ gradients. Each extra atom doubles the memory it needs, so your machine sets the
 register.
 
 For up to 4 atoms on the CPU, `method="auto"` runs `method="dense"`: the exact exponential of
-each cell, faster than the split method at these sizes. It is exact for the cell model, so its
+each cell. It is exact for the cell model, so its
 report shows no error estimate, and its gradients are plain autograd. It does so with
 `gradient="auto"` or `"none"`, `backend="auto"`, a precision other than `"single"`, no fixed
 substeps, and when dense fits `max_memory`; otherwise, and on a GPU, the split method runs, as
@@ -365,9 +365,10 @@ the run goes on and warns (`UserWarning`), beside the note in its report. The es
 single precision's error from above and can run well above the actual error, so the warning
 can also come with a result that did meet `tol`.
 
-With `precision="single"` and a `tol` you set, a run that can't show `tol` met is refused
-before it starts, with `ENG_TOL_SINGLE`: when `tol` is below the rounding error that single
-precision's estimate counts over the run's cells on any path the options leave open. Use
+With `precision="single"` and a `tol` you set, a `tol` below the rounding error that single
+precision's estimate counts over the run's cells (on every path the options leave open) is
+refused before the run starts, with `ENG_TOL_SINGLE`. A run that passes this check but whose
+estimate ends above `tol` runs and warns, as above. Use
 `precision="double"` or a larger `tol`; or, for a study of your own,
 `cq.Emulator(..., unverified="reason")` bypasses it
 ([Running outside the tested range](#running-outside-the-tested-range)), and a bypassed run's
@@ -389,9 +390,8 @@ calling `torch.set_num_threads` after `import cosmiq`, turns it off. A count set
 - **What it covers:** the run itself. The gradient's backward pass runs after the run returns,
   at torch's count, except when a batch was split to fit memory: each piece is recomputed on
   the way back, at the count chosen for it.
-- **The count is process-wide.** Runs started from several Python threads at once all run at
-  the count the first of them set, for `"auto"` and a number alike, and the last to finish puts
-  torch's back. Use `threads="torch"` if you manage threads yourself.
+- **Several Python threads.** Runs that overlap from several Python threads each set and
+  restore their own thread's count. Use `threads="torch"` if you manage threads yourself.
 - GPU runs are left alone, and `threads=` is for `space="full"` only. Remote jobs and
   `cq.remote.local()` don't carry it; they run at `"auto"`.
 
@@ -420,7 +420,7 @@ through the same emulator keeps its claim, and reports `verified=True`.
 - **What it opens:** only the refusals for lack of evidence, marked "yes" in the
   [refusal table](claims/refusals.md): the blockade mode's untested cases, the density
   matrix and the trajectory gradient beyond their tested sizes or off the CPU, and single
-  precision with a `tol` it can't show met (`ENG_TOL_SINGLE`). Refusals for
+  precision with a `tol` below its rounding floor (`ENG_TOL_SINGLE`). Refusals for
   what would be wrong, isn't built or doesn't fit stay hard.
 - **How:** on the emulator object only, with a reason of 1 to 500 characters, read-only and
   shown in its repr. There's no global switch, context manager or environment variable.

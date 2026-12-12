@@ -21,44 +21,43 @@ What cosmiq doesn't do, doesn't claim, or hasn't measured, collected from the gu
 - **CUDA:** no claim that a run on CUDA continues bitwise after a resume
   ([the runtime](https://github.com/Identity-Operator/cosmiq/blob/main/evidence/runtime-evidence.md#resuming-on-the-cpu)). CUDA execution under `unverified=`
   was not run, in either space.
-- **The density matrix:** up to 12 atoms forward, 10 with a gradient; complex128, on the CPU.
-  **The trajectory gradient:** up to 6 atoms, experimental, its variance not reported.
+- **The density matrix:** within its size limits (`DM_SIZE`, `DM_GRAD_SIZE`); complex128, on
+  the CPU. **The trajectory gradient:** small registers only (`TRAJ_SIZE`), experimental, its
+  variance not reported.
 - **Memory estimates above the tested sizes** are checked at the measured cells only; they
   aren't claimed as bounds for other sizes, batches or cell counts.
 - **`space="blockade"`** shows no error estimate (its self-check failed as a bound). Its 20 ns
-  step error is measured at $N \le 12$, at 18 programs at $N = 16$ and one at $N = 20$, and
-  nowhere else. Time and memory were measured at one size only (one large chain on a GPU).
-- **`space="tensor"`:** 4.8 µm chains at $N = 8$ and 12 ($\chi = 32$) and $N = 16$
-  ($\chi = 64$), on the CPU, in complex128. $N = 20$, 28 and 32 tripped the truncation guard and
-  are refused; nothing beyond $N = 16$ is claimed. Its codes can't be bypassed in v0.1. No error
-  estimate is shown.
+  step error is measured up to the exact size and on a few larger programs, and nowhere else.
+  Time and memory were measured at one size only, on a GPU
+  ([the evidence](https://github.com/Identity-Operator/cosmiq/blob/main/evidence/emulator-evidence.md#the-20-ns-step)).
+- **`space="tensor"`:** the tested chains and bond dimensions only, on the CPU, in complex128.
+  Larger chains tripped the truncation guard and are refused; nothing beyond the tested sizes is
+  claimed ([the evidence](https://github.com/Identity-Operator/cosmiq/blob/main/evidence/emulator-evidence.md#the-tensor-spaces-cells)). Its codes can't be
+  bypassed. No error estimate is shown.
 - **Not built yet:** Krylov gradients, non-diagonal observables, trainable positions, several
   GPUs, forward-mode differentiation ([What it doesn't do yet](../emulator.md#what-it-doesnt-do-yet)).
 - **`tol` bounds the cell model's error only:** the error against the cell model at `dt`, each
   channel held at its midpoint value. The cell model's own error against a continuous pulse
-  falls as $dt^2$ and isn't estimated. On one 4-atom problem with a 2 ns cell, it put the
-  gradient 1.5871919143569824e-3 (relative) from a continuous-time reference
+  falls as $dt^2$ and isn't estimated; on one small problem it was the largest part of the
+  gradient's error against a continuous-time reference
   ([the evidence](https://github.com/Identity-Operator/cosmiq/blob/main/evidence/emulator-evidence.md#gradients-against-a-continuous-pulse)).
 - **`cells="cf4"`** is opt-in. Its gradient against a continuous pulse was measured on one
-  problem (the knots problem, $N = 4$ and 8): within 1e-5 at `dt` of 2 and 5 ns, not at 10 ns;
-  other programs, sizes and `dt` aren't claimed. It isn't built for the blockade and tensor
+  problem ([the knots problem](https://github.com/Identity-Operator/cosmiq/blob/main/benchmarks/sdk-comparison/README.md)): measured at small step sizes; not at the largest step
+  tested. Other programs, sizes and `dt` aren't claimed. It isn't built for the blockade and tensor
   spaces, `noise="hardware"`, the density matrix or the trajectory gradient, and it needs a
-  phase that is constant within each cell. Remote jobs don't carry it.
+  phase that is constant within each cell. Local runs only: remote sessions and
+  `cq.remote.local()` refuse it (`CELLS_LOCAL_ONLY`).
 - **`method="auto"` at $N \le 4$ on the CPU** runs `dense`, which shows no error estimate (it
   is exact for the cell model).
 - **CPU threads:** `threads="auto"` only lowers torch's count, for $2^N B \le 4096$; above
-  that, torch's count is left as it is. The gradient's backward pass isn't covered, and the
-  count is process-wide (runs from several Python threads share it).
-- **CPU speed at $N = 8$:** 0.2.0 takes 0.71× 0.1.0's time, short of the 0.55 target; no
-  speed-up is claimed at this size.
-- **Single precision on a GPU** didn't reach `tol=1e-5` on the 3 µs P-a chain at 14 to 18 atoms
-  (cosmiq 0.1.0, torch 2.15.0, one RTX 3090, 8 December 2026). The smallest errors of the
-  settings tried: 1.3514391077606991e-5 at $N = 14$, 2.6608745032352665e-5 at $N = 16$ and
-  2.858860985910372e-5 at $N = 18$. Such a run warns from 0.1.1, and from 0.2.0 a `tol` below
-  single precision's rounding floor is refused (`ENG_TOL_SINGLE`; `unverified=` bypasses it)
+  that, torch's count is left as it is. The gradient's backward pass isn't covered. Runs that
+  overlap from several Python threads each set and restore their own thread's count.
+- **CPU speed at $N = 8$:** no speed-up over 0.1.0 is claimed at this size.
+- **Single precision on a GPU:** a `tol` below its rounding floor is refused (`ENG_TOL_SINGLE`;
+  `unverified=` bypasses it). A run that isn't refused but whose own estimate ends above `tol`
+  warns; it isn't refused or marked unverified. Check `report.error_estimate`, or use
+  `precision="auto"` or `"double"` when `tol` matters
   ([GPU, precision and memory](../emulator.md#gpu-precision-and-memory)).
-- **Single precision:** a run whose own error estimate exceeds `tol` raises the accuracy
-  warning; it isn't refused or marked unverified. Check `report.error_estimate`.
 
 ## The digital path and Qiskit
 
@@ -72,7 +71,7 @@ What cosmiq doesn't do, doesn't claim, or hasn't measured, collected from the gu
 ## The library and QEC
 
 - **No quantum benefit is claimed**, for any method. On NARMA2 the reservoir beats ridge on the
-  raw window but loses to simple polynomial baselines, by about a factor of 4. MIS quality is
+  raw window but loses to simple polynomial baselines. MIS quality is
   graded only on the dense, full-space emulator ([the evidence](https://github.com/Identity-Operator/cosmiq/blob/main/evidence/library-evidence.md)).
 - **QEC:** no persistent loss, no leakage, no qLDPC codes, no BP or OSD decoders; a pure-Python
   decoder; not on the virtual QPU; no novelty claim. Reproducibility only on the same Stim
@@ -80,7 +79,7 @@ What cosmiq doesn't do, doesn't claim, or hasn't measured, collected from the gu
 
 ## Exports
 
-- No noise, $N \le 6$, and the set of 12 tested programs only. On Braket's local simulator a
+- No noise, small registers, and the set of tested programs only. On Braket's local simulator a
   sudden change can take effect one step late
   ([the evidence](https://github.com/Identity-Operator/cosmiq/blob/main/evidence/export-evidence.md#brakets-late-step)).
 
@@ -92,13 +91,14 @@ What cosmiq doesn't do, doesn't claim, or hasn't measured, collected from the gu
 
 ## Runs and remote jobs
 
-- **Remote runs and sweeps** run on GPU boxes only (`emu:gpu`) and need a plan with GPU time.
-  `train.local` runs the same code on your machine.
+- **Remote runs and sweeps** run on GPU boxes only (`emu:gpu`), once they open for your
+  account, and need an API key and a plan with GPU time. `train.local` runs the same code on
+  your machine.
 - **Practice runs** model only some of the site's submit rules, and none of its queue waits,
   maintenance windows or target status. CUDA is untested there.
 - **Sweeps** were tested against simulated sites only, not on real boxes.
-- **A remote run** whose box dies is declared lost within about 160 s; a site outage longer than
-  the run's last 30 s at its end leaves it `failed` with `RESULT_MISSING`
+- **A remote run** whose box dies is declared lost within a few minutes; a site outage at the
+  very end of a run can leave it `failed` with `RESULT_MISSING`
   ([the runtime reference](https://github.com/Identity-Operator/cosmiq/blob/main/reference/runtime.md#named-limits)).
 
 The size limits of a remote job:

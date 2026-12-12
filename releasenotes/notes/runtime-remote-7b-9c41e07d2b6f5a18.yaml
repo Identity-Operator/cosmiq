@@ -26,6 +26,6 @@ features:
     with leading or trailing whitespace.
 other:
   - |
-    A box that dies is declared lost within about 160 s. A site outage longer than the last
-    30 s of a run's end leaves a run that returned ``failed`` with ``RESULT_MISSING``. There is
+    A box that dies is declared lost within a few minutes. A site outage at the very end of a
+    run can leave a run that returned ``failed`` with ``RESULT_MISSING``. There is
     no claim that a CUDA run continues bitwise after a resume.

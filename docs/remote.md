@@ -102,6 +102,7 @@ A few arguments don't travel, and are refused with what to do instead:
 | `diagonal` weights that require grad | `weights.detach()`, or run locally |
 | an `Observable` of your own | `density()`, `correlation()`, `probabilities()`, `projector(...)`, `diagonal(weights)` |
 | `Emulator(space="blockade")` | run it locally: a job carries no space |
+| `Emulator(cells="cf4")` | run it locally: remote sessions and `cq.remote.local()` refuse it (`CELLS_LOCAL_ONLY`) |
 
 ### Gradients
 

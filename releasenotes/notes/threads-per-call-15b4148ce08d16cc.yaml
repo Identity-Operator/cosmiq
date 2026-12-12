@@ -10,7 +10,5 @@ features:
     alone, as 0.1 did; ``threads=k`` runs at exactly k. GPU runs are untouched.
 upgrade:
   - |
-    The count is process-wide: runs started from several Python threads at once run at the
-    count the first of them set (for ``"auto"`` and an int alike), and the last to finish puts
-    torch's back. A gradient's backward pass runs at torch's count, except a split batch's
-    recompute. Use ``threads="torch"`` to manage threads yourself.
+    Runs that overlap from several Python threads each set and restore their own thread's
+    count. A gradient's backward pass runs at torch's count, except a split batch's recompute. Use ``threads="torch"`` to manage threads yourself.

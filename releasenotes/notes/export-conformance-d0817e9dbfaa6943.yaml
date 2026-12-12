@@ -1,12 +1,11 @@
 ---
 other:
   - |
-    Export conformance (docs/export.md). A fixed corpus of 12 programs inside
-    cosmiq-ref-1's limits (N = 1 to 6) is exported with ``to_braket_ahs`` and
-    ``to_pulser`` and run on the exporters' own offline simulators: Braket's
-    ``RydbergAtomSimulator`` at 0.5 ns steps for :math:`10^5` shots, graded by a G-test
-    (:math:`p \ge 10^{-4}`), and Pulser's ``QutipEmulator``, graded by the total variation
-    distance (:math:`\le 10^{-3}`). The reference is cosmiq's emulator, noise off. Three
-    corrupted exports (the detuning x 1.02, the phase sign flipped, the local
-    pattern reversed) must fail the same rules. Noise off, :math:`N \le 6` and the corpus
-    only; no claim about any real QPU.
+    Export conformance (docs/export.md). A fixed corpus of small programs inside
+    cosmiq-ref-1's limits is exported with ``to_braket_ahs`` and ``to_pulser`` and run on the
+    exporters' own offline simulators: Braket's ``RydbergAtomSimulator``, graded by a G-test,
+    and Pulser's ``QutipEmulator``, graded by the total variation distance. The reference is
+    cosmiq's emulator, noise off. Three corrupted exports (a changed detuning, the phase sign
+    flipped, the local pattern reversed) must fail the same rules. Noise off, small registers
+    and the corpus only; no claim about any real QPU
+    (https://github.com/Identity-Operator/cosmiq/blob/main/evidence/export-evidence.md).
