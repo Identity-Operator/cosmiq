@@ -71,7 +71,26 @@ Sweeps (`tests/runtime/test_sweep.py`) were tested against simulated sites in th
 not on real boxes: 7 points on 2 boxes, a plan allowing 1 and 0 jobs at once, a 429 and dropped
 creates, a process killed after 3 starts and the sweep run again with the same key in a new
 process (and after an edit), a failing point, and Ctrl+C. Not built yet: a shared pool of jobs
-and box reuse, CPU boxes, and a sweep tested on real boxes.
+and box reuse, and CPU boxes. On real boxes, only the two-point sweep under
+[In production](#in-production) has run.
+
+## In production
+
+The site's remote runs were run end to end with a released client, on a paid account and a
+temporary API key revoked afterwards. The 0.1.0 client ran on 12 Dec 2026, and the 0.2.0
+client on 13 Dec 2026, against the GPU image that carries cosmiq 0.2.0. Each time:
+
+- `train.submit` on a kept `emu:gpu` session queued the run, with no version refusal.
+- `stop()` mid-run ended it `stopped`, with a checkpoint.
+- `run.resume(session=...)` on the same box completed, its first logged step right after that
+  checkpoint, on CUDA.
+- `cq.runtime.sweep(..., boxes=2)` with two points completed both, each on its own box, on
+  CUDA.
+- No run was left active. The sweep's sessions ended on their own when their runs did; the kept
+  session was closed by the script.
+
+It covers one small training function. It is no claim about long runs, large checkpoints or
+CPU boxes.
 
 ## Remote jobs
 

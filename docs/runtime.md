@@ -227,8 +227,8 @@ shots are never the virtual QPU's own.
 
 ## Remote runs, on your own GPU box
 
-`train.submit(cfg)` runs the same packed function on a GPU box in the cloud, once remote runs
-open for your account (they need an API key and a plan with GPU time); `train.local(cfg)` runs
+`train.submit(cfg)` runs the same packed function on a GPU box in the cloud (it needs an API
+key and a plan with GPU time); `train.local(cfg)` runs
 the same function on your machine, with no account.
 
 ```python
