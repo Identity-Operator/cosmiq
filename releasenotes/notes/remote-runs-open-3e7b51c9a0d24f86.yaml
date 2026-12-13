@@ -1,0 +1,9 @@
+---
+other:
+  - |
+    Remote runs and sweeps (``train.submit``, ``run.resume``,
+    ``cq.runtime.sweep``) are open on identityoperator.com for accounts with an
+    API key and a plan with GPU time. The docs no longer say "once they open
+    for your account". They were run end to end in production with the 0.1.0
+    and 0.2.0 clients (docs/claims/tested.md, "Runs, rehearsals and remote
+    runs").

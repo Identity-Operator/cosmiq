@@ -93,8 +93,8 @@ What cosmiq doesn't do, doesn't claim, or hasn't measured, collected from the gu
 
 ## Runs and remote jobs
 
-- **Remote runs and sweeps** run on GPU boxes only (`emu:gpu`), once they open for your
-  account, and need an API key and a plan with GPU time. `train.local` runs the same code on
+- **Remote runs and sweeps** run on GPU boxes only (`emu:gpu`), and need an API key and a
+  plan with GPU time. `train.local` runs the same code on
   your machine.
 - **Practice runs** model only some of the site's submit rules, and none of its queue waits,
   maintenance windows or target status. CUDA is untested there.
