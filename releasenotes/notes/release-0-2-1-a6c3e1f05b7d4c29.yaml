@@ -1,0 +1,4 @@
+---
+prelude: >
+  Version 0.2.1 is a docs release: the docs gain 25 runnable algorithm tutorials with figures,
+  and remote runs and sweeps are open for accounts with an API key and a plan with GPU time.
