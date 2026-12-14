@@ -1,0 +1,95 @@
+{
+ "slug": "quantum-svm",
+ "filename": "quantum_svm_cosmiq.py",
+ "circuit": null,
+ "counts": null,
+ "shots": null,
+ "charts": [
+  {
+   "id": "quantum-svm-cosmiq-decision",
+   "chart": {
+    "title": "Decision values of the 8 test points",
+    "caption": "Bars above zero are predicted class 1. The 500-shot kernel moves every value, one close to zero, but in this run no point changes class.",
+    "kind": "bar",
+    "xLabel": "Test point",
+    "yLabel": "$f(x)$",
+    "series": [
+     {
+      "name": "Exact kernel",
+      "points": [
+       {
+        "x": "1",
+        "y": 1.15
+       },
+       {
+        "x": "2",
+        "y": -2.56
+       },
+       {
+        "x": "3",
+        "y": 1.14
+       },
+       {
+        "x": "4",
+        "y": -3.07
+       },
+       {
+        "x": "5",
+        "y": 1.19
+       },
+       {
+        "x": "6",
+        "y": -1.84
+       },
+       {
+        "x": "7",
+        "y": 0.76
+       },
+       {
+        "x": "8",
+        "y": 1.26
+       }
+      ]
+     },
+     {
+      "name": "Kernel from 500 shots per entry",
+      "points": [
+       {
+        "x": "1",
+        "y": 0.9
+       },
+       {
+        "x": "2",
+        "y": -2.14
+       },
+       {
+        "x": "3",
+        "y": 1.39
+       },
+       {
+        "x": "4",
+        "y": -2.55
+       },
+       {
+        "x": "5",
+        "y": 1.37
+       },
+       {
+        "x": "6",
+        "y": -2.06
+       },
+       {
+        "x": "7",
+        "y": 0.3
+       },
+       {
+        "x": "8",
+        "y": 1.59
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

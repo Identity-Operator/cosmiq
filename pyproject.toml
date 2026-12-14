@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "cosmiq"
-version = "0.3.0.dev0"
+version = "0.2.1"
 description = "Hybrid quantum-classical algorithms on neutral atoms, CPUs and GPUs."
 readme = "README.md"
 license = "Apache-2.0"
@@ -118,8 +118,12 @@ qec-check = ["scipy>=1.11; sys_platform != 'darwin' or platform_machine != 'x86_
 # myst-nb BSD-3-Clause, which brings myst-parser (MIT) and runs the tutorials through ipykernel
 # (BSD-3-Clause); jupytext MIT; pydata-sphinx-theme BSD (its classifier names no clause count);
 # sphinx-copybutton MIT; reno Apache-2.0 (also in dev). The 53 packages they add to the lock are
-# Apache-2.0, BSD, MIT, ISC or 0BSD by their own metadata.
+# Apache-2.0, BSD, MIT, ISC or 0BSD by their own metadata. The examples group (below) adds
+# scikit-learn, BSD-3-Clause, and its dependencies scipy, joblib, threadpoolctl and cloudpickle
+# (through joblib), each BSD-3-Clause, and narwhals, MIT: permissive, and only in these two
+# groups, never in cosmiq's own dependencies.
 docs = [
+  { include-group = "examples" },
   "sphinx>=8.1",
   "myst-nb>=1.2",
   "myst-parser>=4.0",
@@ -129,6 +133,10 @@ docs = [
   "sphinx-copybutton>=0.5.2",
   "reno>=4.1",
 ]
+# The algorithm pages' other packages (docs/tutorials/: quantum-svm and qml use scikit-learn), so
+# the docs build and the gate run every page: `uv sync --group examples`. Not cosmiq's
+# dependencies: a page that needs one says so, and its Colab copy installs it.
+examples = ["scikit-learn>=1.5"]
 
 [tool.uv]
 # The lock must stay installable on the founders' Intel Mac (Python 3.12 there: torch 2.2
@@ -158,12 +166,16 @@ extend-exclude = ["review", "audits", "benchmarks"]
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "PT", "S", "N"]
 # S101: asserts are how pytest tests work, and how a tutorial checks what it prints.
 # S603/S607: the repository checks call git.
-per-file-ignores = { "tests/**" = ["S101"], "tests_upstream/**" = ["S101"], "docs/tutorials/**" = ["S101"], "tools/**" = ["S603", "S607"] }
+# N803/N806: the algorithm pages (in docs/tutorials/) and their website copies keep the maths'
+# names (X, K).
+per-file-ignores = { "tests/**" = ["S101"], "tests_upstream/**" = ["S101"], "docs/tutorials/**" = ["E402", "N803", "N806", "S101"], "tests/data/algorithms/**" = ["N803", "N806", "S101"], "tools/**" = ["S603", "S607"] }
 
 [tool.mypy]
 strict = true
 python_version = "3.11"
 files = ["src", "tests", "tools"]
+# tests/data/ is data, not code to type-check: the algorithm pages' website scripts among it.
+exclude = ["^tests/data/"]
 
 # PennyLane is optional and only partly typed: its names are Any to us, so the plugin may
 # subclass them (Stage 3 plan, M5).

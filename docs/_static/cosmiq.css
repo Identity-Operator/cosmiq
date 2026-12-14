@@ -1807,7 +1807,8 @@ kbd.kbd-shortcut__modifier {
 
 /* Primary: bg-primary text-white hover:bg-primary-light shadow-lg shadow-primary/20 */
 .bd-article .cosmiq-run a.cosmiq-run-studio,
-.bd-article .cosmiq-home-buttons a.cosmiq-run-studio {
+.bd-article .cosmiq-home-buttons a.cosmiq-run-studio,
+.bd-article .io-page-actions a.cosmiq-run-studio {
   background: var(--io-brand);
   border-color: var(--io-brand);
   box-shadow: 0 10px 15px -3px rgb(132 13 10 / 0.2), 0 4px 6px -4px rgb(132 13 10 / 0.2);
@@ -1815,12 +1816,14 @@ kbd.kbd-shortcut__modifier {
 }
 
 html[data-theme="dark"] .bd-article .cosmiq-run a.cosmiq-run-studio,
-html[data-theme="dark"] .bd-article .cosmiq-home-buttons a.cosmiq-run-studio {
+html[data-theme="dark"] .bd-article .cosmiq-home-buttons a.cosmiq-run-studio,
+html[data-theme="dark"] .bd-article .io-page-actions a.cosmiq-run-studio {
   box-shadow: 0 0 14px rgb(245 40 31 / 0.45); /* dark:shadow-[0_0_14px_rgba(var(--primary-rgb),0.45)] */
 }
 
 .bd-article .cosmiq-run a.cosmiq-run-studio:hover,
-.bd-article .cosmiq-home-buttons a.cosmiq-run-studio:hover {
+.bd-article .cosmiq-home-buttons a.cosmiq-run-studio:hover,
+.bd-article .io-page-actions a.cosmiq-run-studio:hover {
   background: var(--io-brand-light);
   border-color: var(--io-brand-light);
   color: #ffffff;
@@ -2160,17 +2163,6 @@ html body a.headerlink { display: none !important; }
   border-color: var(--io-line-strong);
   color: var(--io-fg) !important;
 }
-.bd-article .io-page-actions a.cosmiq-run-studio {
-  background: var(--io-primary);
-  border-color: var(--io-primary);
-  color: #fff !important;
-  font-weight: 600;
-}
-.bd-article .io-page-actions a.cosmiq-run-studio:hover {
-  background: var(--io-primary-light);
-  border-color: var(--io-primary-light);
-  color: #fff !important;
-}
 .bd-article .io-page-actions a::before {
   background-color: currentColor;
   content: "";
@@ -2205,13 +2197,10 @@ html body a.headerlink { display: none !important; }
   border-color: var(--io-line-strong);
   color: var(--io-fg) !important;
 }
-.bd-article .io-page-actions a.cosmiq-run-studio {
-  border-color: var(--io-primary);
-  color: #fff !important;
-  font-weight: 600;
-}
+/* Code Studio: the home page's primary button (shared rule above), kept at the row's size;
+   white text needs !important here because the row's links set their colour with it. */
+.bd-article .io-page-actions a.cosmiq-run-studio,
 .bd-article .io-page-actions a.cosmiq-run-studio:hover {
-  border-color: var(--io-primary-light);
   color: #fff !important;
 }
 /* The right column no longer carries the edit link (the script moves it); hide the empty holder. */
@@ -2528,3 +2517,14 @@ html body .io-page-bar button.secondary-toggle { margin-left: auto; }
 .bd-article span.math {
   overflow: visible !important;
 }
+
+/* Headings reached through a #section link (e.g. from "On this page") aren't highlighted: the
+   website never highlights headings. pydata's :target highlight stays on API signatures
+   (dl.py > dt.sig:target above), where it shows which function a link landed on. */
+.bd-main .bd-content .bd-article-container .bd-article :target > :is(h1, h2, h3, h4, h5, h6) {
+  background-color: transparent;
+}
+
+/* Figures are their own frame: no output card, no "Output" label, in either mode. */
+.bd-article .cell_output .output:has(> .io-fig) { background: none !important; border: 0 !important; padding: 0 !important; box-shadow: none !important; overflow: visible !important; }
+.bd-article .cell_output .output:has(> .io-fig)::before { display: none !important; }

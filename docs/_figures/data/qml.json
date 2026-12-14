@@ -1,0 +1,86 @@
+{
+ "slug": "qml",
+ "filename": "qml_cosmiq.py",
+ "circuit": null,
+ "counts": null,
+ "shots": null,
+ "charts": [
+  {
+   "id": "qml-cosmiq-loss",
+   "chart": {
+    "title": "Training loss per epoch",
+    "caption": "Starting near 0.69, the loss of a coin flip (0.72 at the first epoch), the cross-entropy falls as Adam tunes the pulse and the readout together; there is no plateau at this size.",
+    "kind": "line",
+    "xLabel": "Epoch",
+    "yLabel": "Binary cross-entropy",
+    "series": [
+     {
+      "name": "Training loss",
+      "points": [
+       {
+        "x": 1,
+        "y": 0.7216
+       },
+       {
+        "x": 2,
+        "y": 0.6763
+       },
+       {
+        "x": 3,
+        "y": 0.639
+       },
+       {
+        "x": 4,
+        "y": 0.6114
+       },
+       {
+        "x": 5,
+        "y": 0.5696
+       },
+       {
+        "x": 6,
+        "y": 0.5316
+       },
+       {
+        "x": 7,
+        "y": 0.4962
+       },
+       {
+        "x": 8,
+        "y": 0.4553
+       },
+       {
+        "x": 9,
+        "y": 0.429
+       },
+       {
+        "x": 10,
+        "y": 0.3975
+       },
+       {
+        "x": 11,
+        "y": 0.3691
+       },
+       {
+        "x": 12,
+        "y": 0.3464
+       },
+       {
+        "x": 13,
+        "y": 0.3198
+       },
+       {
+        "x": 14,
+        "y": 0.2975
+       },
+       {
+        "x": 15,
+        "y": 0.2764
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

@@ -1,0 +1,95 @@
+{
+ "slug": "quantum-gan",
+ "filename": "quantum_gan_cosmiq.py",
+ "circuit": null,
+ "counts": null,
+ "shots": null,
+ "charts": [
+  {
+   "id": "quantum-gan-cosmiq-distribution",
+   "chart": {
+    "title": "Target and generated distributions",
+    "caption": "The log-normal target on eight values and the distribution of the trained three-atom generator, from its final probabilities.",
+    "kind": "bar",
+    "xLabel": "Outcome",
+    "yLabel": "Probability",
+    "series": [
+     {
+      "name": "Target",
+      "points": [
+       {
+        "x": "0",
+        "y": 0.214
+       },
+       {
+        "x": "1",
+        "y": 0.25
+       },
+       {
+        "x": "2",
+        "y": 0.178
+       },
+       {
+        "x": "3",
+        "y": 0.124
+       },
+       {
+        "x": "4",
+        "y": 0.088
+       },
+       {
+        "x": "5",
+        "y": 0.064
+       },
+       {
+        "x": "6",
+        "y": 0.047
+       },
+       {
+        "x": "7",
+        "y": 0.036
+       }
+      ]
+     },
+     {
+      "name": "Generated",
+      "points": [
+       {
+        "x": "0",
+        "y": 0.216
+       },
+       {
+        "x": "1",
+        "y": 0.256
+       },
+       {
+        "x": "2",
+        "y": 0.216
+       },
+       {
+        "x": "3",
+        "y": 0.094
+       },
+       {
+        "x": "4",
+        "y": 0.088
+       },
+       {
+        "x": "5",
+        "y": 0.051
+       },
+       {
+        "x": "6",
+        "y": 0.034
+       },
+       {
+        "x": "7",
+        "y": 0.044
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

@@ -1,0 +1,8 @@
+{
+ "slug": "quantum-phase-estimation",
+ "filename": "qpe_cosmiq.py",
+ "circuit": "OPENQASM 2.0;\ninclude \"qelib1.inc\";\nqreg q[4];\ncreg c[3];\nh q[0];\nh q[1];\nh q[2];\nx q[3];\ncp(pi/4) q[0],q[3];\ncp(pi/2) q[1],q[3];\ncp(pi) q[2],q[3];\nswap q[0],q[2];\nh q[0];\ncp(-pi/2) q[1],q[0];\nh q[1];\ncp(-pi/4) q[2],q[0];\ncp(-pi/2) q[2],q[1];\nh q[2];\nmeasure q[0] -> c[0];\nmeasure q[1] -> c[1];\nmeasure q[2] -> c[2];",
+ "counts": null,
+ "shots": null,
+ "charts": []
+}

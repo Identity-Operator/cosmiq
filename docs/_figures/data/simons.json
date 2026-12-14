@@ -1,0 +1,95 @@
+{
+ "slug": "simons",
+ "filename": "simons_cosmiq.py",
+ "circuit": "OPENQASM 2.0;\ninclude \"qelib1.inc\";\nqreg q[6];\ncreg c[3];\nh q[0];\nh q[1];\nh q[2];\nbarrier q[0],q[1],q[2],q[3],q[4],q[5];\ncx q[0],q[3];\ncx q[0],q[3];\ncx q[1],q[4];\ncx q[0],q[4];\ncx q[2],q[5];\nbarrier q[0],q[1],q[2],q[3],q[4],q[5];\nh q[0];\nh q[1];\nh q[2];\nmeasure q[0] -> c[0];\nmeasure q[1] -> c[1];\nmeasure q[2] -> c[2];",
+ "counts": null,
+ "shots": null,
+ "charts": [
+  {
+   "id": "simon-cosmiq",
+   "chart": {
+    "title": "Outcomes on the ideal and noisy emulator",
+    "caption": "The ideal emulator returns only the four strings with $y \\cdot s = 0$. Noise adds a few shots elsewhere, but the four right strings still stand out.",
+    "kind": "bar",
+    "xLabel": "Input register $y$",
+    "yLabel": "Fraction of shots",
+    "series": [
+     {
+      "name": "Ideal",
+      "points": [
+       {
+        "x": "000",
+        "y": 0.2393
+       },
+       {
+        "x": "001",
+        "y": 0
+       },
+       {
+        "x": "010",
+        "y": 0
+       },
+       {
+        "x": "011",
+        "y": 0.2676
+       },
+       {
+        "x": "100",
+        "y": 0.2412
+       },
+       {
+        "x": "101",
+        "y": 0
+       },
+       {
+        "x": "110",
+        "y": 0
+       },
+       {
+        "x": "111",
+        "y": 0.252
+       }
+      ]
+     },
+     {
+      "name": "Noisy",
+      "points": [
+       {
+        "x": "000",
+        "y": 0.2295
+       },
+       {
+        "x": "001",
+        "y": 0.0059
+       },
+       {
+        "x": "010",
+        "y": 0.0117
+       },
+       {
+        "x": "011",
+        "y": 0.2637
+       },
+       {
+        "x": "100",
+        "y": 0.2285
+       },
+       {
+        "x": "101",
+        "y": 0.0059
+       },
+       {
+        "x": "110",
+        "y": 0.0176
+       },
+       {
+        "x": "111",
+        "y": 0.2373
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}
