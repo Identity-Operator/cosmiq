@@ -6,9 +6,10 @@
   `:math:` role, in both parts. napoleon doesn't read an attribute's first line as a type.
 - **The API pages,** one per public module, written from api/public_api.txt before Sphinx reads
   anything, so they can't drift from the snapshot (which tests/test_public_api.py checks).
-- **Tutorials,** read from their jupytext percent scripts, with "Open in Code Studio" first and
-  "Open in Colab" second; the Colab copy (an .ipynb) and the script are written next to the
-  HTML.
+- **Tutorials** (the getting-started tutorials and the algorithm pages, all in tutorials/),
+  read from their jupytext percent scripts, with "Open in Code Studio" first and "Open in Colab"
+  second; the Colab copy (an .ipynb) and the script are written to the build's one flat
+  notebooks/ folder.
 - **Generated tables:** the refusal codes (tools/refusal_table.py's rows, from the registry), the
   release notes and the deprecations (reno's notes), and api/deprecated.txt.
 """
@@ -17,7 +18,6 @@ import hashlib
 import importlib
 import inspect
 import re
-import shutil
 import types
 from collections.abc import Iterator
 from pathlib import Path
@@ -25,6 +25,7 @@ from typing import Any, ClassVar
 
 import jupytext
 import nbformat
+from cosmiq_figures import strip_docs_only
 from docutils import nodes
 from docutils.parsers.rst import directives
 from docutils.statemachine import StringList
@@ -37,12 +38,16 @@ from sphinx.util.docutils import SphinxDirective
 LOG = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[2]
 TUTORIALS = "tutorials/"
+FIRST_TUTORIAL = "tutorials/01_detuning_sweep"
+"""The home page's "Open in Code Studio" opens this tutorial, named rather than found by sorting:
+tutorials/ also holds the algorithm pages."""
 
 # -- Tutorials --------------------------------------------------------------------------------
 
 
 def read_tutorial(text: str, **_: Any) -> nbformat.NotebookNode:
-    """A tutorial script (jupytext percent cells) as a notebook, run by the python3 kernel."""
+    """A runnable page's script (jupytext percent cells) as a notebook, run by the python3
+    kernel."""
     notebook = jupytext.reads(text, fmt="py:percent")
     notebook.metadata["kernelspec"] = {
         "name": "python3",
@@ -52,21 +57,37 @@ def read_tutorial(text: str, **_: Any) -> nbformat.NotebookNode:
     return notebook
 
 
-EXTRAS = {
+REQUIREMENTS = {
     "pennylane": r"^\s*(import|from) pennylane\b",
-    "qiskit": r"^\s*(import|from) qiskit\b",
+    "qiskit": (
+        r"^\s*((import|from) (qiskit|cosmiq\.qiskit|cosmiq\.library\.iqp)\b"
+        r"|from cosmiq import [^\n]*\bqiskit\b|from cosmiq\.library import [^\n]*\biqp\b)"
+    ),
     "qec": r"^\s*(from cosmiq import qec|(import|from) (stim|cosmiq\.qec))\b",
+    "scikit-learn": r"^\s*(import|from) sklearn\b",
 }
-"""Each extra a tutorial may need, and the import that says so."""
+"""Each requirement a runnable page may have beyond cosmiq, and the imports that say so: one of
+cosmiq's extras (`cosmiq.library.iqp` imports Qiskit), or scikit-learn (the examples group)."""
+EXTRAS = ("pennylane", "qiskit", "qec")
+"""The requirements that are cosmiq's extras; the others are packages of their own."""
 
 
-def extra(text: str) -> str | None:
-    """The extra a tutorial needs, or None: as tests/test_tutorials.py decides it."""
-    return next((name for name, pattern in EXTRAS.items() if re.search(pattern, text, re.M)), None)
+def requirements(text: str) -> list[str]:
+    """Every requirement a page's script has, in REQUIREMENTS' order: as tests/test_tutorials.py
+    decides it."""
+    return [name for name, pattern in REQUIREMENTS.items() if re.search(pattern, text, re.M)]
+
+
+def install_command(names: list[str]) -> str:
+    """The Colab copy's install cell: `%pip install --quiet "cosmiq[qiskit]" scikit-learn`."""
+    extras = [name for name in names if name in EXTRAS]
+    others = [name for name in names if name not in EXTRAS]
+    package = f'"cosmiq[{",".join(extras)}]"' if extras else "cosmiq"
+    return " ".join(["%pip install --quiet", package, *others])
 
 
 def tutorial_links(config: Any, docname: str, title: str) -> dict[str, str]:
-    """The run buttons' and downloads' targets for one tutorial page."""
+    """The run buttons' and downloads' targets for one runnable page (notebooks/ is flat)."""
     stem = docname.rsplit("/", 1)[-1]
     up = "../" * docname.count("/")
     source_url = config.cosmiq_notebooks_url + stem + ".py"
@@ -99,53 +120,90 @@ def run_buttons(config: Any, docname: str, title: str) -> nodes.raw:
 
 
 def is_tutorial(env: Any, docname: str) -> bool:
+    """Whether a page is a runnable script: a .py page under tutorials/ (a getting-started
+    tutorial or an algorithm page). Each gets the run buttons, a notebook and the downloads."""
     return docname.startswith(TUTORIALS) and Path(env.doc2path(docname)).suffix == ".py"
 
 
 def add_run_buttons(app: Sphinx, doctree: nodes.document) -> None:
-    """Under each tutorial's title: Code Studio first, Colab second, then the downloads."""
+    """Under each runnable page's title: Code Studio first, Colab second, then the downloads."""
     docname = app.env.docname
     if not is_tutorial(app.env, docname):
         return
     section = next(iter(doctree.findall(nodes.section)), None)
     if section is None or not isinstance(section[0], nodes.title):
-        LOG.warning("tutorial %s has no title for its run buttons", docname)
+        LOG.warning("runnable page %s has no title for its run buttons", docname)
         return
     section.insert(1, run_buttons(app.config, docname, section[0].astext()))
 
 
 def write_notebooks(app: Sphinx, exception: Exception | None) -> None:
-    """Each tutorial's script, and its Colab copy (an install cell first), next to the HTML."""
+    """Each runnable page's script, and its Colab copy (an install cell first), in the build's
+    notebooks/ folder. The folder is flat: Code Studio accepts only notebooks/<stem>.py, and
+    Colab reads the `notebooks` branch's top level. The Colab note names the script's folder
+    from its docname. Both are the page without its docs-only cells (`downloaded`)."""
     if exception is not None or app.builder.format != "html":
         return
     out = Path(app.outdir) / "notebooks"
     out.mkdir(parents=True, exist_ok=True)
+    written: dict[str, str] = {}
     for docname in sorted(app.env.found_docs):
         if not is_tutorial(app.env, docname):
             continue
         source = Path(app.env.doc2path(docname))
-        text = source.read_text(encoding="utf-8")
+        if source.stem in written:
+            raise ExtensionError(
+                f"cosmiq_docs: {docname} and {written[source.stem]} would both be "
+                f"notebooks/{source.stem}: the notebooks folder is flat"
+            )
+        written[source.stem] = docname
+        text = downloaded(source.read_text(encoding="utf-8"), docname)
         notebook = read_tutorial(text)
-        name = extra(text)
-        package = "cosmiq" if name is None else f'"cosmiq[{name}]"'
+        folder = docname.rsplit("/", 1)[0]
+        needs = requirements(text)
+        others = [name for name in needs if name not in EXTRAS]
+        installs = " and ".join(["cosmiq", *others])
         notebook.cells[:0] = [
             nbformat.v4.new_markdown_cell(
-                f"Generated from cosmiq's `docs/tutorials/{source.name}` for Colab: the first "
-                "cell installs cosmiq."
+                f"Generated from cosmiq's `docs/{folder}/{source.name}` for Colab: the first "
+                f"cell installs {installs}."
             ),
-            nbformat.v4.new_code_cell(f"%pip install --quiet {package}"),
+            nbformat.v4.new_code_cell(install_command(needs)),
         ]
         nbformat.write(notebook, str(out / f"{source.stem}.ipynb"))
-        shutil.copyfile(source, out / source.name)
+        (out / source.name).write_text(text, encoding="utf-8")
+
+
+def is_docs_only(cell: Any) -> bool:
+    """A cell tagged "docs-only" (a figure): the docs' own, not part of the downloads."""
+    return "docs-only" in cell.metadata.get("tags", [])
+
+
+def downloaded(text: str, docname: str) -> str:
+    """A page's script as users get it: without its docs-only cells (`strip_docs_only`, which
+    reads the cell markers). Checked against jupytext's reading of the cells' tags: every
+    docs-only cell is gone and every other cell is kept."""
+    stripped = strip_docs_only(text)
+    before = read_tutorial(text).cells
+    after = read_tutorial(stripped).cells
+    kept = [cell for cell in before if not is_docs_only(cell)]
+    if any(is_docs_only(cell) for cell in after) or len(after) != len(kept):
+        raise ExtensionError(
+            f"cosmiq_docs: {docname}'s docs-only cells (tag \"docs-only\") aren't all on a cell "
+            "marker of their own: the downloads would keep one or lose another cell"
+        )
+    return stripped
 
 
 class Buttons(SphinxDirective):
-    """The home page's buttons: Get started, Tutorials, and the first tutorial in Code Studio."""
+    """The home page's buttons: Get started, Tutorials, and tutorial 1 (FIRST_TUTORIAL) in Code
+    Studio. The build fails if that tutorial is gone, rather than link nowhere."""
 
     def run(self) -> list[nodes.Node]:
         up = "../" * self.env.docname.count("/")
-        first = sorted(d for d in self.env.found_docs if is_tutorial(self.env, d))
-        studio = tutorial_links(self.config, first[0], first[0])["studio"] if first else ""
+        if FIRST_TUTORIAL not in self.env.found_docs or not is_tutorial(self.env, FIRST_TUTORIAL):
+            raise ExtensionError(f"cosmiq_docs: the home page's buttons need {FIRST_TUTORIAL}.py")
+        studio = tutorial_links(self.config, FIRST_TUTORIAL, FIRST_TUTORIAL)["studio"]
         html = (
             '<div class="cosmiq-home-buttons">'
             f'<a class="cosmiq-run-studio" href="{up}get-started/index.html">Get started</a>'

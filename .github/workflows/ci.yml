@@ -3,10 +3,11 @@
 # minimum supported versions; Code Studio's exact pins; our exports checked by the upstreams'
 # own schemas and simulators; PennyLane's device suite; the clean-wheel install. Pull requests
 # also run the DCO sign-off, API-removal and release-note checks (CONTRIBUTING.md).
-# The test and api jobs install every extra and the qiskit-check and qec-check groups, as the
-# release gate does (tools/linux.sh); lint and the other single-purpose jobs install what each
-# needs. Triton (the triton-interpret job) and CUDA (the GPU session) aren't on hosted runners:
-# coverage omits the Triton kernel module. macOS runs one Python only.
+# The test and api jobs install every extra and the qiskit-check, qec-check and examples groups,
+# as the release gate does (tools/linux.sh), so the algorithm pages run there too; lint and the
+# other single-purpose jobs install what each needs. Triton (the triton-interpret job) and CUDA
+# (the GPU session) aren't on hosted runners: coverage omits the Triton kernel module. macOS
+# runs one Python only.
 # Exit M's two N = 13 cells (about 6.4 GB and up to 20 minutes each) run on the release gate's
 # box (tools/check_all.sh sets COSMIQ_EXIT_M=1), not on hosted runners: COSMIQ_EXIT_M=0 here.
 name: CI
@@ -51,7 +52,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: ci/setup.sh ${{ matrix.python }} --extra pennylane --extra qiskit --extra qec --group qiskit-check --group qec-check
+      - run: ci/setup.sh ${{ matrix.python }} --extra pennylane --extra qiskit --extra qec --group qiskit-check --group qec-check --group examples
       - run: uv run pytest --cov --cov-report=term --cov-report=json
       - run: uv run python -m tools.check_coverage coverage.json
 
@@ -130,7 +131,7 @@ jobs:
         with:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@v5
-      - run: ci/setup.sh 3.12 --extra pennylane --extra qiskit --extra qec --group qiskit-check --group qec-check
+      - run: ci/setup.sh 3.12 --extra pennylane --extra qiskit --extra qec --group qiskit-check --group qec-check --group examples
       - run: uv run python -m tools.api_snapshot
       - if: github.event_name == 'pull_request'
         # The base ref's checker, which snapshots this branch's code with the base's own

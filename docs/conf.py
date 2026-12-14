@@ -68,6 +68,13 @@ nb_execution_show_tb = True
 nb_execution_in_temp = True
 nb_output_stderr = "warn"  # a warning printed by a tutorial is a build warning
 
+# The algorithm pages' figure cells (tagged "docs-only") run `import cosmiq_figures`, the docs'
+# own helper in _ext/. The kernel runs in a temporary folder, so it finds _ext/ through
+# PYTHONPATH, which it inherits from this process. Nothing else in _ext/ is imported by a page.
+_paths = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p]
+if str(HERE / "_ext") not in _paths:
+    os.environ["PYTHONPATH"] = os.pathsep.join([str(HERE / "_ext"), *_paths])
+
 # -- The API reference ------------------------------------------------------------------------
 
 autodoc_member_order = "bysource"
@@ -132,6 +139,14 @@ html_css_files = [
     # Inter, the website's font (next/font/google in its src/app/layout.tsx), from Google Fonts.
     "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap",
     "cosmiq.css",
+    # The algorithm pages' figures: the website's io-figures bundle (its build, without its data,
+    # which is in _figures/data/), copied to _static/io-figures/ before the build. It draws
+    # each <div class="io-fig"> that docs/_ext/cosmiq_figures.py writes; no CDN.
+    "io-figures/io-figures.css",
+    "io-figures/katex.min.css",
+]
+html_js_files = [
+    ("io-figures/io-figures.js", {"type": "module"}),  # an ES module, which loads its chunks
 ]
 # The logo and the icon are Identity Quantum Computing's, copied from the website repo (read-only):
 # public/logo.png and public/logo-dark.png (the header's light and dark wordmarks),

@@ -1,0 +1,95 @@
+{
+ "slug": "grover",
+ "filename": "grover_cosmiq.py",
+ "circuit": "OPENQASM 2.0;\ninclude \"qelib1.inc\";\nqreg q[3];\ncreg meas[3];\nh q[0];\nx q[0];\nh q[1];\nh q[2];\nh q[2];\nccx q[0],q[1],q[2];\nx q[0];\nh q[0];\nx q[0];\nh q[1];\nx q[1];\nh q[2];\nh q[2];\nx q[2];\nh q[2];\nccx q[0],q[1],q[2];\nx q[0];\nh q[0];\nx q[0];\nx q[1];\nh q[1];\nh q[2];\nx q[2];\nh q[2];\nh q[2];\nccx q[0],q[1],q[2];\nx q[0];\nh q[0];\nx q[0];\nh q[1];\nx q[1];\nh q[2];\nh q[2];\nx q[2];\nh q[2];\nccx q[0],q[1],q[2];\nx q[0];\nh q[0];\nx q[1];\nh q[1];\nh q[2];\nx q[2];\nh q[2];\nbarrier q[0],q[1],q[2];\nmeasure q[0] -> meas[0];\nmeasure q[1] -> meas[1];\nmeasure q[2] -> meas[2];",
+ "counts": null,
+ "shots": null,
+ "charts": [
+  {
+   "id": "grover-cosmiq-noise",
+   "chart": {
+    "title": "The same circuit, ideal and noisy",
+    "caption": "Noise does not move the peak; it drains probability from 110 into the other seven outcomes, roughly evenly.",
+    "kind": "bar",
+    "xLabel": "Outcome (qubit 2, 1, 0)",
+    "yLabel": "Fraction of 1024 shots",
+    "series": [
+     {
+      "name": "Ideal emulator",
+      "points": [
+       {
+        "x": "000",
+        "y": 0.0068
+       },
+       {
+        "x": "001",
+        "y": 0.0098
+       },
+       {
+        "x": "010",
+        "y": 0.0107
+       },
+       {
+        "x": "011",
+        "y": 0.0059
+       },
+       {
+        "x": "100",
+        "y": 0.0049
+       },
+       {
+        "x": "101",
+        "y": 0.002
+       },
+       {
+        "x": "110",
+        "y": 0.9541
+       },
+       {
+        "x": "111",
+        "y": 0.0059
+       }
+      ]
+     },
+     {
+      "name": "Noisy emulator",
+      "points": [
+       {
+        "x": "000",
+        "y": 0.0361
+       },
+       {
+        "x": "001",
+        "y": 0.0293
+       },
+       {
+        "x": "010",
+        "y": 0.042
+       },
+       {
+        "x": "011",
+        "y": 0.0312
+       },
+       {
+        "x": "100",
+        "y": 0.0391
+       },
+       {
+        "x": "101",
+        "y": 0.0312
+       },
+       {
+        "x": "110",
+        "y": 0.7334
+       },
+       {
+        "x": "111",
+        "y": 0.0576
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}
