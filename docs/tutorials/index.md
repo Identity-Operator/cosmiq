@@ -21,6 +21,9 @@ COSMIQ_TUTORIAL_QUICK=1 python 01_detuning_sweep.py   # a quick version, in a fe
 | [6. Error correction with atom loss](06_qec_atom_loss.py) | a repetition-code memory experiment with atom loss as heralded erasures, decoded loss-blind and loss-aware on the same shots, and compared | the `qec` extra |
 | [7. A practice run before the virtual QPU](07_practice_run.py) | a training loop as a runtime: checkpoints, a stop and a resume that ends where an uninterrupted run does, then a rehearsal of its virtual QPU jobs on this machine | cosmiq |
 
+For one script per algorithm, from Deutsch-Jozsa to error correction, see
+[Algorithms with cosmiq](../algorithms/index.md).
+
 ```{toctree}
 :hidden:
 
