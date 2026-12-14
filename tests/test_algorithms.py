@@ -198,7 +198,8 @@ def helper() -> types.ModuleType:
 def figure_cells(page: str) -> list[tuple[str, str]]:
     """Each docs-only cell of a page: its marker line and its code."""
     cells: list[tuple[str, str]] = []
-    marker, lines = None, []
+    marker: str | None = None
+    lines: list[str] = []
     for line in [*page.splitlines(), "# %% end"]:
         if line.startswith("# %%"):
             if marker is not None and DOCS_ONLY.search(marker[4:]):
@@ -223,7 +224,9 @@ def figure_call(code: str) -> tuple[str, list[object]]:
     assert isinstance(func.value, ast.Name), ast.unparse(last)
     assert func.value.id == "fig", ast.unparse(last)
     assert func.attr in KINDS, ast.unparse(last)
-    args = [arg.value if isinstance(arg, ast.Constant) else None for arg in last.value.args]
+    args: list[object] = [
+        arg.value if isinstance(arg, ast.Constant) else None for arg in last.value.args
+    ]
     return func.attr, args
 
 
