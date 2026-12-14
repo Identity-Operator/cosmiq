@@ -46,8 +46,9 @@ def test_claims_and_limits_is_off_the_header_but_on_the_site() -> None:
     """The header's tabs are the home page's toctree, without Claims and limits: its pages stay,
     reached from the footer and the guides, and the claims index is an orphan (no -W warning)."""
     home = (DOCS / "index.md").read_text(encoding="utf-8")
-    assert "\ntutorials/index\napi/index\n" in home
-    assert "claims/index" not in home
+    toctree = home.split("```{toctree}", 1)[1].split("```", 1)[0]  # the header's tabs
+    assert "\ntutorials/index\napi/index\n" in toctree
+    assert "claims/index" not in toctree  # the text may still link to it
     assert "algorithms/index" not in home
     claims = (DOCS / "claims" / "index.md").read_text(encoding="utf-8")
     assert claims.startswith("---\norphan: true\n---\n")
