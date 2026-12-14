@@ -119,8 +119,9 @@ qec-check = ["scipy>=1.11; sys_platform != 'darwin' or platform_machine != 'x86_
 # (BSD-3-Clause); jupytext MIT; pydata-sphinx-theme BSD (its classifier names no clause count);
 # sphinx-copybutton MIT; reno Apache-2.0 (also in dev). The 53 packages they add to the lock are
 # Apache-2.0, BSD, MIT, ISC or 0BSD by their own metadata. The examples group (below) adds
-# scikit-learn, BSD-3-Clause, and its dependencies scipy, joblib and threadpoolctl, each
-# BSD-3-Clause: permissive, and only in these two groups, never in cosmiq's own dependencies.
+# scikit-learn, BSD-3-Clause, and its dependencies scipy, joblib, threadpoolctl and cloudpickle
+# (through joblib), each BSD-3-Clause, and narwhals, MIT: permissive, and only in these two
+# groups, never in cosmiq's own dependencies.
 docs = [
   { include-group = "examples" },
   "sphinx>=8.1",

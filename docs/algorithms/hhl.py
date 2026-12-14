@@ -37,7 +37,10 @@ out = ClassicalRegister(2, "out")
 qc = QuantumCircuit(b, clock, anc, out)
 qc.compose(qpe, inplace=True)
 for k in [1, 2]:  # ancilla |1> amplitude C / lambda for clock value k = lambda
-    qc.append(RYGate(2 * np.arcsin(C / k)).control(2, ctrl_state=k), [clock[0], clock[1], anc[0]])
+    qc.append(
+        RYGate(2 * np.arcsin(C / k)).control(2, ctrl_state=k, annotated=False),
+        [clock[0], clock[1], anc[0]],
+    )
 qc.compose(qpe.inverse(), inplace=True)
 qc.measure(anc[0], out[1])  # out reads (anc, b)
 qc.measure(b[0], out[0])
