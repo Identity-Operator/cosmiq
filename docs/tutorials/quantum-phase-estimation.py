@@ -38,6 +38,16 @@ native = transpile(
     qc, target=target("cosmiq-ref-1", register), optimization_level=2, seed_transpiler=7
 )
 
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.circuit("quantum-phase-estimation")
+
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.register(register)
+
 # %% [markdown]
 # ## Ideal and noisy
 

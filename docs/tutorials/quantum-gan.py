@@ -66,6 +66,13 @@ def generator(angles, block):
 angles = (0.1 * torch.randn(2, N, dtype=torch.float64)).requires_grad_(True)
 block = torch.tensor([0.0, 0.0], dtype=torch.float64, requires_grad=True)
 
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+# The generator's pulse at its starting values, as RydbergEvolution builds it from `block`.
+block_values = dict(zip(("omega", "delta"), block.tolist(), strict=True))
+fig.schedule(cq.program(register, pulse, block_values).to_target("cosmiq-ref-1"))
+
 # %% [markdown]
 # ## The discriminator
 #
@@ -121,6 +128,11 @@ with torch.no_grad():
 for x in range(2**N):
     print(f"{x} ({x:03b})  target {target[x]:.3f}  generated {p[x]:.3f}")
 print(f"Relative entropy KL(target || generated): {kl(target, p):.4f}")
+
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.chart("quantum-gan", "quantum-gan-cosmiq-distribution")
 
 # %% [markdown]
 # The full explanation: [identityoperator.com/en/quantum-algorithms/quantum-gan](https://identityoperator.com/en/quantum-algorithms/quantum-gan)

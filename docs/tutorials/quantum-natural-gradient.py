@@ -120,5 +120,10 @@ print(f"Metric at the start: g_theta = {g0[0, 0]:.4f}, g_phi = {g0[1, 1]:.4f}")
 for name, x in runs.items():
     print(f"Final <X>, {name}: {energy_and_gradient(*x)[0]:.4f}")
 
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.chart("quantum-natural-gradient", "qng-cosmiq-steps")
+
 # %% [markdown]
 # The full explanation: [identityoperator.com/en/quantum-algorithms/quantum-natural-gradient](https://identityoperator.com/en/quantum-algorithms/quantum-natural-gradient)

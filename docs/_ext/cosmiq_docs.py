@@ -18,7 +18,6 @@ import hashlib
 import importlib
 import inspect
 import re
-import shutil
 import types
 from collections.abc import Iterator
 from pathlib import Path
@@ -26,6 +25,7 @@ from typing import Any, ClassVar
 
 import jupytext
 import nbformat
+from cosmiq_figures import strip_docs_only
 from docutils import nodes
 from docutils.parsers.rst import directives
 from docutils.statemachine import StringList
@@ -141,7 +141,7 @@ def write_notebooks(app: Sphinx, exception: Exception | None) -> None:
     """Each runnable page's script, and its Colab copy (an install cell first), in the build's
     notebooks/ folder. The folder is flat: Code Studio accepts only notebooks/<stem>.py, and
     Colab reads the `notebooks` branch's top level. The Colab note names the script's folder
-    from its docname."""
+    from its docname. Both are the page without its docs-only cells (`downloaded`)."""
     if exception is not None or app.builder.format != "html":
         return
     out = Path(app.outdir) / "notebooks"
@@ -157,7 +157,7 @@ def write_notebooks(app: Sphinx, exception: Exception | None) -> None:
                 f"notebooks/{source.stem}: the notebooks folder is flat"
             )
         written[source.stem] = docname
-        text = source.read_text(encoding="utf-8")
+        text = downloaded(source.read_text(encoding="utf-8"), docname)
         notebook = read_tutorial(text)
         folder = docname.rsplit("/", 1)[0]
         needs = requirements(text)
@@ -171,7 +171,28 @@ def write_notebooks(app: Sphinx, exception: Exception | None) -> None:
             nbformat.v4.new_code_cell(install_command(needs)),
         ]
         nbformat.write(notebook, str(out / f"{source.stem}.ipynb"))
-        shutil.copyfile(source, out / source.name)
+        (out / source.name).write_text(text, encoding="utf-8")
+
+
+def is_docs_only(cell: Any) -> bool:
+    """A cell tagged "docs-only" (a figure): the docs' own, not part of the downloads."""
+    return "docs-only" in cell.metadata.get("tags", [])
+
+
+def downloaded(text: str, docname: str) -> str:
+    """A page's script as users get it: without its docs-only cells (`strip_docs_only`, which
+    reads the cell markers). Checked against jupytext's reading of the cells' tags: every
+    docs-only cell is gone and every other cell is kept."""
+    stripped = strip_docs_only(text)
+    before = read_tutorial(text).cells
+    after = read_tutorial(stripped).cells
+    kept = [cell for cell in before if not is_docs_only(cell)]
+    if any(is_docs_only(cell) for cell in after) or len(after) != len(kept):
+        raise ExtensionError(
+            f"cosmiq_docs: {docname}'s docs-only cells (tag \"docs-only\") aren't all on a cell "
+            "marker of their own: the downloads would keep one or lose another cell"
+        )
+    return stripped
 
 
 class Buttons(SphinxDirective):

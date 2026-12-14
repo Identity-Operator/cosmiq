@@ -34,5 +34,10 @@ for p in [0.001, 0.002, 0.004, 0.006, 0.009, 0.012]:
             f"(+/- {r.sigma:.4f}, {shots} shots)"
         )
 
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.chart("qec", "qec-surface-threshold")
+
 # %% [markdown]
 # The full explanation: [identityoperator.com/en/quantum-algorithms/qec](https://identityoperator.com/en/quantum-algorithms/qec)

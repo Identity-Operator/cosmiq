@@ -48,6 +48,11 @@ for _ in range(T):
     qc.append(step_left, [COIN, 0, 1, 2])
 qc.measure(range(n), range(n))
 
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.circuit("quantum-walk")
+
 # %% [markdown]
 # ## The atoms
 #
@@ -59,6 +64,11 @@ register = cq.Register.from_coordinates([[5.0, 0.0], [2.5, 4.33], [2.5, -4.33], 
 native = transpile(
     qc, target=target("cosmiq-ref-1", register), optimization_level=2, seed_transpiler=7
 )
+
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.register(register)
 
 # %% [markdown]
 # ## Reading the result

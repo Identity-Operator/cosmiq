@@ -53,6 +53,11 @@ jobs = [
 natives = [transpile(qc, target=tgt, optimization_level=2, seed_transpiler=7) for _, _, qc in jobs]
 print(f"Native gates per test: {dict(natives[2].count_ops())}")
 
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.register(register)
+
 
 # %% [markdown]
 # - From counts to the complex number: `2 * p0 - 1` for each circuit; `signed()` prints $-0.000$ as
@@ -80,6 +85,11 @@ for device, noise in [("cosmiq-ref-1-ideal", False), ("cosmiq-ref-1", True)]:
             f"(exact {signed(math.cos(phi))}), "
             f"Im {signed(estimates[k, 'imag'])} (exact {signed(math.sin(phi))})"
         )
+
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.chart("hadamard-test", "hadamard-test-cosmiq-phase")
 
 # %% [markdown]
 # The full explanation: [identityoperator.com/en/quantum-algorithms/hadamard-test](https://identityoperator.com/en/quantum-algorithms/hadamard-test)

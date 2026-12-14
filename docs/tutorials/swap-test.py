@@ -69,5 +69,10 @@ for device, noise in [("cosmiq-ref-1-ideal", False), ("cosmiq-ref-1", True)]:
             f"(exact {math.cos(b / 2) ** 2:.3f})"
         )
 
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.chart("swap-test", "swap-test-cosmiq-noise")
+
 # %% [markdown]
 # The full explanation: [identityoperator.com/en/quantum-algorithms/swap-test](https://identityoperator.com/en/quantum-algorithms/swap-test)

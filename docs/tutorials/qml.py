@@ -112,5 +112,15 @@ print(f"Trained Omega: {layer.omega().item():.3f} rad/us")
 print(f"Train accuracy: {train_acc:.3f}")
 print(f"Test accuracy: {test_acc:.3f}")
 
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.schedule(layer(X_train[:1]))
+
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.chart("qml", "qml-cosmiq-loss")
+
 # %% [markdown]
 # The full explanation: [identityoperator.com/en/quantum-algorithms/qml](https://identityoperator.com/en/quantum-algorithms/qml)

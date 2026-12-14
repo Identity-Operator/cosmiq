@@ -56,6 +56,11 @@ for _ in range(rounds):
     diffusion(qc)
 qc.measure_all()
 
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.circuit("grover")
+
 # %% [markdown]
 # ## Place the atoms
 #
@@ -66,6 +71,11 @@ qc.measure_all()
 # every pair is close enough for a CZ gate, so no SWAPs are needed.
 register = cq.Register.from_coordinates([[0.0, 0.0], [5.0, 0.0], [2.5, 4.33]])
 print(f"Atoms: {len(register)}")
+
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.register(register)
 
 # %% [markdown]
 # ## Compile to native gates
@@ -93,6 +103,11 @@ for device, noise in [("cosmiq-ref-1-ideal", False), ("cosmiq-ref-1", True)]:
     top = sorted(counts.items(), key=lambda kv: -kv[1])[:3]
     print(f"{label} emulator, top results: {top}")
     print(f"P({MARKED}) on the {label} emulator: {counts.get(MARKED, 0) / 1024:.3f}")
+
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.chart("grover", "grover-cosmiq-noise")
 
 # %% [markdown]
 # The full explanation: [identityoperator.com/en/quantum-algorithms/grover](https://identityoperator.com/en/quantum-algorithms/grover)

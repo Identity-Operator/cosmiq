@@ -35,6 +35,11 @@ for q in range(n):
 qc.append(QFTGate(n).inverse(), range(n))  # phases -> the number j
 qc.measure_all()
 
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.circuit("quantum-fourier-transform")
+
 # %% [markdown]
 # ## Atoms and compilation
 #
@@ -47,6 +52,11 @@ native = transpile(
     qc, target=target("cosmiq-ref-1", register), optimization_level=2, seed_transpiler=7
 )
 print(f"Native gates: {dict(native.count_ops())}")
+
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.register(register)
 
 # %% [markdown]
 # ## Ideal versus noisy

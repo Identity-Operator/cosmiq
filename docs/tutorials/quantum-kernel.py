@@ -30,6 +30,11 @@ feature_map = iqp.zz_map(register, reps=2)  # Qiskit's zz_feature_map, one featu
 print(f"Features per point: {feature_map.num_features}")
 print(f"Native gates per feature map: {dict(feature_map.transpiled.count_ops())}")
 
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.register(register)
+
 # %% [markdown]
 # - The exact kernel: `iqp.kernel` from the simulator's states.
 # - Estimated from shots: the same call with `shots=`, the fraction of all-zero outcomes.
@@ -82,6 +87,11 @@ print("entry    exact  ideal 2000 shots  noisy 2000 shots")
 for (i, j), result in zip(pairs, results, strict=True):
     noisy = result.data.meas.get_int_counts().get(0, 0) / 2000
     print(f"K[{i},{j}]   {exact[i, j]:.3f}  {ideal[i, j]:.3f}             {noisy:.3f}")
+
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.chart("quantum-kernel", "quantum-kernel-cosmiq-noise")
 
 # %% [markdown]
 # The full explanation: [identityoperator.com/en/quantum-algorithms/quantum-kernel](https://identityoperator.com/en/quantum-algorithms/quantum-kernel)

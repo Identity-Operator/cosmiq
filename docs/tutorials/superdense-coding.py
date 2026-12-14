@@ -54,6 +54,11 @@ natives = [
 ]
 print(f"Native gates for message 11: {dict(natives[3].count_ops())}")
 
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.register(register)
+
 # %% [markdown]
 # - Four messages in one job: one sampler call returns one result per message.
 # - Ideal versus noisy: the same four circuits on both emulators.
@@ -69,6 +74,11 @@ for device, noise in [("cosmiq-ref-1-ideal", False), ("cosmiq-ref-1", True)]:
         right += counts.get(message, 0)
         print(f"{label}: sent {message}, decoded {dict(sorted(counts.items()))}")
     print(f"Share decoded correctly, {label}: {right / (4 * 1024):.3f}")
+
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.chart("superdense-coding", "superdense-coding-cosmiq-noise")
 
 # %% [markdown]
 # The full explanation: [identityoperator.com/en/quantum-algorithms/superdense-coding](https://identityoperator.com/en/quantum-algorithms/superdense-coding)

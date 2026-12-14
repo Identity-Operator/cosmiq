@@ -54,6 +54,11 @@ qc.barrier()
 qc.append(QFTGate(t).inverse(), range(t))
 qc.measure(range(t), range(t))
 
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.circuit("quantum-counting")
+
 # %% [markdown]
 # ## The atoms
 #
@@ -67,6 +72,11 @@ register = cq.Register.from_coordinates(
 native = transpile(
     qc, target=target("cosmiq-ref-1", register), optimization_level=2, seed_transpiler=7
 )
+
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.register(register)
 
 # %% [markdown]
 # ## From shots to a count
@@ -86,6 +96,11 @@ for device, noise in [("cosmiq-ref-1-ideal", False), ("cosmiq-ref-1", True)]:
     shares = ", ".join(f"M = {m}: {rounded[m] / 1024:.3f}" for m in sorted(rounded))
     print(f"{label}: share of shots whose estimate rounds to each M: {shares}")
     print(f"{label}: most common answer: M = {max(rounded, key=rounded.get)}")
+
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.chart("quantum-counting", "qc-cosmiq")
 
 # %% [markdown]
 # The full explanation: [identityoperator.com/en/quantum-algorithms/quantum-counting](https://identityoperator.com/en/quantum-algorithms/quantum-counting)

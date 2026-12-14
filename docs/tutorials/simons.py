@@ -51,6 +51,11 @@ qc.barrier()
 qc.h(range(n))
 qc.measure(range(n), range(n))
 
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.circuit("simons")
+
 # %% [markdown]
 # ## The atoms
 #
@@ -65,6 +70,11 @@ native = transpile(
     qc, target=target("cosmiq-ref-1", register), optimization_level=2, seed_transpiler=7
 )
 
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.register(register)
+
 # %% [markdown]
 # ## Ideal and noisy
 
@@ -78,6 +88,11 @@ for device, noise in [("cosmiq-ref-1-ideal", False), ("cosmiq-ref-1", True)]:
     print(f"{label}: shots with y . s = 0: {good:.3f}")
     print(f"{label}: four most common y: {', '.join(top)}")
     print(f"{label}: secret solved from them: {solve(top)}")
+
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.chart("simons", "simon-cosmiq")
 
 # %% [markdown]
 # The full explanation: [identityoperator.com/en/quantum-algorithms/simons](https://identityoperator.com/en/quantum-algorithms/simons)

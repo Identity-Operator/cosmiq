@@ -2,10 +2,13 @@
 tutorials and the algorithm pages, all in docs/tutorials/) is a jupytext percent script listed
 on the tutorials page, their scripts make one flat notebooks/ folder, and every guide in docs/
 is on the site. The site itself is built, its tutorials run and its links checked by
-sphinx-build (docs/conf.py's docstring)."""
+sphinx-build (docs/conf.py's docstring). The algorithm pages' figures are drawn by the website's
+io-figures bundle, from data in docs/_figures/data/."""
 
 import re
 from pathlib import Path
+
+from test_algorithms import SLUGS
 
 DOCS = Path(__file__).resolve().parent.parent / "docs"
 STEM = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}")
@@ -61,3 +64,19 @@ def test_every_guide_is_on_the_site() -> None:
     for path in sorted(DOCS.glob("*.md")):
         if path.stem not in ("index", "using"):
             assert f"\n{path.stem}\n" in using, path.name
+
+
+def test_the_figures_have_their_data_and_the_bundle_is_wired() -> None:
+    """Each algorithm page's figure data is in docs/_figures/data/<slug>.json, and conf.py loads
+    the website's bundle from _static/io-figures/ (copied there before the build): its
+    stylesheets, and io-figures.js as an ES module. The kernel finds the figures' helper in
+    docs/_ext through PYTHONPATH."""
+    data = DOCS / "_figures" / "data"
+    for slug in SLUGS:
+        assert (data / f"{slug}.json").is_file(), f"no figure data for {slug}"
+    conf = (DOCS / "conf.py").read_text(encoding="utf-8")
+    assert '("io-figures/io-figures.js", {"type": "module"})' in conf
+    assert '"io-figures/io-figures.css"' in conf
+    assert '"io-figures/katex.min.css"' in conf
+    assert 'os.environ["PYTHONPATH"]' in conf
+    assert (DOCS / "_ext" / "cosmiq_figures.py").is_file()

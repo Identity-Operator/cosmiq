@@ -39,6 +39,11 @@ X_train, y_train, X_test, y_test = X[:16], y[:16], X[16:], y[16:]
 register = cq.Register.from_coordinates([[0.0, 0.0], [5.0, 0.0]])
 feature_map = iqp.zz_map(register, reps=2)
 
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.register(register)
+
 
 # %% [markdown]
 # - Two kernels: exact from the simulator's states, and estimated from shots (for the training
@@ -80,6 +85,11 @@ for label, (K_train, K_test) in kernels.items():
     )
     print(f"{label} f(x) on the test points: {np.round(f, 2).tolist()}")
 print(f"Test labels: {y_test.tolist()}")
+
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.chart("quantum-svm", "quantum-svm-cosmiq-decision")
 
 # %% [markdown]
 # The full explanation: [identityoperator.com/en/quantum-algorithms/quantum-svm](https://identityoperator.com/en/quantum-algorithms/quantum-svm)

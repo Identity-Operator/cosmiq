@@ -36,6 +36,11 @@ for q, bit in enumerate(reversed(HIDDEN)):
 qc.h(range(n))
 qc.measure(range(n), range(n))
 
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.circuit("bernstein-vazirani")
+
 # %% [markdown]
 # ## A star of atoms
 #
@@ -47,6 +52,11 @@ qc.measure(range(n), range(n))
 # every input is 5 um from the answer atom, inside the CZ range.
 ring = [[5 * math.cos(2 * math.pi * k / n), 5 * math.sin(2 * math.pi * k / n)] for k in range(n)]
 register = cq.Register.from_coordinates([*ring, [0.0, 0.0]])
+
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.register(register)
 
 # %% [markdown]
 # ## Compile and run with noise
@@ -69,6 +79,16 @@ print(f"Shots giving exactly the secret: {counts.get(HIDDEN, 0)} of 1024")
 for q in range(n):
     ones = sum(c for bits, c in counts.items() if bits[n - 1 - q] == "1")
     print(f"qubit {q}: reads 1 in {ones / 1024:.3f} of shots (secret bit {HIDDEN[n - 1 - q]})")
+
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.counts("bernstein-vazirani")
+
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.chart("bernstein-vazirani", "bv-cosmiq-bits")
 
 # %% [markdown]
 # The full explanation: [identityoperator.com/en/quantum-algorithms/bernstein-vazirani](https://identityoperator.com/en/quantum-algorithms/bernstein-vazirani)

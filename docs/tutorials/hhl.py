@@ -45,6 +45,11 @@ qc.compose(qpe.inverse(), inplace=True)
 qc.measure(anc[0], out[1])  # out reads (anc, b)
 qc.measure(b[0], out[0])
 
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.circuit("hhl")
+
 # %% [markdown]
 # ## The atoms
 
@@ -55,6 +60,11 @@ register = cq.Register.from_coordinates([[2.5, 4.33], [0.0, 0.0], [5.0, 0.0], [2
 native = transpile(
     qc, target=target("cosmiq-ref-1", register), optimization_level=2, seed_transpiler=7
 )
+
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.register(register)
 
 # %% [markdown]
 # - Post-selection: only shots where the ancilla reads 1 hold the solution.
@@ -73,6 +83,11 @@ for device, noise in [("cosmiq-ref-1-ideal", False), ("cosmiq-ref-1", True)]:
         f"{label}: P(anc = 1) = {n_kept / 1024:.3f}, "
         f"P(x = 0 | anc = 1) = {kept.get('0', 0) / n_kept:.3f}"
     )
+
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.chart("hhl", "hhl-cosmiq")
 
 # %% [markdown]
 # The full explanation: [identityoperator.com/en/quantum-algorithms/hhl](https://identityoperator.com/en/quantum-algorithms/hhl)

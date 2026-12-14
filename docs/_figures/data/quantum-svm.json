@@ -1,0 +1,127 @@
+{
+ "slug": "quantum-svm",
+ "filename": "quantum_svm_cosmiq.py",
+ "circuit": null,
+ "counts": null,
+ "shots": null,
+ "charts": [
+  {
+   "id": "quantum-svm-cosmiq-decision",
+   "chart": {
+    "title": "Decision values of the 12 test points",
+    "caption": "Bars above zero are predicted class 1. The 500-shot kernel moves every value, one almost to zero, but in this run no point changes class.",
+    "kind": "bar",
+    "xLabel": "Test point",
+    "yLabel": "$f(x)$",
+    "series": [
+     {
+      "name": "Exact kernel",
+      "points": [
+       {
+        "x": "1",
+        "y": 1.37
+       },
+       {
+        "x": "2",
+        "y": -2.95
+       },
+       {
+        "x": "3",
+        "y": 1.62
+       },
+       {
+        "x": "4",
+        "y": -1.35
+       },
+       {
+        "x": "5",
+        "y": -0.08
+       },
+       {
+        "x": "6",
+        "y": 1.07
+       },
+       {
+        "x": "7",
+        "y": -2.74
+       },
+       {
+        "x": "8",
+        "y": 1.5
+       },
+       {
+        "x": "9",
+        "y": 0.67
+       },
+       {
+        "x": "10",
+        "y": -1.67
+       },
+       {
+        "x": "11",
+        "y": 1.51
+       },
+       {
+        "x": "12",
+        "y": -1.05
+       }
+      ]
+     },
+     {
+      "name": "Kernel from 500 shots per entry",
+      "points": [
+       {
+        "x": "1",
+        "y": 1.14
+       },
+       {
+        "x": "2",
+        "y": -3.46
+       },
+       {
+        "x": "3",
+        "y": 0.75
+       },
+       {
+        "x": "4",
+        "y": -1.48
+       },
+       {
+        "x": "5",
+        "y": -0.51
+       },
+       {
+        "x": "6",
+        "y": 0.14
+       },
+       {
+        "x": "7",
+        "y": -3.31
+       },
+       {
+        "x": "8",
+        "y": 1.49
+       },
+       {
+        "x": "9",
+        "y": 0.39
+       },
+       {
+        "x": "10",
+        "y": -2.29
+       },
+       {
+        "x": "11",
+        "y": 1.63
+       },
+       {
+        "x": "12",
+        "y": -1.4
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

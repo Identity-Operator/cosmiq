@@ -59,6 +59,11 @@ tgt = target("cosmiq-ref-1", register)
 native = transpile(qc, target=tgt, optimization_level=2, seed_transpiler=7)
 C_native = C.apply_layout(native.layout)
 
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.register(register)
+
 # %% [markdown]
 # ## One call for the whole landscape
 #
@@ -98,6 +103,11 @@ for device, noise in [("cosmiq-ref-1-ideal", False), ("cosmiq-ref-1", True)]:
     print(f"{label} emulator, top results: {top}")
     print(f"Average cut, {label}: {mean_cut:.3f}")
     print(f"P(maximum cut 4), {label}: {p_max:.3f}")
+
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.chart("quantum-approximate-optimization", "qaoa-cosmiq-samples")
 
 # %% [markdown]
 # The full explanation: [identityoperator.com/en/quantum-algorithms/quantum-approximate-optimization](https://identityoperator.com/en/quantum-algorithms/quantum-approximate-optimization)

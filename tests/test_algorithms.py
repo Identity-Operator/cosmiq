@@ -4,8 +4,14 @@ share the Tutorials section with the getting-started tutorials (docs/tutorials/0
 tests/test_tutorials.py runs in their quick mode).
 
 - Each page runs in full as a script, one case per page, in a fresh interpreter, warnings as
-  errors, as test_tutorials.py runs the tutorials (the docs build runs them again). A page whose
-  requirement (an extra, or scikit-learn from the examples group) isn't installed is skipped.
+  errors, as test_tutorials.py runs the tutorials (the docs build runs them again). It runs
+  without its docs-only cells (`code_of`), as users get it, so this needs neither the figures'
+  helper (docs/_ext/cosmiq_figures.py) nor the website's bundle. A page whose requirement (an
+  extra, or scikit-learn from the examples group) isn't installed is skipped.
+- Each figure cell (tagged "docs-only") ends with one call of the figures' helper,
+  `fig.<kind>(...)`, read from its text, not run; the website's circuits, counts and charts in
+  docs/_figures/data/<slug>.json are each on their page exactly once. The downloads drop the
+  docs-only cells with the helper's `strip_docs_only`.
 - Each page starts with its title, is listed on docs/tutorials/index.md, and its code is the
   website's: the page's code (`code_of`) equals tests/data/algorithms/<slug>.py, a copy of the
   website's script, byte for byte. A cell tagged "docs-only" (a docs figure) isn't the
@@ -14,7 +20,12 @@ tests/test_tutorials.py runs in their quick mode).
   script in docs/tutorials/ is a getting-started tutorial or one of them.
 """
 
+import ast
+import importlib.util
+import json
 import re
+import types
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -59,6 +70,12 @@ SCRIPTS = [PAGES / f"{slug}.py" for slug in sorted(SLUGS)]
 DOCS_ONLY = re.compile(r'\btags=\[[^\]]*"docs-only"')
 """A cell marker's tags that include "docs-only": the cell is the docs' own (a figure), not the
 website's code."""
+FIGURE_DATA = ROOT / "docs" / "_figures" / "data"
+"""The website's circuits, counts and charts for each page: docs/_figures/data/<slug>.json."""
+HELPER = ROOT / "docs" / "_ext" / "cosmiq_figures.py"
+"""The figures' helper (docs-only): imported here by its path, for its pure parts."""
+KINDS = ("circuit", "counts", "chart", "register", "schedule")
+"""The helper's figure functions, `fig.<kind>(...)` in a figure cell."""
 
 
 def code_of(page: str) -> str:
@@ -108,7 +125,7 @@ def cases() -> list[object]:
 
 @pytest.mark.parametrize("path", cases())
 def test_the_page_runs_in_full(path: Path, tmp_path: Path) -> None:
-    code = path.read_text(encoding="utf-8")
+    code = code_of(path.read_text(encoding="utf-8"))  # without its docs-only cells
     skip_if_missing(path, code)
     result = run(code, tmp_path, quick=False)
     assert result.returncode == 0, result.stderr
@@ -161,3 +178,164 @@ def test_code_of_drops_the_markers_and_markdown_and_keeps_the_code() -> None:
     docs_only = '# %%\nx = 1\n\n# %% tags=["docs-only"]\ny = 2\n\n\nz = 3\n\n# %%\nw = 4\n'
     assert code_of(docs_only) == "x = 1\n\n\nw = 4\n"
     assert code_of('# %%\nx = 1\n\n# %% tags=["remove-input"]\ny = 2\n') == "x = 1\n\ny = 2\n"
+
+
+# -- The figures --------------------------------------------------------------------------------
+
+
+def helper() -> types.ModuleType:
+    """docs/_ext/cosmiq_figures.py, by its path (docs/_ext isn't a package). Importing it needs
+    neither cosmiq's heavy parts nor the website's bundle: register and schedule import cosmiq
+    when called."""
+    spec = importlib.util.spec_from_file_location("cosmiq_figures", HELPER)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def figure_cells(page: str) -> list[tuple[str, str]]:
+    """Each docs-only cell of a page: its marker line and its code."""
+    cells: list[tuple[str, str]] = []
+    marker, lines = None, []
+    for line in [*page.splitlines(), "# %% end"]:
+        if line.startswith("# %%"):
+            if marker is not None and DOCS_ONLY.search(marker[4:]):
+                cells.append((marker, "\n".join(lines) + "\n"))
+            marker, lines = line, []
+        else:
+            lines.append(line)
+    return cells
+
+
+def figure_call(code: str) -> tuple[str, list[object]]:
+    """A figure cell's figure: its last statement, `fig.<kind>(...)`, as the kind and its
+    arguments (each literal's value, None for any other expression)."""
+    body = ast.parse(code).body
+    assert body, "an empty figure cell"
+    last = body[-1]
+    ends = "a figure cell ends with its fig.<kind>(...) call, so the cell shows it"
+    assert isinstance(last, ast.Expr), ends
+    assert isinstance(last.value, ast.Call), ends
+    func = last.value.func
+    assert isinstance(func, ast.Attribute), ast.unparse(last)
+    assert isinstance(func.value, ast.Name), ast.unparse(last)
+    assert func.value.id == "fig", ast.unparse(last)
+    assert func.attr in KINDS, ast.unparse(last)
+    args = [arg.value if isinstance(arg, ast.Constant) else None for arg in last.value.args]
+    return func.attr, args
+
+
+@pytest.mark.parametrize("path", SCRIPTS, ids=[path.stem for path in SCRIPTS])
+def test_the_figures_name_the_websites_data(path: Path) -> None:
+    """Every figure cell imports the helper as `fig` and ends with one `fig.<kind>(...)` call;
+    circuit, counts and chart name this page's slug and a chart id its data has. Each circuit,
+    counts and chart in the page's data is on the page exactly once (registers and schedules
+    are the page's own objects)."""
+    data = json.loads((FIGURE_DATA / f"{path.stem}.json").read_text(encoding="utf-8"))
+    offered = Counter({("chart", item["id"]): 1 for item in data["charts"]})
+    if data["circuit"] is not None:
+        offered["circuit", None] = 1
+    if data["counts"] is not None:
+        offered["counts", None] = 1
+    placed: Counter[tuple[str, object]] = Counter()
+    for marker, code in figure_cells(path.read_text(encoding="utf-8")):
+        assert '"remove-input"' in marker, f"{marker!r}: a figure shows no code"
+        assert "import cosmiq_figures as fig" in code.splitlines(), code
+        kind, args = figure_call(code)
+        if kind in ("circuit", "counts", "chart"):
+            assert args[:1] == [path.stem], f"fig.{kind}{tuple(args)} on {path.name}"
+        if kind == "chart":
+            assert len(args) == 2, f"fig.chart{tuple(args)}: a slug and a chart id"
+            placed["chart", args[1]] += 1
+        elif kind in ("circuit", "counts"):
+            assert len(args) == 1, f"fig.{kind}{tuple(args)}: the slug only"
+            placed[kind, None] += 1
+    assert placed == offered, f"{path.name}: placed {dict(placed)}, the data has {dict(offered)}"
+
+
+def test_every_figure_data_file_is_a_page() -> None:
+    assert sorted(path.stem for path in FIGURE_DATA.glob("*.json")) == sorted(SLUGS)
+    for slug in SLUGS:
+        data = json.loads((FIGURE_DATA / f"{slug}.json").read_text(encoding="utf-8"))
+        assert data["slug"] == slug
+        assert {"circuit", "counts", "shots", "charts"} <= set(data), slug
+
+
+def test_figure_cells_are_read_from_the_text() -> None:
+    page = (
+        "# %% [markdown]\n# # Title\n\n# %%\nx = 1\n\n"
+        '# %% tags=["docs-only", "remove-input"]\nimport cosmiq_figures as fig\n\n'
+        'fig.chart("grover", "grover-cosmiq-noise")\n\n'
+        '# %% tags=["remove-input"]\ny = 2\n\n'
+        '# %% tags=["docs-only", "remove-input"]\nimport cosmiq_figures as fig\n\n'
+        "fig.register(register)\n"
+    )
+    cells = figure_cells(page)
+    assert [figure_call(code) for _, code in cells] == [
+        ("chart", ["grover", "grover-cosmiq-noise"]),
+        ("register", [None]),
+    ]
+    with pytest.raises(AssertionError):
+        figure_call("import cosmiq_figures as fig\n\nshown = fig.circuit('grover')\n")
+    with pytest.raises(AssertionError):
+        figure_call("print('not a figure')\n")
+
+
+def test_the_downloads_drop_the_docs_only_cells_and_keep_the_rest() -> None:
+    strip = helper().strip_docs_only
+    page = (
+        "# %% [markdown]\n# # Title\n\n"
+        "# %%\nx = 1\n\n"
+        '# %% tags=["docs-only", "remove-input"]\nimport cosmiq_figures as fig\n\n'
+        'fig.circuit("grover")\n\n\n'
+        "# %%\ndef f() -> int:\n    return 2\n\n\n"
+        '# %% tags=["remove-input"]\ny = f()\n\n'
+        "# %% [markdown]\n# The full explanation.\n\n"
+        '# %% tags=["docs-only"]\nimport cosmiq_figures as fig\n\nfig.counts("shor")\n'
+    )
+    assert strip(page) == (
+        "# %% [markdown]\n# # Title\n\n"
+        "# %%\nx = 1\n\n\n"  # the dropped cell's two blank lines, which ruff gives a def
+        "# %%\ndef f() -> int:\n    return 2\n\n\n"
+        '# %% tags=["remove-input"]\ny = f()\n\n'
+        "# %% [markdown]\n# The full explanation.\n"
+    )
+    assert strip(strip(page)) == strip(page)
+    plain = "# %% [markdown]\n# # Title\n\n# %%\nx = 1\n"
+    assert strip(plain) == plain
+    for path in sorted(PAGES.glob("*.py")):  # every page, the tutorials unchanged
+        text = path.read_text(encoding="utf-8")
+        stripped = strip(text)
+        assert not any(DOCS_ONLY.search(line) for line in stripped.splitlines()), path.name
+        if not figure_cells(text):
+            assert stripped == text, path.name
+        if path.stem in SLUGS:
+            assert code_of(stripped) == code_of(text), path.name
+
+
+def test_a_figure_is_the_contract_div_with_escaped_json() -> None:
+    fig = helper()
+    payload = {"title": "a </script> in text", "values": [1, 2.5], "unit": "µs"}
+    shown = fig.Figure("chart", fig.compact(payload))._repr_html_()
+    head = '<div class="io-fig" data-kind="chart"><script type="application/json">'
+    assert shown.startswith(head)
+    assert shown.endswith("</script></div>")
+    text = shown[len(head) : -len("</script></div>")]
+    assert "</" not in text
+    assert "<\\/script>" in text
+    assert " " not in text.replace("a <\\/script> in text", "")  # compact separators
+    assert json.loads(text) == payload  # "<\/" is JSON's own escape for "/"
+    qasm = 'OPENQASM 2.0;\ninclude "qelib1.inc";\nqreg q[1];\n'
+    assert fig.html("circuit", qasm).count(qasm) == 1  # a circuit is its QASM, as text
+    with pytest.raises(ValueError, match="no figure kind"):
+        fig.Figure("image", "{}")
+    with pytest.raises(ValueError, match="no circuit"):
+        fig.circuit("deutsch-jozsa")
+    with pytest.raises(ValueError, match="no counts"):
+        fig.counts("grover")
+    with pytest.raises(KeyError, match="no chart"):
+        fig.chart("grover", "not-a-chart")
+    assert fig.chart("grover", "grover-cosmiq-noise").kind == "chart"
+    assert json.loads(fig.counts("shor").text)["shots"] == 1024

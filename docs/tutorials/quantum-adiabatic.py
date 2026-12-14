@@ -52,6 +52,15 @@ def sweep(duration):
     ).to_target("cosmiq-ref-1")  # checked against the device's limits now
 
 
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.schedule(
+    sweep(5.0),
+    annotations={"start": "all g is the ground state", "end": "r g r is the ground state"},
+)
+
+
 # %% [markdown]
 # ## Ideal runs over durations
 #
@@ -64,6 +73,11 @@ for duration in [0.8, 1.0, 1.4, 2.0, 3.0, 4.0, 5.0]:
     result = emulator.run(sweep(duration)(), observables=[target_state])
     p = float(result.expectations["projector"][0])
     print(f"sweep {duration:.1f} us  P(rgr) = {p:.4f}")
+
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.chart("quantum-adiabatic", "adiabatic-cosmiq-duration")
 
 # %% [markdown]
 # ## Read it like the device

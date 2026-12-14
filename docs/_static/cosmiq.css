@@ -2161,14 +2161,14 @@ html body a.headerlink { display: none !important; }
   color: var(--io-fg) !important;
 }
 .bd-article .io-page-actions a.cosmiq-run-studio {
-  background: var(--io-primary);
-  border-color: var(--io-primary);
+  background: var(--io-brand);
+  border-color: var(--io-brand);
   color: #fff !important;
   font-weight: 600;
 }
 .bd-article .io-page-actions a.cosmiq-run-studio:hover {
-  background: var(--io-primary-light);
-  border-color: var(--io-primary-light);
+  background: var(--io-brand-light);
+  border-color: var(--io-brand-light);
   color: #fff !important;
 }
 .bd-article .io-page-actions a::before {
@@ -2206,12 +2206,12 @@ html body a.headerlink { display: none !important; }
   color: var(--io-fg) !important;
 }
 .bd-article .io-page-actions a.cosmiq-run-studio {
-  border-color: var(--io-primary);
+  border-color: var(--io-brand);
   color: #fff !important;
   font-weight: 600;
 }
 .bd-article .io-page-actions a.cosmiq-run-studio:hover {
-  border-color: var(--io-primary-light);
+  border-color: var(--io-brand-light);
   color: #fff !important;
 }
 /* The right column no longer carries the edit link (the script moves it); hide the empty holder. */

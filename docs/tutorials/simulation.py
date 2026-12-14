@@ -56,6 +56,11 @@ def pulse(register, duration):
     ).to_target("cosmiq-ref-1")  # checked against the device's limits
 
 
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.schedule(pulse(registers["2 atoms"], 0.40))
+
 # %% [markdown]
 # ## Populations and correlations
 #
@@ -112,6 +117,11 @@ for name in registers:
     ]
     best = factors[int(np.argmin(misfit))]
     print(f"Speed-up, {name}, against sqrt(N) {np.sqrt(int(name[0])):.3f} = {best:.3f}")
+
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.chart("simulation", "simulation-blockade")
 
 # %% [markdown]
 # The full explanation: [identityoperator.com/en/quantum-algorithms/simulation](https://identityoperator.com/en/quantum-algorithms/simulation)

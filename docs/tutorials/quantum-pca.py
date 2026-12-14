@@ -68,6 +68,11 @@ qc.h(feature[0])  # read the feature qubit in the X basis
 qc.measure(feature[0], meas[0])
 qc.measure(clock, meas[1:])
 
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.circuit("quantum-pca")
+
 # %% [markdown]
 # ## The atoms
 #
@@ -82,6 +87,11 @@ register = cq.Register.from_coordinates(
 native = transpile(
     qc, target=target("cosmiq-ref-1", register), optimization_level=2, seed_transpiler=7
 )
+
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.register(register)
 
 # %% [markdown]
 # ## Reading the result
@@ -102,6 +112,11 @@ for device, noise in [("cosmiq-ref-1-ideal", False), ("cosmiq-ref-1", True)]:
         )
     other = 1 - sum(counts.get(k + f, 0) for k in ["1001", "0001"] for f in "01") / 512
     print(f"{label}: all other outcomes: {other:.3f}")
+
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.chart("quantum-pca", "qpca-cosmiq")
 
 # %% [markdown]
 # The full explanation: [identityoperator.com/en/quantum-algorithms/quantum-pca](https://identityoperator.com/en/quantum-algorithms/quantum-pca)

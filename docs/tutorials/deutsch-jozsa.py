@@ -61,6 +61,11 @@ native = transpile(circuits, target=dev_target, optimization_level=2, seed_trans
 sampler = SamplerV2(device="cosmiq-ref-1", register=register, noise=True, seed=7)
 results = sampler.run(native, shots=1024).result()
 
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.register(register)
+
 # %% [markdown]
 # ## Decide
 #

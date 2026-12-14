@@ -76,6 +76,11 @@ qc.append(QFTGate(t).inverse(), range(t))  # turn the period into a phase readou
 qc.barrier()
 qc.measure(range(t), range(t))
 
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.circuit("shor")
+
 # %% [markdown]
 # ## Atoms and compilation
 
@@ -88,6 +93,11 @@ native = transpile(
 )
 print(f"Native circuit: {dict(native.count_ops())}, depth {native.depth()}")
 
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.register(register)
+
 # %% [markdown]
 # ## Run with noise
 
@@ -95,6 +105,11 @@ print(f"Native circuit: {dict(native.count_ops())}, depth {native.depth()}")
 sampler = SamplerV2(device="cosmiq-ref-1", register=register, noise=True, seed=7)
 counts = sampler.run([native], shots=1024).result()[0].data.c.get_counts()
 print("Counting register (m), noisy shots:", dict(sorted(counts.items())))
+
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.counts("shor")
 
 
 # %% [markdown]

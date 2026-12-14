@@ -43,6 +43,11 @@ qc.barrier()
 qc.ry(-THETA, 2)  # the check: undo the preparation, so a perfect copy gives 0
 qc.measure_all()
 
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.circuit("quantum-teleportation")
+
 # %% [markdown]
 # ## Compile and run, ideal then noisy
 
@@ -62,6 +67,16 @@ for device, noise in [("cosmiq-ref-1-ideal", False), ("cosmiq-ref-1", True)]:
     bob_zero = sum(count for bits, count in counts.items() if bits[0] == "0")
     print(f"{label} emulator counts: {dict(sorted(counts.items()))}")
     print(f"Share of shots where Bob's check reads 0, {label}: {bob_zero / 1024:.3f}")
+
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.register(register)
+
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.chart("quantum-teleportation", "quantum-teleportation-cosmiq-noise")
 
 # %% [markdown]
 # The full explanation: [identityoperator.com/en/quantum-algorithms/quantum-teleportation](https://identityoperator.com/en/quantum-algorithms/quantum-teleportation)

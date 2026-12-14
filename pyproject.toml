@@ -168,7 +168,7 @@ select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "PT", "S", "N"]
 # S603/S607: the repository checks call git.
 # N803/N806: the algorithm pages (in docs/tutorials/) and their website copies keep the maths'
 # names (X, K).
-per-file-ignores = { "tests/**" = ["S101"], "tests_upstream/**" = ["S101"], "docs/tutorials/**" = ["N803", "N806", "S101"], "tests/data/algorithms/**" = ["N803", "N806", "S101"], "tools/**" = ["S603", "S607"] }
+per-file-ignores = { "tests/**" = ["S101"], "tests_upstream/**" = ["S101"], "docs/tutorials/**" = ["E402", "N803", "N806", "S101"], "tests/data/algorithms/**" = ["N803", "N806", "S101"], "tools/**" = ["S603", "S607"] }
 
 [tool.mypy]
 strict = true

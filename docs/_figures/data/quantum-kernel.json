@@ -1,0 +1,156 @@
+{
+ "slug": "quantum-kernel",
+ "filename": "quantum_kernel_cosmiq.py",
+ "circuit": null,
+ "counts": null,
+ "shots": null,
+ "charts": [
+  {
+   "id": "quantum-kernel-cosmiq-noise",
+   "chart": {
+    "title": "Kernel entries: exact, from shots, and with noise",
+    "caption": "Shots alone barely move the values. The noise model lowers the diagonal (which should be 1) and lifts small entries, squeezing the kernel towards a constant.",
+    "kind": "bar",
+    "xLabel": "Kernel entry",
+    "yLabel": "$K$",
+    "series": [
+     {
+      "name": "Exact",
+      "points": [
+       {
+        "x": "K[0,0]",
+        "y": 1
+       },
+       {
+        "x": "K[0,1]",
+        "y": 0.772
+       },
+       {
+        "x": "K[0,2]",
+        "y": 0.086
+       },
+       {
+        "x": "K[0,3]",
+        "y": 0.022
+       },
+       {
+        "x": "K[1,1]",
+        "y": 1
+       },
+       {
+        "x": "K[1,2]",
+        "y": 0.054
+       },
+       {
+        "x": "K[1,3]",
+        "y": 0.049
+       },
+       {
+        "x": "K[2,2]",
+        "y": 1
+       },
+       {
+        "x": "K[2,3]",
+        "y": 0.315
+       },
+       {
+        "x": "K[3,3]",
+        "y": 1
+       }
+      ]
+     },
+     {
+      "name": "Ideal emulator, 2000 shots",
+      "points": [
+       {
+        "x": "K[0,0]",
+        "y": 1
+       },
+       {
+        "x": "K[0,1]",
+        "y": 0.77
+       },
+       {
+        "x": "K[0,2]",
+        "y": 0.095
+       },
+       {
+        "x": "K[0,3]",
+        "y": 0.019
+       },
+       {
+        "x": "K[1,1]",
+        "y": 1
+       },
+       {
+        "x": "K[1,2]",
+        "y": 0.059
+       },
+       {
+        "x": "K[1,3]",
+        "y": 0.056
+       },
+       {
+        "x": "K[2,2]",
+        "y": 1
+       },
+       {
+        "x": "K[2,3]",
+        "y": 0.314
+       },
+       {
+        "x": "K[3,3]",
+        "y": 1
+       }
+      ]
+     },
+     {
+      "name": "Noisy emulator, 2000 shots",
+      "points": [
+       {
+        "x": "K[0,0]",
+        "y": 0.736
+       },
+       {
+        "x": "K[0,1]",
+        "y": 0.581
+       },
+       {
+        "x": "K[0,2]",
+        "y": 0.117
+       },
+       {
+        "x": "K[0,3]",
+        "y": 0.068
+       },
+       {
+        "x": "K[1,1]",
+        "y": 0.733
+       },
+       {
+        "x": "K[1,2]",
+        "y": 0.091
+       },
+       {
+        "x": "K[1,3]",
+        "y": 0.081
+       },
+       {
+        "x": "K[2,2]",
+        "y": 0.766
+       },
+       {
+        "x": "K[2,3]",
+        "y": 0.258
+       },
+       {
+        "x": "K[3,3]",
+        "y": 0.741
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

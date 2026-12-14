@@ -64,6 +64,11 @@ native = transpile(
 )
 H_native = H.apply_layout(native.layout)  # the observable follows the compiled qubits
 
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.register(register)
+
 # %% [markdown]
 # ## Energies in one call
 #
@@ -93,6 +98,11 @@ for step in range(16):
     gradient = (e_plus - e_minus) / 2
     print(f"step {step:2d}  t = {t:+.4f}  energy = {e_now:.6f} Ha")
     t -= learning_rate * gradient
+
+# %% tags=["docs-only", "remove-input"]
+import cosmiq_figures as fig
+
+fig.chart("variational", "variational-cosmiq-steps")
 
 # %% [markdown]
 # ## Check, then add noise
