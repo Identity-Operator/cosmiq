@@ -73,8 +73,6 @@ Made by [Identity Quantum Computing](https://identityoperator.com).
 get-started/index
 using
 tutorials/index
-algorithms/index
-claims/index
 api/index
 release/index
 project/index

@@ -1,20 +1,19 @@
 """Sphinx configuration for cosmiq's docs site, docs.identityoperator.com/cosmiq.
 
-Build it (the docs group, every extra, warnings as errors; the tutorials and the algorithm pages
-run at each build):
+Build it (the docs group, every extra, warnings as errors; the tutorials run at each build):
 
     uv sync --extra pennylane --extra qiskit --extra qec --group docs
     uv run sphinx-build -W --keep-going -b html -d docs/_build/doctrees docs docs/_build/html
     uv run python docs/_ext/check_links.py docs/_build/html
 
 The site's sources are docs/*.md (used as they are), the pages written for the site, and the
-runnable scripts: the tutorials in docs/tutorials/ and the algorithm pages in docs/algorithms/.
+tutorial scripts in docs/tutorials/.
 
 The site is one version, the current release's, at docs.identityoperator.com/cosmiq/: no version
 menu and no older copies.
 
 Environment: COSMIQ_DOCS_BASEURL is the site's address, and COSMIQ_DOCS_EXECUTE myst-nb's
-execution mode ("force", the default, runs every tutorial and algorithm page).
+execution mode ("force", the default, runs every tutorial).
 """
 
 import os
@@ -46,7 +45,7 @@ extensions = [
 exclude_patterns = [
     "_build",
     "_ext",
-    "*.py",  # conf.py (tutorials/*.py and algorithms/*.py, a folder down, are sources)
+    "*.py",  # conf.py (the tutorials, tutorials/*.py, are sources)
     "jupyter_execute",
     "**.ipynb_checkpoints",
 ]
@@ -161,9 +160,7 @@ html_theme_options = {
     "footer_start": ["cosmiq-footer"],
     "footer_center": [],
     "footer_end": [],
-    # Get started to the API reference in the header; the rest under "More", as the website's
-    # Resources menu.
-    "header_links_before_dropdown": 6,
+    "header_links_before_dropdown": 5,  # the rest under "More", as the website's Resources menu
     "use_edit_page_button": True,
     "icon_links": [
         {

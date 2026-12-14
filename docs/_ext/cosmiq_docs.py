@@ -6,9 +6,10 @@
   `:math:` role, in both parts. napoleon doesn't read an attribute's first line as a type.
 - **The API pages,** one per public module, written from api/public_api.txt before Sphinx reads
   anything, so they can't drift from the snapshot (which tests/test_public_api.py checks).
-- **Tutorials and algorithm pages** (the runnable pages), read from their jupytext percent
-  scripts, with "Open in Code Studio" first and "Open in Colab" second; the Colab copy (an
-  .ipynb) and the script are written to the build's one flat notebooks/ folder.
+- **Tutorials** (the getting-started tutorials and the algorithm pages, all in tutorials/),
+  read from their jupytext percent scripts, with "Open in Code Studio" first and "Open in Colab"
+  second; the Colab copy (an .ipynb) and the script are written to the build's one flat
+  notebooks/ folder.
 - **Generated tables:** the refusal codes (tools/refusal_table.py's rows, from the registry), the
   release notes and the deprecations (reno's notes), and api/deprecated.txt.
 """
@@ -37,10 +38,11 @@ from sphinx.util.docutils import SphinxDirective
 LOG = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[2]
 TUTORIALS = "tutorials/"
-RUNNABLE = (TUTORIALS, "algorithms/")
-"""The folders whose .py pages are runnable scripts: run buttons, notebooks and downloads."""
+FIRST_TUTORIAL = "tutorials/01_detuning_sweep"
+"""The home page's "Open in Code Studio" opens this tutorial, named rather than found by sorting:
+tutorials/ also holds the algorithm pages."""
 
-# -- Tutorials and algorithm pages ------------------------------------------------------------
+# -- Tutorials --------------------------------------------------------------------------------
 
 
 def read_tutorial(text: str, **_: Any) -> nbformat.NotebookNode:
@@ -117,20 +119,16 @@ def run_buttons(config: Any, docname: str, title: str) -> nodes.raw:
     return nodes.raw("", html, format="html")
 
 
-def is_runnable(env: Any, docname: str, folders: tuple[str, ...] = RUNNABLE) -> bool:
-    """Whether a page is a runnable script: a .py page under tutorials/ or algorithms/ (or under
-    `folders`). Each gets the run buttons, a notebook and the downloads."""
-    return docname.startswith(folders) and Path(env.doc2path(docname)).suffix == ".py"
-
-
 def is_tutorial(env: Any, docname: str) -> bool:
-    return is_runnable(env, docname, (TUTORIALS,))
+    """Whether a page is a runnable script: a .py page under tutorials/ (a getting-started
+    tutorial or an algorithm page). Each gets the run buttons, a notebook and the downloads."""
+    return docname.startswith(TUTORIALS) and Path(env.doc2path(docname)).suffix == ".py"
 
 
 def add_run_buttons(app: Sphinx, doctree: nodes.document) -> None:
     """Under each runnable page's title: Code Studio first, Colab second, then the downloads."""
     docname = app.env.docname
-    if not is_runnable(app.env, docname):
+    if not is_tutorial(app.env, docname):
         return
     section = next(iter(doctree.findall(nodes.section)), None)
     if section is None or not isinstance(section[0], nodes.title):
@@ -141,15 +139,16 @@ def add_run_buttons(app: Sphinx, doctree: nodes.document) -> None:
 
 def write_notebooks(app: Sphinx, exception: Exception | None) -> None:
     """Each runnable page's script, and its Colab copy (an install cell first), in the build's
-    notebooks/ folder. The folder is flat, for tutorials and algorithm pages alike: Code Studio
-    accepts only notebooks/<stem>.py, and Colab reads the `notebooks` branch's top level."""
+    notebooks/ folder. The folder is flat: Code Studio accepts only notebooks/<stem>.py, and
+    Colab reads the `notebooks` branch's top level. The Colab note names the script's folder
+    from its docname."""
     if exception is not None or app.builder.format != "html":
         return
     out = Path(app.outdir) / "notebooks"
     out.mkdir(parents=True, exist_ok=True)
     written: dict[str, str] = {}
     for docname in sorted(app.env.found_docs):
-        if not is_runnable(app.env, docname):
+        if not is_tutorial(app.env, docname):
             continue
         source = Path(app.env.doc2path(docname))
         if source.stem in written:
@@ -176,13 +175,14 @@ def write_notebooks(app: Sphinx, exception: Exception | None) -> None:
 
 
 class Buttons(SphinxDirective):
-    """The home page's buttons: Get started, Tutorials, and the first tutorial in Code Studio
-    (a tutorial's, never an algorithm page's)."""
+    """The home page's buttons: Get started, Tutorials, and tutorial 1 (FIRST_TUTORIAL) in Code
+    Studio. The build fails if that tutorial is gone, rather than link nowhere."""
 
     def run(self) -> list[nodes.Node]:
         up = "../" * self.env.docname.count("/")
-        first = sorted(d for d in self.env.found_docs if is_tutorial(self.env, d))
-        studio = tutorial_links(self.config, first[0], first[0])["studio"] if first else ""
+        if FIRST_TUTORIAL not in self.env.found_docs or not is_tutorial(self.env, FIRST_TUTORIAL):
+            raise ExtensionError(f"cosmiq_docs: the home page's buttons need {FIRST_TUTORIAL}.py")
+        studio = tutorial_links(self.config, FIRST_TUTORIAL, FIRST_TUTORIAL)["studio"]
         html = (
             '<div class="cosmiq-home-buttons">'
             f'<a class="cosmiq-run-studio" href="{up}get-started/index.html">Get started</a>'

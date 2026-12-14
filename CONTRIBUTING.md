@@ -27,7 +27,7 @@ tools/check_all.sh    # everything CI runs: format, lint, types, tests, coverage
   `COSMIQ_EXIT_M=1` runs them, `COSMIQ_EXIT_M=0` skips them.
 - **Types**: `mypy --strict`. **Style**: `ruff format` and `ruff check`.
 - **The docs site**: `uv sync --extra pennylane --extra qiskit --extra qec --group docs`, then
-  the commands in `docs/conf.py`'s docstring. The build runs every tutorial and algorithm page.
+  the commands in `docs/conf.py`'s docstring. The build runs every tutorial.
 
 ## Sign your commits (DCO)
 

@@ -1,8 +1,8 @@
 ---
 other:
   - |
-    The docs gained "Algorithms with cosmiq": 25 runnable pages, one for each cosmiq example in
-    Identity Quantum Computing's guide to quantum algorithms, each with Code Studio, Colab and
+    The docs' Tutorials section gained 25 runnable algorithm pages, one for each cosmiq example
+    in Identity Quantum Computing's guide to quantum algorithms, each with Code Studio, Colab and
     downloads, run in full at every docs build and by ``tests/test_algorithms.py``. A Colab copy
     now installs every requirement its page has, extras and scikit-learn alike. scikit-learn,
     which two pages use, is in a new ``examples`` dependency group, included in ``docs``; it is

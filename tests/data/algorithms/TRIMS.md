@@ -1,7 +1,7 @@
 # Trims of the five slow examples
 
 The website's versions took about 154, 120, 105, 90 and 59 s on a Mac; the target is about 30 s.
-Each change is in both copies (`docs/algorithms/<slug>.py` and `tests/data/algorithms/<slug>.py`).
+Each change is in both copies (`docs/tutorials/<slug>.py` and `tests/data/algorithms/<slug>.py`).
 Times below are estimates from reading the code, not measurements: tune them on a box.
 
 ## quantum-gan

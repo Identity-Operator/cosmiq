@@ -1,8 +1,10 @@
-"""Every tutorial, docs/tutorials/*.py, and the README's examples run as written: each in a
-fresh interpreter, warnings as errors, the tutorials in their quick mode
+"""Every getting-started tutorial, docs/tutorials/0N_*.py, and the README's examples run as
+written: each in a fresh interpreter, warnings as errors, the tutorials in their quick mode
 (COSMIQ_TUTORIAL_QUICK=1). One that imports a requirement's package (PennyLane, Qiskit,
 cosmiq.qec or scikit-learn) is skipped where that requirement isn't installed (the Intel Mac).
-tests/test_algorithms.py decides the algorithm pages' requirements with `requirements` too."""
+The algorithm pages, also in docs/tutorials/ but named by their slug, have no quick mode:
+tests/test_algorithms.py runs them in full, and decides their requirements with `requirements`
+too."""
 
 import os
 import re
@@ -14,7 +16,8 @@ import pytest
 from tools.api_snapshot import installed
 
 ROOT = Path(__file__).resolve().parent.parent
-TUTORIALS = sorted((ROOT / "docs" / "tutorials").glob("*.py"))
+TUTORIALS = sorted((ROOT / "docs" / "tutorials").glob("[0-9][0-9]_*.py"))
+"""The getting-started tutorials, 01_ to 07_: the folder's other scripts are the algorithm pages."""
 README = ROOT / "README.md"
 HAS_PENNYLANE = installed("pennylane")  # not find_spec: tests/pennylane/ would fool it
 REQUIREMENTS = {

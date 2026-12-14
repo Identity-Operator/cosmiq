@@ -1,3 +1,7 @@
+---
+orphan: true
+---
+
 # Claims and limits
 
 cosmiq claims only what its tests show, and refuses the rest by name. This section lists what
