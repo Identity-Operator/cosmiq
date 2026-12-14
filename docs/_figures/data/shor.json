@@ -3,14 +3,14 @@
  "filename": "shor_n15_cosmiq.py",
  "circuit": "OPENQASM 2.0;\ninclude \"qelib1.inc\";\nqreg q[7];\ncreg c[3];\nh q[0];\nh q[1];\nh q[2];\nx q[3];\nbarrier q[0],q[1],q[2],q[3],q[4],q[5],q[6];\nccx q[0],q[3],q[4];\nccx q[0],q[4],q[3];\nccx q[0],q[3],q[4];\ncx q[0],q[3];\nccx q[0],q[4],q[5];\nccx q[0],q[5],q[4];\nccx q[0],q[4],q[5];\ncx q[0],q[4];\nccx q[0],q[5],q[6];\nccx q[0],q[6],q[5];\nccx q[0],q[5],q[6];\ncx q[0],q[5];\ncx q[0],q[6];\nccx q[1],q[3],q[5];\nccx q[1],q[5],q[3];\nccx q[1],q[3],q[5];\nccx q[1],q[4],q[6];\nccx q[1],q[6],q[4];\nccx q[1],q[4],q[6];\nbarrier q[0],q[1],q[2],q[3],q[4],q[5],q[6];\nswap q[0],q[2];\nh q[0];\ncp(-pi/2) q[1],q[0];\nh q[1];\ncp(-pi/4) q[2],q[0];\ncp(-pi/2) q[2],q[1];\nh q[2];\nbarrier q[0],q[1],q[2],q[3],q[4],q[5],q[6];\nmeasure q[0] -> c[0];\nmeasure q[1] -> c[1];\nmeasure q[2] -> c[2];",
  "counts": {
-  "100": 210,
-  "101": 30,
-  "110": 199,
-  "111": 29,
-  "000": 242,
-  "001": 52,
-  "010": 211,
-  "011": 51
+  "100": 249,
+  "101": 44,
+  "110": 180,
+  "111": 37,
+  "000": 236,
+  "001": 35,
+  "010": 209,
+  "011": 34
  },
  "shots": 1024,
  "charts": []
