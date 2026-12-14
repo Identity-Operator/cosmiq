@@ -2528,3 +2528,10 @@ html body .io-page-bar button.secondary-toggle { margin-left: auto; }
 .bd-article span.math {
   overflow: visible !important;
 }
+
+/* Headings reached through a #section link (e.g. from "On this page") aren't highlighted: the
+   website never highlights headings. pydata's :target highlight stays on API signatures
+   (dl.py > dt.sig:target above), where it shows which function a link landed on. */
+.bd-main .bd-content .bd-article-container .bd-article :target > :is(h1, h2, h3, h4, h5, h6) {
+  background-color: transparent;
+}
