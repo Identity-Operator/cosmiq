@@ -2524,3 +2524,7 @@ html body .io-page-bar button.secondary-toggle { margin-left: auto; }
 .bd-main .bd-content .bd-article-container .bd-article :target > :is(h1, h2, h3, h4, h5, h6) {
   background-color: transparent;
 }
+
+/* Figures are their own frame: no output card, no "Output" label, in either mode. */
+.bd-article .cell_output .output:has(> .io-fig) { background: none !important; border: 0 !important; padding: 0 !important; box-shadow: none !important; overflow: visible !important; }
+.bd-article .cell_output .output:has(> .io-fig)::before { display: none !important; }
