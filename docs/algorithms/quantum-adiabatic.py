@@ -79,4 +79,29 @@ print(f"5.0 us sweep with device noise, top readouts: {list(counts.items())[:4]}
 print(f"Fraction rgr with device noise: {counts.get('rgr', 0) / 200:.3f}")
 
 # %% [markdown]
+# ## The register and the sweep
+#
+# Left, the atoms with each one's blockade radius (dashed); right, the drive of the slowest sweep.
+
+# %% tags=["docs-only", "remove-input"]
+# The docs' figure, not part of the website's script: drawn from the page's own objects.
+import matplotlib.pyplot as plt  # noqa: E402
+from matplotlib.patches import Circle  # noqa: E402
+
+C6 = cq.devices.get("cosmiq-ref-1").species.c6  # rad·µm⁶/µs
+R_BLOCKADE = (C6 / OMEGA) ** (1 / 6)  # µm: where the interaction C6/r⁶ equals the drive
+drive = sweep(5.0)().to_data().channels  # rad/µs at µs breakpoints, linear in between
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10, 4), layout="constrained")
+ax2.axhline(0.0, color="0.8", linewidth=0.8)
+ax2.plot(drive["amplitude"].times, drive["amplitude"].values[0] / MHz, label="amplitude Ω")
+ax2.plot(drive["detuning"].times, drive["detuning"].values[0] / MHz, label="detuning Δ")
+ax2.set(xlabel="t (µs)", ylabel="Ω/2π, Δ/2π (MHz)", title="The sweep")
+ax2.legend(frameon=False)
+ax1.set(xlabel="x (µm)", ylabel="y (µm)", title="The register", aspect="equal")
+for i, (x, y) in enumerate(register.positions):
+    ax1.add_patch(Circle((x, y), R_BLOCKADE, fill=False, linestyle="--", edgecolor="0.5"))
+    ax1.plot(x, y, "o", color="black")
+    ax1.annotate(str(i), (x, y), textcoords="offset points", xytext=(0, 8), ha="center")
+
+# %% [markdown]
 # The full explanation: [identityoperator.com/en/quantum-algorithms/quantum-adiabatic](https://identityoperator.com/en/quantum-algorithms/quantum-adiabatic)

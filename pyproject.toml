@@ -121,7 +121,11 @@ qec-check = ["scipy>=1.11; sys_platform != 'darwin' or platform_machine != 'x86_
 # Apache-2.0, BSD, MIT, ISC or 0BSD by their own metadata. The examples group (below) adds
 # scikit-learn, BSD-3-Clause, and its dependencies scipy, joblib, threadpoolctl and cloudpickle
 # (through joblib), each BSD-3-Clause, and narwhals, MIT: permissive, and only in these two
-# groups, never in cosmiq's own dependencies.
+# groups, never in cosmiq's own dependencies. It also adds matplotlib, for the docs' figures
+# (docs-only cells): its own metadata gives the "matplotlib License" (PSF-based, classifier
+# Python Software Foundation License).
+# TODO(lead): name the packages matplotlib adds to the lock, with their licences, once it's
+# regenerated (the upstream group's pulser-core already brought matplotlib into the gate's).
 docs = [
   { include-group = "examples" },
   "sphinx>=8.1",
@@ -133,10 +137,11 @@ docs = [
   "sphinx-copybutton>=0.5.2",
   "reno>=4.1",
 ]
-# The algorithm pages' other packages (docs/algorithms/: quantum-svm and qml use scikit-learn), so
-# the docs build and the gate run every page: `uv sync --group examples`. Not cosmiq's
-# dependencies: a page that needs one says so, and its Colab copy installs it.
-examples = ["scikit-learn>=1.5"]
+# The algorithm pages' other packages (docs/algorithms/: quantum-svm and qml use scikit-learn; a
+# page's docs-only figure uses matplotlib), so the docs build and the gate run every page:
+# `uv sync --group examples`. Not cosmiq's dependencies: a page that needs one says so, and its
+# Colab copy installs it (Colab ships matplotlib).
+examples = ["scikit-learn>=1.5", "matplotlib>=3.8"]
 
 [tool.uv]
 # The lock must stay installable on the founders' Intel Mac (Python 3.12 there: torch 2.2
