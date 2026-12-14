@@ -3,7 +3,7 @@
 from cosmiq import qec
 
 for p in [0.001, 0.002, 0.004, 0.006, 0.009, 0.012]:
-    shots = round(4 / p)  # more shots where failures are rare; the +/- is one standard error
+    shots = round(10 / p)  # more shots where failures are rare; the +/- is one standard error
     for d in (3, 5):
         # d rounds of stabilizer measurements on a distance-d rotated surface code,
         # depolarising noise of strength p on every gate, reset, measurement and idle step

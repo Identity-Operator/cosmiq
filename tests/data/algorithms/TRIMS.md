@@ -41,17 +41,7 @@ Times below are estimates from reading the code, not measurements: tune them on 
 
 ## qec
 
-- Change: `shots = round(10 / p)` -> `round(4 / p)` (per distance 21,111 -> 8,445 shots; e.g.
-  10,000 -> 4,000 at p = 0.001, 833 -> 333 at p = 0.012).
-- Where the time goes: the matching decoder runs per shot in Python (networkx), and the cost per
-  shot grows with the number of detection events, so the d = 5 runs at the largest p dominate. A
-  uniform cut of the shots cuts the time in proportion.
-- Expected: about 90 s -> about 36 s. `round(3 / p)` would give about 27 s.
-- Risk: every standard error grows by about 1.6x. At p = 0.001, d = 5 expects under one failure, so
-  it will likely print 0.0000. The crossing between p = 0.004 and 0.006 sat within about 1.5
-  sigma already, so it may move one point either way; the ends (d = 5 better at 0.001-0.002,
-  worse at 0.009-0.012) should hold. A distance below 5 would make the comparison meaningless,
-  so the distances are unchanged.
+- **Not trimmed (reverted after the first box run, 2026-12-14).** With `round(4 / p)` shots, p = 0.001 showed d = 5 above d = 3 (shot noise at a handful of failures), and the high-p end no longer showed d = 5 clearly losing, which the website's text and quiz rely on. `round(10 / p)` stays. On the docs box it runs in about 30 s.
 
 ## quantum-pca
 
