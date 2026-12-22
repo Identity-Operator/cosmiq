@@ -1,0 +1,1115 @@
+#![allow(unsafe_op_in_unsafe_fn)]
+//! cosmiq_rs: the split engine's forward run and reversible-adjoint sweep, fused and SIMD.
+//!
+//! First principles. A rotation layer is N single-atom 2x2 unitaries and one diagonal phase
+//! e^{-i theta V} with V(x) = sum_{i<j} J_ij s_i s_j. The torch engine is bound by ~10 us of
+//! dispatch per op, not by arithmetic or memory, so a whole step sequence (and the whole
+//! reverse sweep) is one native call here. Beyond that:
+//!
+//! * Fewer flops. Each unitary is factored u = D_l . R(beta) . D_r (unit diagonals around a
+//!   real rotation). The D_l of step j, the phase after it and the D_r of step j+1 are all
+//!   diagonal and merge into one diagonal per step, so a gate is real x complex: 4 vector ops
+//!   per 4 amplitudes, half a complex gate's. R^T serves psi_bar and lambda alike backward.
+//! * No phase arrays. V is a quadratic form in the bits: with the bits above `KQ` fixed, it is a
+//!   fixed quadratic table over the low bits (one per phase weight, 2^KQ entries) times a
+//!   separable factor, which merges with the D_l, D_r factors into one table built per chunk by
+//!   doubling. No D-sized array but the state itself is read or kept.
+//! * No copies. The state is turned in place into AoSoA-4 (re0..re3, im0..im3 per group of
+//!   four amplitudes) for the call and back after, so every gate is a pure FMA stream on full
+//!   vectors; bits 0 and 1 use in-register lane swaps.
+//! * Memory traffic: low bits run on contiguous cache-resident blocks with the diagonal fused
+//!   in, high bits on L2-sized tiles, so a layer is one or two sweeps whatever N is. Backward,
+//!   one pass undoes the diagonal, reduces G_i and applies R^T to (psi_bar, lambda).
+//!
+//! The reductions are taken after the step's D_l is undone (G' = D_l^-1 G D_l^-H), corrected
+//! per atom when a cell's cotangent is written: G = D_l G' D_l^H, grad_u = G u.
+//! Conventions are cosmiq's (`_split.Steps`, `_adjoint._Sweep`): atom i is bit N-1-i, u is
+//! [W, B, n_t, N, 2, 2] complex128 and unitary, states [B, D] complex128.
+
+use pyo3::prelude::*;
+use rayon::prelude::*;
+use std::cell::RefCell;
+
+mod blk;
+mod su;
+mod dense;
+mod dm;
+
+// ------------------------------------------------------------------ 4-lane vectors
+
+trait V: Copy + Send + Sync {
+    unsafe fn ld(p: *const f64) -> Self;
+    unsafe fn st(self, p: *mut f64);
+    fn splat(x: f64) -> Self;
+    fn arr(a: [f64; 4]) -> Self;
+    fn to_arr(self) -> [f64; 4];
+    fn mul(self, o: Self) -> Self;
+    /// self*b + c
+    fn fma(self, b: Self, c: Self) -> Self;
+    /// c - self*b
+    fn fnma(self, b: Self, c: Self) -> Self;
+    /// lanes [1,0,3,2]
+    fn sw1(self) -> Self;
+    /// lanes [2,3,0,1]
+    fn sw2(self) -> Self;
+    fn zero() -> Self {
+        Self::splat(0.0)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct S4([f64; 4]);
+impl V for S4 {
+    #[inline(always)]
+    unsafe fn ld(p: *const f64) -> Self {
+        S4([*p, *p.add(1), *p.add(2), *p.add(3)])
+    }
+    #[inline(always)]
+    unsafe fn st(self, p: *mut f64) {
+        for i in 0..4 {
+            *p.add(i) = self.0[i];
+        }
+    }
+    #[inline(always)]
+    fn splat(x: f64) -> Self {
+        S4([x; 4])
+    }
+    #[inline(always)]
+    fn arr(a: [f64; 4]) -> Self {
+        S4(a)
+    }
+    #[inline(always)]
+    fn to_arr(self) -> [f64; 4] {
+        self.0
+    }
+    #[inline(always)]
+    fn mul(self, o: Self) -> Self {
+        S4(std::array::from_fn(|i| self.0[i] * o.0[i]))
+    }
+    #[inline(always)]
+    fn fma(self, b: Self, c: Self) -> Self {
+        S4(std::array::from_fn(|i| self.0[i].mul_add(b.0[i], c.0[i])))
+    }
+    #[inline(always)]
+    fn fnma(self, b: Self, c: Self) -> Self {
+        S4(std::array::from_fn(|i| (-self.0[i]).mul_add(b.0[i], c.0[i])))
+    }
+    #[inline(always)]
+    fn sw1(self) -> Self {
+        let a = self.0;
+        S4([a[1], a[0], a[3], a[2]])
+    }
+    #[inline(always)]
+    fn sw2(self) -> Self {
+        let a = self.0;
+        S4([a[2], a[3], a[0], a[1]])
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+mod avx {
+    use super::V;
+    use std::arch::x86_64::*;
+    #[derive(Clone, Copy)]
+    pub struct A4(pub __m256d);
+    unsafe impl Send for A4 {}
+    unsafe impl Sync for A4 {}
+    impl V for A4 {
+        #[inline(always)]
+        unsafe fn ld(p: *const f64) -> Self {
+            A4(_mm256_loadu_pd(p))
+        }
+        #[inline(always)]
+        unsafe fn st(self, p: *mut f64) {
+            _mm256_storeu_pd(p, self.0)
+        }
+        #[inline(always)]
+        fn splat(x: f64) -> Self {
+            unsafe { A4(_mm256_set1_pd(x)) }
+        }
+        #[inline(always)]
+        fn arr(a: [f64; 4]) -> Self {
+            unsafe { A4(_mm256_setr_pd(a[0], a[1], a[2], a[3])) }
+        }
+        #[inline(always)]
+        fn to_arr(self) -> [f64; 4] {
+            let mut o = [0.0; 4];
+            unsafe { _mm256_storeu_pd(o.as_mut_ptr(), self.0) };
+            o
+        }
+        #[inline(always)]
+        fn mul(self, o: Self) -> Self {
+            unsafe { A4(_mm256_mul_pd(self.0, o.0)) }
+        }
+        #[inline(always)]
+        fn fma(self, b: Self, c: Self) -> Self {
+            unsafe { A4(_mm256_fmadd_pd(self.0, b.0, c.0)) }
+        }
+        #[inline(always)]
+        fn fnma(self, b: Self, c: Self) -> Self {
+            unsafe { A4(_mm256_fnmadd_pd(self.0, b.0, c.0)) }
+        }
+        #[inline(always)]
+        fn sw1(self) -> Self {
+            unsafe { A4(_mm256_permute_pd(self.0, 0b0101)) }
+        }
+        #[inline(always)]
+        fn sw2(self) -> Self {
+            unsafe { A4(_mm256_permute2f128_pd(self.0, self.0, 1)) }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ complex scalars
+
+#[derive(Clone, Copy, Default, Debug)]
+#[repr(C)]
+struct C {
+    re: f64,
+    im: f64,
+}
+const ONE: C = C { re: 1.0, im: 0.0 };
+#[inline(always)]
+fn cmul(a: C, b: C) -> C {
+    C { re: a.re * b.re - a.im * b.im, im: a.re * b.im + a.im * b.re }
+}
+#[inline(always)]
+fn cadd(a: C, b: C) -> C {
+    C { re: a.re + b.re, im: a.im + b.im }
+}
+#[inline(always)]
+fn conj(a: C) -> C {
+    C { re: a.re, im: -a.im }
+}
+#[inline(always)]
+fn cscale(a: C, r: f64) -> C {
+    C { re: a.re * r, im: a.im * r }
+}
+fn cabs(a: C) -> f64 {
+    a.re.hypot(a.im)
+}
+/// e^{-i theta v} with the angle reduced mod 2 pi in f64 first, as cosmiq's `phase_factor`.
+fn cis_neg(theta: f64, v: f64) -> C {
+    let a = (v * theta).rem_euclid(std::f64::consts::TAU);
+    C { re: a.cos(), im: -a.sin() }
+}
+
+/// u = diag(l0, l1) . [[c, -s], [s, c]] . diag(1, r1), every phase of modulus 1.
+#[derive(Clone, Copy, Default)]
+struct Factor {
+    c: f64,
+    s: f64,
+    l: [C; 2],
+    r1: C,
+}
+
+fn factor(u: [C; 4]) -> Factor {
+    let (a, b) = (cabs(u[0]), cabs(u[2]));
+    let n = a.hypot(b);
+    let (c, s) = (a / n, b / n);
+    let tiny = 1e-300;
+    let l0 = if a > tiny { cscale(u[0], 1.0 / a) } else { ONE };
+    let l1 = if b > tiny { cscale(u[2], 1.0 / b) } else { ONE };
+    let r1 = if c >= s { cmul(conj(l1), u[3]) } else { cscale(cmul(conj(l0), u[1]), -1.0) };
+    let r1 = cscale(r1, 1.0 / cabs(r1).max(tiny));
+    Factor { c, s, l: [l0, l1], r1 }
+}
+
+// ------------------------------------------------------------------ layout
+
+/// Bits inside a contiguous block: 2^13 amplitudes, 128 KiB, L2-resident.
+const LOW: usize = 13;
+/// Most high bits a tile spans: 2^HB rows of 2^CB contiguous amplitudes (512 KiB).
+const HB: usize = 9;
+/// A tile row's contiguous amplitudes: 64 (1 KiB, 16 cache lines), so a row costs one TLB
+/// entry and streams whole lines.
+const CB: usize = 6;
+/// Bits of the diagonal's chunk: its quadratic table and the separable table built per chunk.
+const KQ: usize = 10;
+/// From this many amplitudes a row's layer is split across threads.
+const PAR_D: usize = 1 << 14;
+
+struct Shape {
+    n: usize,
+    k: usize,
+    /// (g0, g1, cb): high-bit groups and their tile rows' contiguous bits
+    groups: Vec<(usize, usize, usize)>,
+}
+
+fn shape(n: usize) -> Shape {
+    let k = n.min(LOW);
+    let mut groups = vec![];
+    let mut g = k;
+    while g < n {
+        // the high bits in near-equal groups of at most HB
+        let left = n - g;
+        let parts = left.div_ceil(HB);
+        let e = g + left.div_ceil(parts);
+        groups.push((g, e, CB.min(g)));
+        g = e;
+    }
+    Shape { n, k, groups }
+}
+
+#[inline(always)]
+fn tile_base(i: usize, g0: usize, g1: usize, cb: usize) -> usize {
+    let mids = 1usize << (g0 - cb);
+    ((i / mids) << g1) | ((i % mids) << cb)
+}
+
+#[derive(Clone, Copy)]
+struct P(*mut f64);
+unsafe impl Send for P {}
+unsafe impl Sync for P {}
+
+/// A state in AoSoA-4: amplitude a's re at 2a - (a mod 4) ... i.e. group g = a/4 holds
+/// re[4] then im[4] at 8g. Offsets `o` are amplitude indices, multiples of 4.
+#[derive(Clone, Copy)]
+struct St(P);
+impl St {
+    #[inline(always)]
+    unsafe fn re(&self, o: usize) -> *mut f64 {
+        self.0 .0.add(2 * o)
+    }
+    #[inline(always)]
+    unsafe fn im(&self, o: usize) -> *mut f64 {
+        self.0 .0.add(2 * o + 4)
+    }
+    #[inline(always)]
+    unsafe fn ld<T: V>(&self, o: usize) -> (T, T) {
+        (T::ld(self.re(o)), T::ld(self.im(o)))
+    }
+    #[inline(always)]
+    unsafe fn st<T: V>(&self, o: usize, v: (T, T)) {
+        v.0.st(self.re(o));
+        v.1.st(self.im(o));
+    }
+}
+
+/// Interleaved [re, im] x 4 <-> AoSoA-4, in place, over d amplitudes (d a multiple of 4).
+unsafe fn to_aosoa(p: *mut f64, d: usize) {
+    for g in 0..d / 4 {
+        let b = p.add(8 * g);
+        let v: [f64; 8] = std::array::from_fn(|e| *b.add(e));
+        for l in 0..4 {
+            *b.add(l) = v[2 * l];
+            *b.add(4 + l) = v[2 * l + 1];
+        }
+    }
+}
+unsafe fn from_aosoa(p: *mut f64, d: usize) {
+    for g in 0..d / 4 {
+        let b = p.add(8 * g);
+        let v: [f64; 8] = std::array::from_fn(|e| *b.add(e));
+        for l in 0..4 {
+            *b.add(2 * l) = v[l];
+            *b.add(2 * l + 1) = v[4 + l];
+        }
+    }
+}
+
+// ------------------------------------------------------------------ the interaction
+
+/// What the diagonal needs, per row: couplings by bit, the damping by bit, and per phase
+/// weight its quadratic table over the low KQ bits.
+struct Inter {
+    n: usize,
+    kq: usize,
+    /// jb[q][q2]: the coupling between bits q and q2
+    jb: Vec<Vec<f64>>,
+    /// damping rate by bit (0 without damping)
+    gb: Vec<f64>,
+    thetas: Vec<f64>,
+    /// per phase index: Q[x_lo] = e^{-theta (i V_lo + d_lo / 2)}, SoA
+    q: Vec<(Vec<f64>, Vec<f64>)>,
+}
+
+impl Inter {
+    fn new(n: usize, j: &[f64], gamma: Option<&[f64]>, thetas: &[f64]) -> Inter {
+        let kq = n.min(KQ);
+        let jb: Vec<Vec<f64>> = (0..n).map(|q| (0..n).map(|q2| j[(n - 1 - q) * n + (n - 1 - q2)]).collect()).collect();
+        let gb: Vec<f64> = (0..n).map(|q| gamma.map_or(0.0, |g| g[n - 1 - q])).collect();
+        // V and d over the low bits, by doubling
+        let size = 1usize << kq;
+        let (mut v, mut dd) = (vec![0.0; size], vec![0.0; size]);
+        let mut len = 1;
+        for q in 0..kq {
+            for x in 0..len {
+                let mut f = 0.0;
+                for q2 in 0..q {
+                    if (x >> q2) & 1 == 1 {
+                        f += jb[q][q2];
+                    }
+                }
+                v[x + len] = v[x] + f;
+                dd[x + len] = dd[x] + gb[q];
+            }
+            len *= 2;
+        }
+        let q = thetas
+            .iter()
+            .map(|&th| {
+                let (mut r, mut i) = (vec![0.0; size.max(4)], vec![0.0; size.max(4)]);
+                for x in 0..size {
+                    let e = cscale(cis_neg(th, v[x]), (-0.5 * th * dd[x]).exp());
+                    r[x] = e.re;
+                    i[x] = e.im;
+                }
+                (r, i)
+            })
+            .collect();
+        Inter { n, kq, jb, gb, thetas: thetas.to_vec(), q }
+    }
+}
+
+/// One step's diagonal: per-bit unit factors f[q] (D_l of a step, D_r of the next) and the
+/// phase index (None: no interaction phase).
+struct Diag<'a> {
+    f: &'a [[C; 2]],
+    phase: Option<usize>,
+    inter: &'a Inter,
+}
+
+thread_local! {
+    static SEP: RefCell<(Vec<f64>, Vec<f64>)> = const { RefCell::new((Vec::new(), Vec::new())) };
+}
+
+/// The diagonal's table for the chunk whose high bits are h: sep[x_lo] (unit-normalised per
+/// bit) and its scalar, so diag(x) = scalar * sep[x_lo] * Q[x_lo].
+fn chunk_table(dg: &Diag, h: usize, sep: &mut (Vec<f64>, Vec<f64>)) {
+    let it = dg.inter;
+    let (n, kq) = (it.n, it.kq);
+    let size = 1usize << kq;
+    sep.0.resize(size.max(4), 0.0);
+    sep.1.resize(size.max(4), 0.0);
+    // the scalar: the high bits' factors, their V and damping
+    let mut scalar = ONE;
+    let mut vhi = 0.0;
+    let mut dhi = 0.0;
+    for q in kq..n {
+        let bit = (h >> (q - kq)) & 1;
+        scalar = cmul(scalar, dg.f[q][bit]);
+        if bit == 1 {
+            dhi += it.gb[q];
+            for q2 in kq..q {
+                if (h >> (q2 - kq)) & 1 == 1 {
+                    vhi += it.jb[q][q2];
+                }
+            }
+        }
+    }
+    // per low bit: (f0, f1 e^{-i theta w_q(h)}), normalised to (1, ratio) with f0 into the scalar
+    let theta = dg.phase.map(|k| it.thetas[k]);
+    if let Some(th) = theta {
+        scalar = cmul(scalar, cscale(cis_neg(th, vhi), (-0.5 * th * dhi).exp()));
+    }
+    let mut ratio = [ONE; KQ];
+    for q in 0..kq {
+        let mut f1 = dg.f[q][1];
+        if let Some(th) = theta {
+            let mut w = 0.0;
+            for q2 in kq..n {
+                if (h >> (q2 - kq)) & 1 == 1 {
+                    w += it.jb[q][q2];
+                }
+            }
+            f1 = cmul(f1, cis_neg(th, w));
+        }
+        let f0 = dg.f[q][0];
+        scalar = cmul(scalar, f0);
+        ratio[q] = cmul(f1, conj(f0));
+    }
+    sep.0[0] = scalar.re;
+    sep.1[0] = scalar.im;
+    let mut len = 1;
+    for q in 0..kq {
+        let r = ratio[q];
+        for x in 0..len {
+            let v = C { re: sep.0[x], im: sep.1[x] };
+            let c = cmul(v, r);
+            sep.0[x + len] = c.re;
+            sep.1[x + len] = c.im;
+        }
+        len *= 2;
+    }
+}
+
+// ------------------------------------------------------------------ kernels
+
+/// x *= diag over the chunk [off, off + 2^kq); with `pair`, also l *= conj(diag).
+#[inline(always)]
+unsafe fn diag_chunk<T: V>(x: St, pair: Option<St>, dg: &Diag, off: usize) {
+    let kq = dg.inter.kq;
+    let len = 1usize << kq;
+    SEP.with(|cell| {
+        let mut sep = cell.borrow_mut();
+        chunk_table(dg, off >> kq, &mut sep);
+        let (sr, si) = (sep.0.as_ptr(), sep.1.as_ptr());
+        let q = dg.phase.map(|k| (dg.inter.q[k].0.as_ptr(), dg.inter.q[k].1.as_ptr()));
+        let mut t = 0;
+        while t < len {
+            let (mut er, mut ei) = (T::ld(sr.add(t)), T::ld(si.add(t)));
+            if let Some((qr, qi)) = q {
+                let (pr, pi) = (T::ld(qr.add(t)), T::ld(qi.add(t)));
+                let r = pi.fnma(ei, pr.mul(er));
+                ei = pi.fma(er, pr.mul(ei));
+                er = r;
+            }
+            let o = off + t;
+            let (xr, xi) = x.ld::<T>(o);
+            x.st(o, (ei.fnma(xi, er.mul(xr)), ei.fma(xr, er.mul(xi))));
+            if let Some(l) = pair {
+                let (yr, yi) = l.ld::<T>(o);
+                l.st(o, (ei.fma(yi, er.mul(yr)), ei.fnma(yr, er.mul(yi))));
+            }
+            t += 4;
+        }
+    });
+}
+
+/// The diagonal over a block [off, off + len), chunk by chunk.
+#[inline(always)]
+unsafe fn diag_run<T: V>(x: St, pair: Option<St>, dg: &Diag, off: usize, len: usize) {
+    let c = 1usize << dg.inter.kq;
+    let mut o = off;
+    while o < off + len {
+        diag_chunk::<T>(x, pair, dg, o);
+        o += c;
+    }
+}
+
+/// Rotations on bits 0 and 1 (in-vector), fused.
+#[inline(always)]
+unsafe fn lanes2<T: V>(x: St, off: usize, len: usize, r0: (f64, f64), r1: (f64, f64)) {
+    // y_own = c x_own + p x_partner, p = -s on bit-clear lanes and +s on bit-set lanes
+    let (c0, p0) = (T::splat(r0.0), T::arr([-r0.1, r0.1, -r0.1, r0.1]));
+    let (c1, p1) = (T::splat(r1.0), T::arr([-r1.1, -r1.1, r1.1, r1.1]));
+    let mut t = 0;
+    while t < len {
+        let o = off + t;
+        let (xr, xi) = x.ld::<T>(o);
+        let (yr, yi) = (p0.fma(xr.sw1(), c0.mul(xr)), p0.fma(xi.sw1(), c0.mul(xi)));
+        x.st(o, (p1.fma(yr.sw2(), c1.mul(yr)), p1.fma(yi.sw2(), c1.mul(yi))));
+        t += 4;
+    }
+}
+
+/// Rotations on bits q, q+1 (>= 2) in one sweep.
+#[inline(always)]
+unsafe fn hi2<T: V>(x: St, off: usize, len: usize, q: usize, r0: (f64, f64), r1: (f64, f64)) {
+    let s = 1usize << q;
+    let (c0, s0) = (T::splat(r0.0), T::splat(r0.1));
+    let (c1, s1) = (T::splat(r1.0), T::splat(r1.1));
+    let mut base = off;
+    while base < off + len {
+        let mut t = 0;
+        while t < s {
+            let o = [base + t, base + t + s, base + t + 2 * s, base + t + 3 * s];
+            for part in 0..2 {
+                let ptr = |e: usize| if part == 0 { x.re(o[e]) } else { x.im(o[e]) };
+                let v: [T; 4] = std::array::from_fn(|e| T::ld(ptr(e)));
+                let a0 = s0.fnma(v[1], c0.mul(v[0]));
+                let a1 = s0.fma(v[0], c0.mul(v[1]));
+                let a2 = s0.fnma(v[3], c0.mul(v[2]));
+                let a3 = s0.fma(v[2], c0.mul(v[3]));
+                s1.fnma(a2, c1.mul(a0)).st(ptr(0));
+                s1.fma(a0, c1.mul(a2)).st(ptr(2));
+                s1.fnma(a3, c1.mul(a1)).st(ptr(1));
+                s1.fma(a1, c1.mul(a3)).st(ptr(3));
+            }
+            t += 4;
+        }
+        base += 4 * s;
+    }
+}
+
+/// y0 = c a - s b ; y1 = s a + c b on one vector pair, re and im.
+#[inline(always)]
+unsafe fn rot_pair<T: V>(x: St, oa: usize, ob: usize, c: T, s: T) {
+    for part in 0..2 {
+        let (pa, pb) = if part == 0 { (x.re(oa), x.re(ob)) } else { (x.im(oa), x.im(ob)) };
+        let (a, b) = (T::ld(pa), T::ld(pb));
+        s.fnma(b, c.mul(a)).st(pa);
+        s.fma(a, c.mul(b)).st(pb);
+    }
+}
+
+#[inline(always)]
+unsafe fn hi1<T: V>(x: St, off: usize, len: usize, q: usize, r: (f64, f64)) {
+    let s = 1usize << q;
+    let (c, sn) = (T::splat(r.0), T::splat(r.1));
+    let mut base = off;
+    while base < off + len {
+        let mut t = 0;
+        while t < s {
+            rot_pair(x, base + t, base + t + s, c, sn);
+            t += 4;
+        }
+        base += 2 * s;
+    }
+}
+
+#[inline(always)]
+unsafe fn block_rot<T: V>(x: St, off: usize, k: usize, rot: &[(f64, f64)]) {
+    let len = 1usize << k;
+    lanes2::<T>(x, off, len, rot[0], rot[1]);
+    let mut q = 2;
+    while q + 1 < k {
+        hi2::<T>(x, off, len, q, rot[q], rot[q + 1]);
+        q += 2;
+    }
+    if q < k {
+        hi1::<T>(x, off, len, q, rot[q]);
+    }
+}
+
+#[inline(always)]
+unsafe fn tile_rot<T: V>(x: St, base: usize, g: (usize, usize, usize), rot: &[(f64, f64)]) {
+    let (g0, g1, cb) = g;
+    let c = 1usize << cb;
+    let rows = 1usize << (g1 - g0);
+    for q in g0..g1 {
+        let (cv, sv) = (T::splat(rot[q].0), T::splat(rot[q].1));
+        let rs = 1usize << (q - g0);
+        let mut r = 0;
+        while r < rows {
+            for rr in r..r + rs {
+                let (o0, o1) = (base + (rr << g0), base + ((rr + rs) << g0));
+                let mut t = 0;
+                while t < c {
+                    rot_pair(x, o0 + t, o1 + t, cv, sv);
+                    t += 4;
+                }
+            }
+            r += 2 * rs;
+        }
+    }
+}
+
+// ---- backward: reductions with the inverse rotation
+
+#[derive(Clone, Copy)]
+struct Red<T: V> {
+    v: [T; 8],
+}
+impl<T: V> Red<T> {
+    fn zero() -> Self {
+        Red { v: [T::zero(); 8] }
+    }
+}
+type Acc = [C; 4];
+
+#[inline(always)]
+fn acc_mul<T: V>(ar: &mut T, ai: &mut T, lr: T, li: T, pr: T, pi: T) {
+    *ar = li.fnma(pi, lr.fma(pr, *ar));
+    *ai = li.fma(pr, lr.fma(pi, *ai));
+}
+
+#[inline(always)]
+unsafe fn lanes2_back<T: V>(b: St, l: St, off: usize, len: usize, r0: (f64, f64), r1: (f64, f64), want: bool) -> (Red<T>, Red<T>) {
+    let (c0, p0) = (T::splat(r0.0), T::arr([r0.1, -r0.1, r0.1, -r0.1]));
+    let (c1, p1) = (T::splat(r1.0), T::arr([r1.1, r1.1, -r1.1, -r1.1]));
+    let (mut s0, mut s1) = (Red::<T>::zero(), Red::<T>::zero());
+    let mut t = 0;
+    while t < len {
+        let o = off + t;
+        let (pr, pi) = b.ld::<T>(o);
+        let (lr, li) = l.ld::<T>(o);
+        let (prs, pis, lrs, lis) = (pr.sw1(), pi.sw1(), lr.sw1(), li.sw1());
+        if want {
+            let [a, bb, c, d, ..] = &mut s0.v;
+            acc_mul(a, bb, lr, li, pr, pi);
+            acc_mul(c, d, lr, li, prs, pis);
+        }
+        let (pr, pi) = (p0.fma(prs, c0.mul(pr)), p0.fma(pis, c0.mul(pi)));
+        let (lr, li) = (p0.fma(lrs, c0.mul(lr)), p0.fma(lis, c0.mul(li)));
+        let (prs, pis, lrs, lis) = (pr.sw2(), pi.sw2(), lr.sw2(), li.sw2());
+        if want {
+            let [a, bb, c, d, ..] = &mut s1.v;
+            acc_mul(a, bb, lr, li, pr, pi);
+            acc_mul(c, d, lr, li, prs, pis);
+        }
+        b.st(o, (p1.fma(prs, c1.mul(pr)), p1.fma(pis, c1.mul(pi))));
+        l.st(o, (p1.fma(lrs, c1.mul(lr)), p1.fma(lis, c1.mul(li))));
+        t += 4;
+    }
+    (s0, s1)
+}
+
+fn fold_lanes<T: V>(s: &Red<T>, q: usize, acc: &mut Acc) {
+    let (or, oi, xr, xi) = (s.v[0].to_arr(), s.v[1].to_arr(), s.v[2].to_arr(), s.v[3].to_arr());
+    for lane in 0..4 {
+        let own = C { re: or[lane], im: oi[lane] };
+        let cross = C { re: xr[lane], im: xi[lane] };
+        if (lane >> q) & 1 == 0 {
+            acc[0] = cadd(acc[0], own);
+            acc[1] = cadd(acc[1], cross);
+        } else {
+            acc[3] = cadd(acc[3], own);
+            acc[2] = cadd(acc[2], cross);
+        }
+    }
+}
+fn fold_full<T: V>(s: &Red<T>, acc: &mut Acc) {
+    for e in 0..4 {
+        let (r, i) = (s.v[2 * e].to_arr(), s.v[2 * e + 1].to_arr());
+        acc[e] = cadd(acc[e], C { re: (r[0] + r[1]) + (r[2] + r[3]), im: (i[0] + i[1]) + (i[2] + i[3]) });
+    }
+}
+
+#[inline(always)]
+unsafe fn pair_back<T: V>(b: St, l: St, oa: usize, ob: usize, c: T, s: T, red: Option<&mut Red<T>>) {
+    let (p0r, p0i) = b.ld::<T>(oa);
+    let (p1r, p1i) = b.ld::<T>(ob);
+    let (l0r, l0i) = l.ld::<T>(oa);
+    let (l1r, l1i) = l.ld::<T>(ob);
+    if let Some(red) = red {
+        let [a, bb, cc, d, e, f, g, h] = &mut red.v;
+        acc_mul(a, bb, l0r, l0i, p0r, p0i);
+        acc_mul(cc, d, l0r, l0i, p1r, p1i);
+        acc_mul(e, f, l1r, l1i, p0r, p0i);
+        acc_mul(g, h, l1r, l1i, p1r, p1i);
+    }
+    b.st(oa, (s.fma(p1r, c.mul(p0r)), s.fma(p1i, c.mul(p0i))));
+    b.st(ob, (s.fnma(p0r, c.mul(p1r)), s.fnma(p0i, c.mul(p1i))));
+    l.st(oa, (s.fma(l1r, c.mul(l0r)), s.fma(l1i, c.mul(l0i))));
+    l.st(ob, (s.fnma(l0r, c.mul(l1r)), s.fnma(l0i, c.mul(l1i))));
+}
+
+#[inline(always)]
+unsafe fn block_back<T: V>(b: St, l: St, off: usize, k: usize, n: usize, rot: &[(f64, f64)], dg: &Diag, acc: Option<&mut [Acc]>) {
+    let len = 1usize << k;
+    diag_run::<T>(b, Some(l), dg, off, len);
+    let want = acc.is_some();
+    let (s0, s1) = lanes2_back::<T>(b, l, off, len, rot[0], rot[1], want);
+    let mut acc = acc;
+    if let Some(a) = acc.as_deref_mut() {
+        fold_lanes(&s0, 0, &mut a[n - 1]);
+        fold_lanes(&s1, 1, &mut a[n - 2]);
+    }
+    for q in 2..k {
+        let st = 1usize << q;
+        let (c, s) = (T::splat(rot[q].0), T::splat(rot[q].1));
+        let mut red = Red::<T>::zero();
+        let mut base = off;
+        while base < off + len {
+            let mut t = 0;
+            while t < st {
+                pair_back(b, l, base + t, base + t + st, c, s, if want { Some(&mut red) } else { None });
+                t += 4;
+            }
+            base += 2 * st;
+        }
+        if let Some(a) = acc.as_deref_mut() {
+            fold_full(&red, &mut a[n - 1 - q]);
+        }
+    }
+}
+
+#[inline(always)]
+unsafe fn tile_back<T: V>(b: St, l: St, base: usize, g: (usize, usize, usize), n: usize, rot: &[(f64, f64)], mut acc: Option<&mut [Acc]>) {
+    let (g0, g1, cb) = g;
+    let c = 1usize << cb;
+    let rows = 1usize << (g1 - g0);
+    let want = acc.is_some();
+    for q in g0..g1 {
+        let (cv, sv) = (T::splat(rot[q].0), T::splat(rot[q].1));
+        let rs = 1usize << (q - g0);
+        let mut red = Red::<T>::zero();
+        let mut r = 0;
+        while r < rows {
+            for rr in r..r + rs {
+                let (o0, o1) = (base + (rr << g0), base + ((rr + rs) << g0));
+                let mut t = 0;
+                while t < c {
+                    pair_back(b, l, o0 + t, o1 + t, cv, sv, if want { Some(&mut red) } else { None });
+                    t += 4;
+                }
+            }
+            r += 2 * rs;
+        }
+        if let Some(a) = acc.as_deref_mut() {
+            fold_full(&red, &mut a[n - 1 - q]);
+        }
+    }
+}
+
+// ------------------------------------------------------------------ layers
+
+/// One forward step: the diagonal before it (`before`), then its rotations.
+#[inline(always)]
+unsafe fn layer_fwd<T: V>(x: St, sh: &Shape, rot: &[(f64, f64)], before: &Diag, par: bool) {
+    let (n, k) = (sh.n, sh.k);
+    let d = 1usize << n;
+    let nb = d >> k;
+    let blk = |i: usize| {
+        diag_run::<T>(x, None, before, i << k, 1 << k);
+        block_rot::<T>(x, i << k, k, rot);
+    };
+    if par && nb > 1 {
+        (0..nb).into_par_iter().for_each(blk);
+    } else {
+        (0..nb).for_each(blk);
+    }
+    for &g in &sh.groups {
+        let (g0, g1, cb) = g;
+        let tiles = d >> (g1 - g0) >> cb;
+        let tile = |i: usize| tile_rot::<T>(x, tile_base(i, g0, g1, cb), g, rot);
+        if par {
+            (0..tiles).into_par_iter().for_each(tile);
+        } else {
+            (0..tiles).for_each(tile);
+        }
+    }
+}
+
+fn sum_into(dst: &mut [Acc], parts: &[Vec<Acc>]) {
+    for p in parts {
+        for (d, s) in dst.iter_mut().zip(p) {
+            for e in 0..4 {
+                d[e] = cadd(d[e], s[e]);
+            }
+        }
+    }
+}
+
+#[inline(always)]
+unsafe fn layer_back<T: V>(b: St, l: St, sh: &Shape, rot: &[(f64, f64)], dg: &Diag, acc: Option<&mut [Acc]>, par: bool) {
+    let (n, k) = (sh.n, sh.k);
+    let d = 1usize << n;
+    let nb = d >> k;
+    let want = acc.is_some();
+    if !par {
+        let mut acc = acc;
+        for i in 0..nb {
+            block_back::<T>(b, l, i << k, k, n, rot, dg, acc.as_deref_mut());
+        }
+        for &g in &sh.groups {
+            let tiles = d >> (g.1 - g.0) >> g.2;
+            for i in 0..tiles {
+                tile_back::<T>(b, l, tile_base(i, g.0, g.1, g.2), g, n, rot, acc.as_deref_mut());
+            }
+        }
+        return;
+    }
+    let fresh = || vec![[C::default(); 4]; n];
+    let parts: Vec<Vec<Acc>> = (0..nb)
+        .into_par_iter()
+        .map(|i| {
+            let mut a = fresh();
+            block_back::<T>(b, l, i << k, k, n, rot, dg, if want { Some(&mut a) } else { None });
+            a
+        })
+        .collect();
+    let mut sums = fresh();
+    sum_into(&mut sums, &parts);
+    for &g in &sh.groups {
+        let tiles = d >> (g.1 - g.0) >> g.2;
+        let parts: Vec<Vec<Acc>> = (0..tiles)
+            .into_par_iter()
+            .map(|i| {
+                let mut a = fresh();
+                tile_back::<T>(b, l, tile_base(i, g.0, g.1, g.2), g, n, rot, if want { Some(&mut a) } else { None });
+                a
+            })
+            .collect();
+        sum_into(&mut sums, &parts);
+    }
+    if let Some(acc) = acc {
+        sum_into(acc, &[sums]);
+    }
+}
+
+#[inline(always)]
+unsafe fn diag_all<T: V>(x: St, pair: Option<St>, dg: &Diag, d: usize, par: bool) {
+    let c = 1usize << dg.inter.kq;
+    if par && d > c {
+        (0..d / c).into_par_iter().for_each(|i| diag_chunk::<T>(x, pair, dg, i * c));
+    } else {
+        diag_run::<T>(x, pair, dg, 0, d);
+    }
+}
+
+// ------------------------------------------------------------------ the step sequence
+
+struct Plan {
+    n: usize,
+    w: usize,
+    b: usize,
+    t: usize,
+    weight: Vec<usize>,
+    post: Vec<usize>,
+    start: usize,
+    end: usize,
+    n_sub: usize,
+    u: usize,
+    /// u's factors, [W, B, n_t, N] (atom order)
+    f: Vec<Factor>,
+    /// per row (or one shared)
+    inter: Vec<Inter>,
+}
+
+impl Plan {
+    fn stages(&self) -> usize {
+        self.weight.len()
+    }
+    fn per_cell(&self) -> usize {
+        self.n_sub * self.stages()
+    }
+    fn count(&self) -> usize {
+        self.t * self.per_cell()
+    }
+    #[inline(always)]
+    fn fac(&self, w: usize, b: usize, cell: usize, atom: usize) -> &Factor {
+        &self.f[((w * self.b + b) * self.t + cell) * self.n + atom]
+    }
+    #[inline(always)]
+    fn at(&self, j: usize) -> (usize, usize) {
+        (self.weight[j % self.stages()], j / self.per_cell())
+    }
+    fn inter(&self, b: usize) -> &Inter {
+        &self.inter[if self.inter.len() == 1 { 0 } else { b }]
+    }
+    /// The phase index after step j.
+    fn after(&self, j: usize) -> usize {
+        if j == self.count() - 1 { self.end } else { self.post[j % self.stages()] }
+    }
+    fn rot(&self, j: usize, b: usize, out: &mut Vec<(f64, f64)>) {
+        let (w, cell) = self.at(j);
+        out.clear();
+        for q in 0..self.n {
+            let f = self.fac(w, b, cell, self.n - 1 - q);
+            out.push((f.c, f.s));
+        }
+    }
+    /// Per-bit factors: D_l of step `j` (if any) times D_r of step `next` (if any).
+    fn bits(&self, j: Option<usize>, next: Option<usize>, b: usize, out: &mut Vec<[C; 2]>) {
+        out.clear();
+        for q in 0..self.n {
+            let atom = self.n - 1 - q;
+            let mut f = [ONE, ONE];
+            if let Some(j) = j {
+                let (w, cell) = self.at(j);
+                f = self.fac(w, b, cell, atom).l;
+            }
+            if let Some(m) = next {
+                let (w, cell) = self.at(m);
+                f[1] = cmul(f[1], self.fac(w, b, cell, atom).r1);
+            }
+            out.push(f);
+        }
+    }
+}
+
+unsafe fn forward_row<T: V>(plan: &Plan, x: St, b: usize, start: usize, stop: usize, par: bool) {
+    let sh = shape(plan.n);
+    let d = 1usize << plan.n;
+    let inter = plan.inter(b);
+    let mut rot = Vec::with_capacity(plan.n);
+    let mut bits = Vec::with_capacity(plan.n);
+    if start == stop {
+        if start == 0 {
+            plan.bits(None, None, b, &mut bits);
+            let dg = Diag { f: &bits, phase: Some(plan.start), inter };
+            diag_all::<T>(x, None, &dg, d, par);
+        }
+        return;
+    }
+    for j in start..stop {
+        // the diagonal before step j: [start phase and] D_r(j), or D_r(j) . phase(j-1) . D_l(j-1)
+        let (prev, phase) = if j == start {
+            (None, if j == 0 { Some(plan.start) } else { None })
+        } else {
+            (Some(j - 1), Some(plan.after(j - 1)))
+        };
+        plan.bits(prev, Some(j), b, &mut bits);
+        let dg = Diag { f: &bits, phase, inter };
+        plan.rot(j, b, &mut rot);
+        layer_fwd::<T>(x, &sh, &rot, &dg, par);
+    }
+    plan.bits(Some(stop - 1), None, b, &mut bits);
+    let dg = Diag { f: &bits, phase: Some(plan.after(stop - 1)), inter };
+    diag_all::<T>(x, None, &dg, d, par);
+}
+
+/// grad_u[w, b, cell, i] = (D_l G' D_l^H) @ u[w, b, cell, i]
+unsafe fn flush(plan: &Plan, acc: &mut [Vec<Acc>], gu: *mut C, b: usize, cell: usize) {
+    let u = plan.u as *const C;
+    let n = plan.n;
+    for w in 0..plan.w {
+        let base = (((w * plan.b + b) * plan.t + cell) * n) * 4;
+        for i in 0..n {
+            let gp = acc[w][i];
+            let l = plan.fac(w, b, cell, i).l;
+            let g = [gp[0], cmul(cmul(l[0], conj(l[1])), gp[1]), cmul(cmul(l[1], conj(l[0])), gp[2]), gp[3]];
+            let p = u.add(base + i * 4);
+            let m = [*p, *p.add(1), *p.add(2), *p.add(3)];
+            let o = gu.add(base + i * 4);
+            *o = cadd(cmul(g[0], m[0]), cmul(g[1], m[2]));
+            *o.add(1) = cadd(cmul(g[0], m[1]), cmul(g[1], m[3]));
+            *o.add(2) = cadd(cmul(g[2], m[0]), cmul(g[3], m[2]));
+            *o.add(3) = cadd(cmul(g[2], m[1]), cmul(g[3], m[3]));
+            acc[w][i] = [C::default(); 4];
+        }
+    }
+}
+
+unsafe fn backward_row<T: V>(plan: &Plan, bs: St, ls: St, gu: Option<*mut C>, b: usize, par: bool) {
+    let sh = shape(plan.n);
+    let (n, count, d) = (plan.n, plan.count(), 1usize << plan.n);
+    let inter = plan.inter(b);
+    let mut rot = Vec::with_capacity(n);
+    let mut bits = Vec::with_capacity(n);
+    let mut acc: Vec<Vec<Acc>> = vec![vec![[C::default(); 4]; n]; plan.w];
+    for j in (0..count).rev() {
+        plan.rot(j, b, &mut rot);
+        let next = if j + 1 < count { Some(j + 1) } else { None };
+        plan.bits(Some(j), next, b, &mut bits);
+        let dg = Diag { f: &bits, phase: Some(plan.after(j)), inter };
+        let (w, cell) = plan.at(j);
+        let a = if gu.is_some() { Some(acc[w].as_mut_slice()) } else { None };
+        layer_back::<T>(bs, ls, &sh, &rot, &dg, a, par);
+        if j % plan.per_cell() == 0 {
+            if let Some(g) = gu {
+                flush(plan, &mut acc, g, b, cell);
+            }
+        }
+    }
+    plan.bits(None, if count > 0 { Some(0) } else { None }, b, &mut bits);
+    let dg = Diag { f: &bits, phase: Some(plan.start), inter };
+    diag_all::<T>(bs, Some(ls), &dg, d, par);
+}
+
+// ------------------------------------------------------------------ dispatch
+
+#[derive(Clone, Copy, PartialEq)]
+enum Isa {
+    Scalar,
+    #[cfg(target_arch = "x86_64")]
+    Avx2,
+}
+fn isa() -> Isa {
+    if std::env::var_os("COSMIQ_RS_SCALAR").is_some() {
+        return Isa::Scalar;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+        return Isa::Avx2;
+    }
+    Isa::Scalar
+}
+
+unsafe fn run_forward(plan: &Plan, x: St, b: usize, start: usize, stop: usize, par: bool) {
+    match isa() {
+        #[cfg(target_arch = "x86_64")]
+        Isa::Avx2 => forward_row::<avx::A4>(plan, x, b, start, stop, par),
+        Isa::Scalar => forward_row::<S4>(plan, x, b, start, stop, par),
+    }
+}
+unsafe fn run_backward(plan: &Plan, bs: St, ls: St, gu: Option<*mut C>, b: usize, par: bool) {
+    match isa() {
+        #[cfg(target_arch = "x86_64")]
+        Isa::Avx2 => backward_row::<avx::A4>(plan, bs, ls, gu, b, par),
+        Isa::Scalar => backward_row::<S4>(plan, bs, ls, gu, b, par),
+    }
+}
+
+// ------------------------------------------------------------------ python
+
+#[allow(clippy::too_many_arguments)]
+fn make_plan(
+    n: usize, w: usize, b: usize, t: usize, weight: Vec<usize>, post: Vec<usize>, start: usize,
+    end: usize, n_sub: usize, u: usize, thetas: Vec<f64>, j: usize, j_rows: usize, gamma: usize,
+) -> Plan {
+    let up = u as *const C;
+    let f = (0..w * b * t * n)
+        .map(|e| unsafe { factor([*up.add(4 * e), *up.add(4 * e + 1), *up.add(4 * e + 2), *up.add(4 * e + 3)]) })
+        .collect();
+    let gamma = if gamma == 0 { None } else { Some(unsafe { std::slice::from_raw_parts(gamma as *const f64, n) }) };
+    let inter = (0..j_rows)
+        .map(|r| {
+            let jr = unsafe { std::slice::from_raw_parts((j as *const f64).add(r * n * n), n * n) };
+            Inter::new(n, jr, gamma, &thetas)
+        })
+        .collect();
+    Plan { n, w, b, t, weight, post, start, end, n_sub, u, f, inter }
+}
+
+fn rows<F: Fn(usize, bool) + Sync>(b: usize, d: usize, row: F) {
+    if d >= PAR_D || b == 1 {
+        for r in 0..b {
+            row(r, d >= PAR_D);
+        }
+    } else {
+        (0..b).into_par_iter().for_each(|r| row(r, false));
+    }
+}
+
+/// Steps [start, stop) on x [B, D] (interleaved complex128) in place. N >= 2.
+/// thetas: c * tau per phase index; j: couplings [J_rows, N, N] float64 (atom order);
+/// gamma: damping rates [N] float64 or 0.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn forward(
+    py: Python<'_>, x: usize, n: usize, w: usize, b: usize, t: usize, weight: Vec<usize>,
+    post: Vec<usize>, start_phase: usize, end_phase: usize, n_sub: usize, u: usize,
+    thetas: Vec<f64>, j: usize, j_rows: usize, gamma: usize, start: usize, stop: usize,
+) {
+    let d = 1usize << n;
+    py.allow_threads(|| {
+        let plan = make_plan(n, w, b, t, weight, post, start_phase, end_phase, n_sub, u, thetas, j, j_rows, gamma);
+        rows(b, d, |r, par| unsafe {
+            let ptr = (x as *mut f64).add(2 * r * d);
+            to_aosoa(ptr, d);
+            run_forward(&plan, St(P(ptr)), r, start, stop, par);
+            from_aosoa(ptr, d);
+        });
+    });
+}
+
+/// The whole reverse sweep on pair [2, B, D] in place; grad_u (0 for none) [W, B, n_t, N, 2, 2].
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn backward(
+    py: Python<'_>, pair: usize, grad_u: usize, n: usize, w: usize, b: usize, t: usize,
+    weight: Vec<usize>, post: Vec<usize>, start_phase: usize, end_phase: usize, n_sub: usize,
+    u: usize, thetas: Vec<f64>, j: usize, j_rows: usize, gamma: usize,
+) {
+    let d = 1usize << n;
+    py.allow_threads(|| {
+        let plan = make_plan(n, w, b, t, weight, post, start_phase, end_phase, n_sub, u, thetas, j, j_rows, gamma);
+        rows(b, d, |r, par| unsafe {
+            let (pb, pl) = ((pair as *mut f64).add(2 * r * d), (pair as *mut f64).add(2 * (b + r) * d));
+            to_aosoa(pb, d);
+            to_aosoa(pl, d);
+            let gu = if grad_u == 0 { None } else { Some(grad_u as *mut C) };
+            run_backward(&plan, St(P(pb)), St(P(pl)), gu, r, par);
+            from_aosoa(pb, d);
+            from_aosoa(pl, d);
+        });
+    });
+}
+
+#[pyfunction]
+fn isa_name() -> &'static str {
+    match isa() {
+        #[cfg(target_arch = "x86_64")]
+        Isa::Avx2 => "avx2+fma",
+        Isa::Scalar => "scalar",
+    }
+}
+
+#[pymodule]
+fn cosmiq_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(forward, m)?)?;
+    m.add_function(wrap_pyfunction!(backward, m)?)?;
+    m.add_function(wrap_pyfunction!(isa_name, m)?)?;
+    m.add_function(wrap_pyfunction!(blk::blk_forward, m)?)?;
+    m.add_function(wrap_pyfunction!(su::scheme_u, m)?)?;
+    m.add_function(wrap_pyfunction!(dense::dense_forward, m)?)?;
+    m.add_function(wrap_pyfunction!(dm::dm_forward, m)?)?;
+    m.add_function(wrap_pyfunction!(dense::dense_backward, m)?)?;
+    m.add_function(wrap_pyfunction!(su::scheme_u_vjp, m)?)?;
+    m.add_function(wrap_pyfunction!(blk::blk_backward, m)?)?;
+    Ok(())
+}

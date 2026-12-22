@@ -368,6 +368,10 @@ class Density:
     ) -> torch.Tensor:
         ends, inner = pair
         backend, atoms = self.backend, self.atoms
+        from cosmiq.emulator import _rust
+
+        if _rust.available() and x.device.type == "cpu":
+            return _rust.density_forward(self, x, u, half, pair, rows, n_sub)
         runner = backend.runner(x)
         cells = u.shape[1]
         block = _split.block_cells(backend, u.shape[0])

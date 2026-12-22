@@ -1,0 +1,20 @@
+[package]
+name = "cosmiq_rs"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "cosmiq's split engine (forward run and reversible adjoint) as one native call"
+
+[lib]
+name = "cosmiq_rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.23", features = ["extension-module", "abi3-py311"] }
+rayon = "1.12"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"

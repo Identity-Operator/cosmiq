@@ -78,7 +78,7 @@ import torch
 from cosmiq._errors import FormatError
 
 Method = Literal["auto", "split", "krylov", "dense", "density_matrix"]
-Backend = Literal["auto", "torch-ref", "torch-kron", "triton"]
+Backend = Literal["auto", "torch-ref", "torch-kron", "triton", "rust"]
 Precision = Literal["auto", "single", "double"]
 Gradient = Literal["auto", "adjoint", "checkpoint", "none", "trajectory"]
 Cells = Literal["midpoint", "cf4"]
@@ -290,7 +290,9 @@ class EngineOptions:
     "density_matrix" evolves rho, with `Problem.channels` (`_density`): N ≤ 12, gradients
     N ≤ 10, complex128, Strang only, on torch-kron or torch-ref."""
     backend: Backend = "auto"
-    """For `split`. "auto": `torch-kron`, or `triton` when it has proved itself (plan §4.5)."""
+    """For `split`. "auto": `torch-kron`, or `triton` when it has proved itself (plan §4.5);
+    on the CPU in complex128, `rust` when the optional `cosmiq_rs` extension is installed (the
+    same steps in one native call, to rounding; `COSMIQ_RUST=0` switches it off)."""
     precision: Precision = "auto"
     """"auto": double on the CPU; single storage with float64 phases and reductions on CUDA."""
     gradient: Gradient = "auto"

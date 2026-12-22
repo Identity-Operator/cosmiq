@@ -171,10 +171,33 @@ benchmark's P-a sweep and on random drives (about 0.7x Suzuki's and 0.4x Yoshida
 
 
 class Phases:
-    """The interaction phases e^{-i·c·τ·V} of one τ, [P, D], by weight c."""
+    """The interaction phases e^{-i·c·τ·V} of one τ, [P, D], by weight c.
 
-    def __init__(self, arrays: dict[float, torch.Tensor]) -> None:
-        self.arrays = arrays
+    Built lazily: `build` keeps V, τ and the damping (`source`), and the arrays are made on
+    first use. The `rust` backend never uses them (it builds the phase from V's couplings
+    itself), so a run there holds no phase array at all."""
+
+    def __init__(
+        self, arrays: dict[float, torch.Tensor] | None = None, lazy: tuple[Any, ...] | None = None
+    ) -> None:
+        self._arrays = arrays
+        self._lazy = lazy
+        self.source = None if lazy is None else (*lazy[:3], lazy[5])
+        """(v [P, D] float64, tau, damping [D] or None, weights) when built from V."""
+
+    @property
+    def arrays(self) -> dict[float, torch.Tensor]:
+        if self._arrays is None:
+            v, tau, damping, dtype, scheme, _ = self._lazy
+            self._arrays = {
+                c: phase_factor(v, c * tau, dtype, damping) for c in scheme.phase_weights
+            }
+        return self._arrays
+
+    @property
+    def weights(self) -> list[float]:
+        """The phase weights c, in the arrays' order."""
+        return list(self._arrays) if self._arrays is not None else list(self._lazy[5])
 
     @classmethod
     def build(
@@ -187,7 +210,7 @@ class Phases:
     ) -> "Phases":
         """`damping` ([D], d(x) = Σᵢ Γᵢ·sᵢ(x)) adds H_eff's damping to every phase stage, as
         a magnitude (`phase_factor`)."""
-        return cls({c: phase_factor(v, c * tau, dtype, damping) for c in scheme.phase_weights})
+        return cls(lazy=(v, tau, damping, dtype, scheme, scheme.phase_weights))
 
     def __getitem__(self, weight: float) -> torch.Tensor:
         return self.arrays[weight]
@@ -212,6 +235,10 @@ def scheme_u(
 ) -> torch.Tensor:
     """uᵢ for every rotation weight, [W, B, n_t, N, 2, 2], without autograd: built a piece of
     cells at a time (`u_pieces`), so the closed form's temporaries don't grow with n_t."""
+    from cosmiq.emulator import _rust
+
+    if _rust.native_u(omega) and phase.dtype == torch.float64:
+        return _rust.scheme_u(omega, phase, detuning, [tau * w for w in scheme.rotation_weights])
     batch, cells, atoms = omega.shape
     out = torch.empty(
         len(scheme.rotation_weights),
@@ -237,6 +264,12 @@ def tracked_scheme_u(
     """`scheme_u` with autograd, for a gradient run: the same pieces, each one's graph not kept
     but rebuilt in backward, a piece at a time (about 40 [W, B, cells, N] intermediates each;
     `_Rebuilt`). The values are bitwise `scheme_u`'s."""
+    from cosmiq.emulator import _rust
+
+    if _rust.native_u(omega) and phase.dtype == torch.float64:
+        taus = [tau * w for w in scheme.rotation_weights]
+        out: torch.Tensor = _rust.TrackedU.apply(omega, phase, detuning, taus)  # type: ignore[no-untyped-call,unused-ignore]
+        return out
     pieces = [
         _Rebuilt.apply(omega[:, piece], phase[:, piece], detuning[:, piece], tau, scheme)  # type: ignore[no-untyped-call,unused-ignore]  # typed in torch >= 2.5 stubs
         for piece in u_pieces(omega, scheme)
@@ -699,9 +732,19 @@ class Steps:
         """Each stage's following phase weight (the last stage's merges with the next)."""
         self.stages = scheme.stages
         self.per_cell = n_sub * self.stages
-        self._phase_weights = list(phases.arrays)
+        self._phase_weights = phases.weights
         self._blocks: dict[tuple[bool, int], tuple[int, list[object]]] = {}
-        self.unpack([u, *phases.arrays.values()])
+        self.fused = bool(
+            getattr(backend, "fused", False)
+            and phases.source is not None
+            and dtype == torch.complex128
+        )
+        """The native path: the phases stay lazy (`Phases.source`), never materialised."""
+        if self.fused:
+            self._lazy_phases = phases
+            self.unpack([u])
+        else:
+            self.unpack([u, *phases.arrays.values()])
         self.n_cells = int(self.u.shape[2])
         self.count = self.n_cells * self.per_cell
         self.block = block_cells(backend, int(self.u.shape[1]))
@@ -712,6 +755,9 @@ class Steps:
         u, *arrays = tensors
         self.u = u if u.dim() == 6 else u[None]
         """[W, B, n_t, N, 2, 2]: uᵢ per rotation weight."""
+        if getattr(self, "fused", False):
+            self.phases = self._lazy_phases
+            return
         self.phases = Phases(dict(zip(self._phase_weights, arrays, strict=True)))
         self.post = [self.phases[c] for c in self.post_weights]
         scheme = self.scheme
@@ -722,14 +768,31 @@ class Steps:
     def pack(self) -> list[torch.Tensor]:
         """u and the phase arrays, which the steps then let go of (`release`): a gradient run
         hands them to autograd to save, and `unpack`s them for its backward pass."""
-        tensors = [self.u, *self.phases.arrays.values()]
+        tensors = [self.u] if self.fused else [self.u, *self.phases.arrays.values()]
         self.release()
         return tensors
 
     def release(self) -> None:
         """Drop u, the phases and the operands built from them."""
-        del self.u, self.phases, self.post, self.start, self.end, self._substep
+        for name in ("u", "phases", "post", "start", "end", "_substep"):
+            self.__dict__.pop(name, None)
         self._blocks.clear()
+
+    def __getattr__(self, name: str) -> Any:
+        # fused mode: the torch fallbacks (checkpointing, a per-cell callback) ask for the
+        # phase operands; they are materialised from the lazy phases then, once
+        if name in ("post", "start", "end", "_substep") and self.__dict__.get("fused"):
+            phases = self.__dict__["phases"]
+            scheme = self.__dict__["scheme"]
+            post = [phases[c] for c in self.__dict__["post_weights"]]
+            self.__dict__.update(
+                post=post,
+                start=phases[scheme.phases[0]],
+                end=phases[scheme.phases[-1]],
+                _substep=list(zip(self.__dict__["weight"], post, strict=True)),
+            )
+            return self.__dict__[name]
+        raise AttributeError(name)
 
     def op(self, cell: int, weight: int, *, inverse: bool = False) -> object:
         """Cell `cell`'s operand for a rotation weight; the last block built is kept, per
@@ -772,6 +835,11 @@ class Steps:
         cell) on its own (0.2.0 C1-d): the same ops on the same tensors in the same order as
         step by step. No step sequence outlives its call, so a block's operands are let go of
         before the next block is built."""
+        if keep is None and self.fused:
+            from cosmiq.emulator import _rust
+
+            if _rust.native(x):
+                return _rust.forward(self, x, start, stop)
         runner = self.backend.runner(x)
         if keep is not None:
             for j in range(start, stop):
@@ -875,16 +943,27 @@ def integrate_cells(
     without damping)."""
     steps = Steps(backend, u, phases, n_sub, psi0.dtype, scheme)
     norms = row_norms(psi0)
+    from cosmiq.emulator import _rust
+
+    native = steps.fused and _rust.native(psi0)
     with torch.no_grad():
         runner = backend.runner(psi0.clone())
+        if native:
+            state = runner.state.contiguous()
         if boundary is not None:
-            boundary(0, runner.state, None)
+            boundary(0, state if native else runner.state, None)
         for cell in range(steps.n_cells):
+            if native:
+                _rust.forward_cell(steps, state, cell)
+                decay = _rescale(state, norms) if renormalise else None
+                if boundary is not None:
+                    boundary(cell + 1, state, decay)
+                continue
             steps.cell(runner, cell)
             decay = _rescale(runner.state, norms) if renormalise else None
             if boundary is not None:
                 boundary(cell + 1, runner.state, decay)
-        return finish(runner.state, norms)
+        return finish(state if native else runner.state, norms)
 
 
 def _rescale(x: torch.Tensor, norms: torch.Tensor) -> torch.Tensor:

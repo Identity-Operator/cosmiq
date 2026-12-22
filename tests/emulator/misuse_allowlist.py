@@ -10,11 +10,12 @@ MISUSE: dict[tuple[str, str, str], tuple[int, str]] = {
         "no probabilities",
     ),
     ("_api", "Emulator.__init__", "FormatError"): (
-        9,
+        12,
         "precision, method, backend, gradient or cells not one of its literals; samples_only "
         "not a bool; samples_only with an observable; max_memory not a whole number >= 1; space "
         "not a literal; blockade= without space='blockade'; bond_dim= without space='tensor'; "
-        "threads not 'auto', 'torch' or an int >= 1; threads= without space='full'",
+        "threads not 'auto', 'torch' or an int >= 1; threads= without space='full'; "
+        "reuse_control not an int, or below 0; reuse_control= without space='full'",
     ),
     ("_api", "Emulator.__init__", "TypeError"): (1, "observable= not an Observable"),
     ("_api", "Emulator._full", "FormatError"): (
