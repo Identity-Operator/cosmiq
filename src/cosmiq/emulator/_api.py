@@ -87,7 +87,7 @@ NORM_TOLERANCE = 1e-5
 through a few gates, tight enough to catch one that was never normalised."""
 
 _METHODS = ("auto", "split", "krylov", "dense", "density_matrix")
-_BACKENDS = ("auto", "torch-ref", "torch-kron", "triton")
+_BACKENDS = ("auto", "torch-ref", "torch-kron", "triton", "rust")
 _PRECISIONS = ("auto", "single", "double")
 _GRADIENTS = ("auto", "adjoint", "checkpoint", "none", "trajectory")
 _SPACES = ("full", "blockade", "tensor")
@@ -225,8 +225,22 @@ class Emulator(torch.nn.Module):
         bond_dim: int | None = None,
         cells: Literal["midpoint", "cf4"] = "midpoint",
         threads: int | Literal["auto", "torch"] = "auto",
+        reuse_control: int = 0,
     ) -> None:
         super().__init__()
+        if isinstance(reuse_control, bool) or not isinstance(reuse_control, int):
+            raise FormatError(f"reuse_control must be an int >= 0, not {reuse_control!r}")
+        if reuse_control < 0:
+            raise FormatError(f"reuse_control must be an int >= 0, not {reuse_control!r}")
+        if reuse_control and space != "full":
+            raise FormatError("reuse_control= is for space='full'")
+        self.reuse_control = reuse_control
+        """0: every call runs split's error control. k > 0: a call reuses the n_sub and order
+        the last validated call chose, with no error control of its own, and every k-th
+        call (and any call whose dt, cells or batch differ) validates again. For training
+        loops whose parameters move a little per step; each reusing call says so in its
+        report's notes."""
+        self._reuse: dict[str, Any] | None = None
         reason = _reason(unverified)
         self._unverified = reason
         self._unverified_site = None if reason is None else _provenance.site()
@@ -388,22 +402,62 @@ class Emulator(torch.nn.Module):
         """
         self._last_report = None
         checks = self._checks()
-        with through(self._unverified is not None), _disclosed(checks, self.space == "full"):
-            result = self._call(
-                schedule,
-                observables,
-                shots,
-                noise,
-                trajectories,
-                seed,
-                spec,
-                dt,
-                keep_state,
-                initial,
-                checks,
-            )
+        reused = self._reused()
+        saved = self.options
+        if reused is not None:
+            self.options = dataclasses.replace(saved, n_sub=reused["n_sub"], order=reused["order"])
+        try:
+            with through(self._unverified is not None), _disclosed(checks, self.space == "full"):
+                result = self._call(
+                    schedule,
+                    observables,
+                    shots,
+                    noise,
+                    trajectories,
+                    seed,
+                    spec,
+                    dt,
+                    keep_state,
+                    initial,
+                    checks,
+                )
+        finally:
+            self.options = saved
+        self._record(result, reused)
         self._last_report = result.report
         return result
+
+    def _reused(self) -> dict[str, Any] | None:
+        """`reuse_control`'s plan for this call: the validated n_sub and order, or None."""
+        state = self._reuse
+        if not self.reuse_control or self.options.n_sub is not None or state is None:
+            return None
+        return state if state["calls"] < self.reuse_control else None
+
+    def _record(self, result: EmulationResult, reused: dict[str, Any] | None) -> None:
+        if not self.reuse_control or self.options.n_sub is not None:
+            return
+        report = result.report
+        infos = report.infos
+        dims = (report.dt, report.n_cells, report.batch_size)
+        if reused is None:
+            choices = {(i.n_sub, i.order) for i in infos}
+            ok = infos and all(i.method == "split" for i in infos) and len(choices) == 1
+            if ok:
+                n_sub, order = choices.pop()
+                self._reuse = {"n_sub": n_sub, "order": order, "calls": 0, "dims": dims}
+            else:
+                self._reuse = None
+            return
+        reused["calls"] += 1
+        if dims != reused["dims"]:
+            self._reuse = None
+        note = (
+            f"reuse_control={self.reuse_control}: n_sub={reused['n_sub']}, order="
+            f"{reused['order']} reused from the last validated call, no error control here"
+            f" (call {reused['calls']} of {self.reuse_control} before the next validation)"
+        )
+        result.report = dataclasses.replace(report, notes=(*report.notes, note))
 
     def _checks(self) -> Checks:
         """One call's `Checks`: eager in the full space, so that a strict call stops at its

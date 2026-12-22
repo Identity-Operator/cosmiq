@@ -68,6 +68,15 @@ def evolve_dense(problem: Problem) -> torch.Tensor:
     chunk of `chunk_cells` cells, then ψ ← U_k·ψ cell by cell. Without grad, runs of identical
     cells share one exponential (raised to their count by repeated squaring)."""
     check_size(problem.n_atoms)
+    from cosmiq.emulator import _rust_dense
+
+    if _rust_dense.available(problem):
+        return _rust_dense.evolve(problem)
+    return torch_evolve(problem)
+
+
+def torch_evolve(problem: Problem) -> torch.Tensor:
+    """`evolve_dense` in torch: batched matrix_exp, plain autograd (any order)."""
     atoms, batch = problem.n_atoms, problem.batch_size
     size = 1 << atoms
     v = interaction_diagonal(problem.positions, problem.c6)

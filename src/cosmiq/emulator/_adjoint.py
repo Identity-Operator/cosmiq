@@ -166,6 +166,12 @@ def adjoint_backward(
 ) -> tuple[torch.Tensor | None, torch.Tensor]:
     """The reverse sweep from (ψ(T), λ(T)): the cotangents of u (or None) and the pair
     [2, B, D] it ends with, (conj(ψ₀^rebuilt), λ₀)."""
+    if steps.fused:
+        from cosmiq.emulator import _rust
+
+        if _rust.native(state):
+            with torch.no_grad():
+                return _rust.backward(steps, _pair(state, grad), need_u)
     sweep = _Sweep(steps, _pair(state, grad), need_u)
     with torch.no_grad():
         sweep.back(steps.count, 0)

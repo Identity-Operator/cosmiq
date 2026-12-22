@@ -225,6 +225,7 @@ def test_the_summed_terms_bound_a_runs(monkeypatch: pytest.MonkeyPatch) -> None:
         taken.append(out[1] + 1)
         return out
 
+    monkeypatch.setenv("COSMIQ_RUST", "0")  # the torch path's series (the native one has its own)
     monkeypatch.setattr(engine, "series", counting)
     schedule = chain(8)
     Emulator(space="blockade").run(schedule, spec=REF, observables=[density()])

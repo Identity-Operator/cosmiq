@@ -15,6 +15,7 @@ from cosmiq.emulator import (
     _density,
     _memory,
     _provenance,
+    _rust,
     _split,
     _threads,
     _trajectory,
@@ -63,7 +64,7 @@ no routing (`_routed`)."""
 
 C128 = torch.complex128
 _METHODS = ("auto", "split", "krylov", "dense", "density_matrix")
-_BACKENDS = ("auto", "torch-ref", "torch-kron", "triton")
+_BACKENDS = ("auto", "torch-ref", "torch-kron", "triton", "rust")
 _PRECISIONS = ("auto", "single", "double")
 _GRADIENTS = ("auto", "adjoint", "checkpoint", "none", "trajectory")
 _CELLS = ("midpoint", "cf4")
@@ -449,6 +450,11 @@ def _split_or_krylov(
     estimator: _split.Backend = (
         _split.RefBackend(atoms) if options.backend == "torch-ref" else _split.KronBackend(atoms)
     )
+    if _rust.available() and (
+        options.backend == "rust"
+        or (options.backend == "auto" and device.type == "cpu" and dtype == C128)
+    ):
+        estimator = _rust.RustBackend(atoms)
     v = interaction_diagonal(problem.positions, problem.c6)
     if options.n_sub is not None:
         scheme = _split.FOURTH if options.order == 4 else _split.STRANG

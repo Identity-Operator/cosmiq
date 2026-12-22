@@ -12,9 +12,13 @@ import pytest
 import torch
 
 from cosmiq._errors import Accepted, FormatError
-from cosmiq.emulator import _adjoint, _engine, _memory, _precision, _split, _triton
+from cosmiq.emulator import _adjoint, _engine, _memory, _precision, _rust, _split, _triton
 from cosmiq.emulator._contracts import EngineOptions, Problem
 from cosmiq.emulator._engine import evolve, memory_estimate
+
+CPU_SPLIT = "rust" if _rust.available() else "torch-kron"
+"""`split`'s backend on the CPU in complex128 under backend="auto": the native kernel when the
+`cosmiq_rs` extension is installed."""
 
 F64, C64, C128 = torch.float64, torch.complex64, torch.complex128
 C6 = 5420158.53
@@ -101,7 +105,7 @@ def test_dense_reports_itself() -> None:
 def test_split_reports_its_choices_and_estimates_on_every_call() -> None:
     p = chain(3)
     first = evolve(p, EngineOptions(tol=1e-6)).info
-    assert (first.method, first.backend, first.dtype) == ("split", "torch-kron", "complex128")
+    assert (first.method, first.backend, first.dtype) == ("split", CPU_SPLIT, "complex128")
     assert first.n_sub is not None
     assert first.error_estimate is not None
     assert first.error_estimate <= 1e-6
@@ -109,13 +113,13 @@ def test_split_reports_its_choices_and_estimates_on_every_call() -> None:
     assert first.estimate_seconds > 0.0
     assert first.notes[0] == "precision auto: complex128 on cpu"
     assert first.notes[1].startswith("order ")
-    assert first.notes[2] == "backend auto: torch-kron (triton off: no CUDA)"
+    assert first.notes[2] == f"backend auto: {CPU_SPLIT} (triton off: no CUDA)"
     assert first.notes[3].startswith("error control ran Strang n = ")
     assert first.notes[4].startswith(f"n_sub {first.n_sub}: of the probe pair at ")
     assert first.notes[5].startswith("method auto: split (")
     # Every probe run is recorded, the kept one too; the notes list them without their times.
     assert [q.n for q in first.probes][-1] == first.n_sub
-    assert all(q.backend == "torch-kron" and q.dtype == "complex128" for q in first.probes)
+    assert all(q.backend == CPU_SPLIT and q.dtype == "complex128" for q in first.probes)
     kept = first.probes[-1].seconds  # the forward's own time; the rest is the error control's
     assert first.estimate_seconds >= sum(q.seconds for q in first.probes) - kept
     again = evolve(p, EngineOptions(tol=1e-6)).info
@@ -835,7 +839,7 @@ def test_given_n_sub_and_order_take_the_same_steps_without_error_control(grad: b
     p = chain(3, cells=6, grad=grad)
     first = evolve(p, EngineOptions(tol=1e-8))
     options = _engine.repeat(EngineOptions(tol=1e-8), first.info)
-    assert (options.method, options.backend, options.precision) == ("split", "torch-kron", "double")
+    assert (options.method, options.backend, options.precision) == ("split", CPU_SPLIT, "double")
     assert (options.n_sub, options.order) == (first.info.n_sub, first.info.order)
     again = evolve(p, options)
     assert torch.equal(again.state, first.state)
