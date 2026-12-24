@@ -75,7 +75,10 @@ def local_field(positions: torch.Tensor, c6: float) -> float:
 def single_atom_h(omega: torch.Tensor, phase: torch.Tensor, detuning: torch.Tensor) -> torch.Tensor:
     """hᵢ = [[0, Ωᵢe^{-iφ}/2], [Ωᵢe^{+iφ}/2, -Δᵢ]], [B, n_t, N, 2, 2] complex128."""
     phi = phase[..., None].expand_as(omega)
-    x = torch.polar(omega / 2, phi)
+    # (Ω/2)·e^{iφ} by cos and sin, not torch.polar: polar's gradient in its modulus is 0 at
+    # modulus 0, so a cell with Ω = 0 would get dL/dΩ = 0 instead of its value.
+    half = omega / 2
+    x = torch.complex(half * phi.cos(), half * phi.sin())
     zero = torch.zeros_like(x)
     minus_delta = torch.complex(-detuning, torch.zeros_like(detuning))
     return torch.stack([torch.stack([zero, x.conj()], -1), torch.stack([x, minus_delta], -1)], -2)

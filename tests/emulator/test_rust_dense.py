@@ -101,10 +101,7 @@ def grads(p: Problem, run: Callable[[Problem], torch.Tensor]) -> list[torch.Tens
 
 def smooth(p: Problem) -> torch.Tensor:
     """torch's dense product, a matrix_exp per cell, with hᵢ's coupling built as Ω/2·(cos φ +
-    i sin φ). The reference where a cell has Ω = 0: there torch.polar (`single_atom_h`) has a
-    zero gradient in its modulus (its backward goes through the result's sign, 0 at 0), so
-    torch's path gives ∂L/∂Ω = 0 where the true derivative isn't
-    (`test_the_gradient_at_zero_omega`)."""
+    i sin φ), independently of `single_atom_h` (`test_the_gradient_at_zero_omega`)."""
     phi = p.phase[..., None].expand_as(p.omega)
     x = torch.complex(p.omega / 2 * torch.cos(phi), p.omega / 2 * torch.sin(phi))
     zero = torch.zeros_like(x)
@@ -288,9 +285,9 @@ def test_degenerate_cells(atoms: int) -> None:
 
 
 def test_the_gradient_at_zero_omega() -> None:
-    """Why `smooth` is the reference at Ω = 0: one atom, cell 2 undriven. The engine's ∂L/∂Ω
-    there agrees with a one-sided second-order finite difference (h = 1e-7, so within 1e-8);
-    torch's path gives 0."""
+    """One atom, cell 2 undriven: the engine's ∂L/∂Ω there agrees with a one-sided second-order
+    finite difference (h = 1e-7, so within 1e-8), and so does torch's path. (It gave 0 while
+    `single_atom_h` built hᵢ with torch.polar, whose gradient in the modulus is 0 at 0.)"""
     p = chain(1, 5, seed=1)
     omega = p.omega.clone()
     omega[:, 2] = 0.0
@@ -306,9 +303,9 @@ def test_the_gradient_at_zero_omega() -> None:
     difference = (-3 * values[0] + 4 * values[1] - values[2]) / (2 * h)
     assert abs(float(ours[1][0, 2, 0]) - difference) <= 1e-8
     assert abs(float(ours[1][0, 2, 0])) > 1e-4
-    assert float(torch_path[1][0, 2, 0]) == 0.0
-    for a, b in zip(ours[1:], exact[1:], strict=True):
-        assert float((a - b).abs().max()) <= GRAD_TOL * float(b.abs().max())
+    for reference in (exact, torch_path):
+        for a, b in zip(ours[1:], reference[1:], strict=True):
+            assert float((a - b).abs().max()) <= GRAD_TOL * float(b.abs().max())
 
 
 def test_a_degenerate_spectrum_with_drive() -> None:

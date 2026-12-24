@@ -144,3 +144,16 @@ def test_phases_are_reduced_in_float64_then_cast(monkeypatch: pytest.MonkeyPatch
         expected = torch.polar(torch.ones_like(theta), -theta).to(dtype)
         assert torch.equal(out, expected)
         assert torch.allclose(out.to(torch.complex128), torch.exp(-0.002j * v), atol=1e-6)
+
+
+def test_single_atom_h_differentiates_at_zero_omega() -> None:
+    """dhᵢ/dΩ = [[0, e^{-iφ}/2], [e^{iφ}/2, 0]] at Ω = 0 too (torch.polar's gradient in its
+    modulus is 0 there, so hᵢ isn't built with it)."""
+    omega = torch.zeros(1, 1, 1, dtype=torch.float64, requires_grad=True)
+    phase = torch.full((1, 1), 0.7, dtype=torch.float64)
+    detuning = torch.zeros(1, 1, 1, dtype=torch.float64)
+    h = single_atom_h(omega, phase, detuning)[0, 0, 0]
+    (h[1, 0].real + 2 * h[1, 0].imag + 3 * h[0, 1].imag).backward()  # type: ignore[no-untyped-call]
+    assert omega.grad is not None
+    want = (math.cos(0.7) + 2 * math.sin(0.7) - 3 * math.sin(0.7)) / 2
+    assert abs(float(omega.grad) - want) < 1e-15

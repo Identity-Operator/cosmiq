@@ -13,7 +13,13 @@ features:
   - |
     The engine runs at torch's intra-op thread count for each call, so ``threads=``,
     ``threads="auto"`` and ``OMP_NUM_THREADS`` apply to it as they do to torch. Its split
-    results don't depend on the thread count.
+    results don't depend on the thread count, and neither do ``dense``'s, which now has its
+    own eigensolver in the engine.
+fixes:
+  - |
+    ``method="dense"`` gave a gradient of 0 with respect to Ω at any cell where Ω is exactly 0,
+    instead of its value (torch's dense path, which every ``dense`` run took before). An
+    amplitude that starts at 0 now gets its gradient.
 upgrade:
   - |
     cosmiq's wheels are per platform (one abi3 wheel per OS and CPU for CPython 3.11 and up)
