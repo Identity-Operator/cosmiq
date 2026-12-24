@@ -970,13 +970,22 @@ def integrate_cells(
     `_contracts`): `boundary(k, state, decay)` at every cell boundary k = 0..n_t. With
     `renormalise` (damped phases), each cell's rows are renormalised to ψ₀'s norms, and `decay`
     is the cell's -ln(‖ψ̃_end‖²/‖ψ̃_start‖²) per row, float64, before that (None at k = 0, and
-    without damping)."""
+    without damping). On the native engine, a `_hardware.Trajectories` callback runs inside
+    it, every cell and boundary in one call (`_rust_hardware`)."""
     steps = Steps(backend, u, phases, n_sub, psi0.dtype, scheme)
     norms = row_norms(psi0)
     from cosmiq.emulator import _rust
 
     native = steps.fused and _rust.native(psi0)
     with torch.no_grad():
+        if native and boundary is not None:
+            from cosmiq.emulator import _rust_hardware
+
+            jumps = _rust_hardware.trajectories(boundary)
+            if jumps is not None:
+                state = psi0.clone().contiguous()
+                _rust_hardware.integrate(steps, state, norms if renormalise else None, jumps)
+                return finish(state, norms)
         runner = backend.runner(psi0.clone())
         if native:
             state = runner.state.contiguous()
