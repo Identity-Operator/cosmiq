@@ -142,6 +142,19 @@ def test_mixed_rates_match_torch() -> None:
     assert worst <= GRADIENT, worst
 
 
+@pytest.mark.parametrize("relax", [33.0, 40.0])
+def test_strong_channels_either_side_of_the_reversal_bound(relax: float) -> None:
+    """The adjoint runs rho back over a cell while its inverse channels grow no entry by more
+    than 16 (`GROWTH` in dm.rs), and recomputes the cell above that. N = 2, dt 0.02, n_sub 2,
+    Γ₁ per atom 33 (a growth of e^{4·33·0.02} ≈ 14: run back) and 40 (≈ 25: recomputed): the
+    gradient within GRADIENT of torch's either way."""
+    p = problem(2, 3, "none", seed=13)
+    rates = Channels(torch.full((2,), relax, dtype=F64), torch.zeros(2, dtype=F64))
+    p = dataclasses.replace(p, channels=rates)
+    worst = relative(gradients(p, "auto"), gradients(p, "torch-kron"))
+    assert worst <= GRADIENT, worst
+
+
 @pytest.mark.parametrize("kind", KINDS)
 @pytest.mark.parametrize("atoms", [1, 2, 3, 4, 5, 6])
 def test_gradient_matches_torch(atoms: int, kind: str) -> None:
@@ -279,7 +292,7 @@ def _call(**over: Any) -> None:
         "relax": np.full(n, 0.5),
         "dephase": np.zeros(n),
         "loss": np.full(rows * n, -1, dtype=np.int64),
-        "keep": np.zeros(cells * rows * d, dtype=np.complex128),
+        "keep": np.zeros((cells + 1) * rows * d, dtype=np.complex128),
     }
     args.update(over)
     _rs.dm_forward(**args)
@@ -323,7 +336,7 @@ def test_backward_boundary() -> None:
     u[..., 0, 0] = u[..., 1, 1] = 1.0
     rest = (rows, n, u.reshape(-1), cells, 1, 0.01, np.zeros(1), 1, np.zeros(1), np.zeros(1), None)
     lam = np.ones(4, dtype=np.complex128)
-    keep = np.zeros(4, dtype=np.complex128)
+    keep = np.zeros(8, dtype=np.complex128)  # (cells + 1) rows of D²
     grad_u = np.zeros(8, dtype=np.complex128)
     _rs.dm_backward(lam, grad_u, *rest, keep)
     with pytest.raises(ValueError, match="lam has"):
@@ -331,4 +344,4 @@ def test_backward_boundary() -> None:
     with pytest.raises(ValueError, match="grad_u has"):
         _rs.dm_backward(lam, grad_u[:7], *rest, keep)
     with pytest.raises(ValueError, match="keep has"):
-        _rs.dm_backward(lam, grad_u, *rest, keep[:3])
+        _rs.dm_backward(lam, grad_u, *rest, keep[:4])

@@ -6,9 +6,11 @@ The same model and step order as `_density.Density`'s torch path, so results agr
 channels as their rates, never a D²-sized phase or channel array, and works on rho in place.
 Rows with their own positions run in the same call.
 
-The gradient is the engine's adjoint: rho at each cell's start is kept (one [D²] row a cell), the
-cell is recomputed from it, and the cotangent runs back through the exact adjoint of each step,
-the rotation layers by split's reversible sweep. It returns u's cotangent (then Ω's, φ's and Δ's
+The gradient is the engine's adjoint: rho at each cell's start and rho(T) are kept (one [D²] row
+a cell, and one more), and the cotangent runs back through the exact adjoint of each step, the
+rotation layers by split's reversible sweep, with rho run back beside it from the cell's end (a
+cell with a loss, or with channels too strong to invert within the engine's bound, is recomputed
+from its start). It returns u's cotangent (then Ω's, φ's and Δ's
 through `_rust.TrackedU`) and rho₀'s (then ψ₀'s through rho₀ = |ψ₀⟩⟨ψ₀|). A second-order
 gradient (create_graph) takes the torch path instead, checkpointed per cell.
 """
@@ -97,8 +99,8 @@ class _Evolve(torch.autograd.Function):
         uc = _u(u)
         rows, cells = int(x.shape[0]), int(uc.shape[1])
         # `Density.tracked` calls this only when u or rho is tracked: a backward may follow,
-        # so each cell's input row is kept for it
-        keep = torch.empty(cells, rows, x.shape[1], dtype=C128)
+        # so each cell's input row, and rho(T), are kept for it
+        keep = torch.empty(cells + 1, rows, x.shape[1], dtype=C128)
         args, alive = _args(density, uc, n_sub, tau)
         threads()
         _rs.dm_forward(view(x), rows, *args, view(keep))

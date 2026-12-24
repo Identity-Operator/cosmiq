@@ -58,6 +58,8 @@ trait V: Copy + Send + Sync {
     fn fma(self, b: Self, c: Self) -> Self;
     /// c - self*b
     fn fnma(self, b: Self, c: Self) -> Self;
+    /// self / o, lane by lane
+    fn div(self, o: Self) -> Self;
     /// lanes [1,0,3,2]
     fn sw1(self) -> Self;
     /// lanes [2,3,0,1]
@@ -105,6 +107,10 @@ impl V for S4 {
         S4(std::array::from_fn(|i| {
             (-self.0[i]).mul_add(b.0[i], c.0[i])
         }))
+    }
+    #[inline(always)]
+    fn div(self, o: Self) -> Self {
+        S4(std::array::from_fn(|i| self.0[i] / o.0[i]))
     }
     #[inline(always)]
     fn sw1(self) -> Self {
@@ -160,6 +166,10 @@ mod avx {
         #[inline(always)]
         fn fnma(self, b: Self, c: Self) -> Self {
             unsafe { A4(_mm256_fnmadd_pd(self.0, b.0, c.0)) }
+        }
+        #[inline(always)]
+        fn div(self, o: Self) -> Self {
+            unsafe { A4(_mm256_div_pd(self.0, o.0)) }
         }
         #[inline(always)]
         fn sw1(self) -> Self {
