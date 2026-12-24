@@ -68,27 +68,45 @@ def scheme_u_vjp(
     g_detuning: _F | None,
 ) -> None: ...
 def dense_forward(
-    q: _C,
-    lam: _F,
+    omega: _F,
+    phase: _F,
+    detuning: _F,
+    v: _F,
     b: int,
     t: int,
-    d: int,
-    dt: float,
-    x: _C,
-    states: _C | None,
-    counts: list[float],
-) -> None: ...
-def dense_backward(
-    q: _C,
-    lam: _F,
-    b: int,
-    t: int,
-    d: int,
     n: int,
     dt: float,
+    chunk: int,
+    x: _C,
+    states: _C | None,
+) -> None: ...
+def dense_backward(
+    omega: _F,
+    phase: _F,
+    detuning: _F,
+    v: _F,
+    b: int,
+    t: int,
+    n: int,
+    dt: float,
+    chunk: int,
     states: _C,
     bar: _C,
-    g: _C,
+    g_omega: _F,
+    g_phase: _F,
+    g_detuning: _F,
+) -> None: ...
+def dense_eigh(a: _F, m: int, d: int, lam: _F, rt: _F) -> None: ...
+def dense_cell_eigh(
+    omega: _F,
+    phase: _F,
+    detuning: _F,
+    v: _F,
+    b: int,
+    t: int,
+    n: int,
+    lam: _F,
+    q: _C,
 ) -> None: ...
 def dm_forward(
     rho: _C,

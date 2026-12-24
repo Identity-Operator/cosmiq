@@ -7,6 +7,10 @@ differentiable by plain autograd. Refused above `MAX_ATOMS` atoms.
 0.2.0 (B2): the cells' exponentials are built in chunks, one batched `matrix_exp` each
 (`DENSE_CHUNK_BYTES`), then applied cell by cell; `method="auto"` runs it on the CPU up to
 `_engine.N_DENSE` atoms.
+
+0.3.0: on the CPU up to `_rust_dense.MAX_ATOMS` atoms the engine runs the whole cell loop, with
+its own eigensolver (`_rust_dense`); this module's torch path does the rest, and second-order
+gradients.
 """
 
 import torch
