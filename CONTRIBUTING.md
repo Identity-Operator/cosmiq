@@ -93,23 +93,32 @@ tools.api_snapshot --update` is the same environment.
 
 ## Releasing (maintainers)
 
-PyPI gets the exact wheel that was tested, never a rebuild. The `Release` workflow
-(`.github/workflows/release.yml`) publishes it by trusted publishing, with an sdist built from
-the tag, after a maintainer approves the `pypi` environment. (Set up once: that environment,
-with required reviewers, and the PyPI project's trusted publisher for this repository,
-`release.yml` and `pypi`.)
+PyPI gets exactly the files that were built and tested, never a rebuild. cosmiq has a compiled
+engine (`cosmiq._rs`, in `rust/`), so a release is one abi3 wheel per platform (CPython 3.11
+and later: Linux x86_64 and aarch64, macOS x86_64 and arm64, Windows x64) plus the sdist. The
+`Wheels` workflow (`.github/workflows/wheels.yml`) builds them from the tag with maturin and
+tests each wheel on its own platform. The `Release` workflow (`.github/workflows/release.yml`)
+publishes them by trusted publishing after a maintainer approves the `pypi` environment. (Set
+up once: that environment, with required reviewers, and the PyPI project's trusted publisher
+for this repository, `release.yml` and `pypi`.)
 
-1. In a reviewed pull request, set `version` in `pyproject.toml` (no `.dev`), add the release
-   notes' prelude (`uv run reno new release-X-Y-Z`), and check `uv run reno report`. Merge it.
-2. On the merged commit, build the wheel once (`uv build --wheel`), pass `tools/check_all.sh`
-   on Linux, and test that file. Note its sha256.
-3. Tag the commit, `git tag -a vX.Y.Z -m "cosmiq X.Y.Z"`, push the tag, and publish a GitHub
-   Release for it with that wheel, `cosmiq-X.Y.Z-py3-none-any.whl`, attached.
-4. **Actions → Release → Run workflow** from `main`, with the tag and the wheel's sha256. The
-   workflow refuses a wheel whose sha256 differs, whose files aren't the tag's `src/cosmiq/`,
-   or whose version isn't the tag's. It builds the sdist from the tag, runs
-   `tools/check_wheel.sh` and `twine check --strict` on both files, then waits for approval.
-5. After it publishes: build and publish the docs site for the release, copy the build's
+1. In a reviewed pull request, set `version` in `pyproject.toml` and `rust/Cargo.toml` (no
+   `.dev`), add the release notes' prelude (`uv run reno new release-X-Y-Z`), and check
+   `uv run reno report`. Merge it once CI, the `rust` job included, passes.
+2. On the merged commit, pass `tools/check_all.sh` on Linux. Tag the commit,
+   `git tag -a vX.Y.Z -m "cosmiq X.Y.Z"`, and push the tag.
+3. **Actions → Wheels → Run workflow** with the tag. Each platform's job builds its wheel,
+   installs it in a clean venv and runs a small program with a gradient on the engine. The
+   `sums` job writes `SHA256SUMS` over every wheel and the sdist and prints SHA256SUMS's own
+   sha256 in the run's summary. Download the run's `dist` artifact.
+4. Publish a GitHub Release for the tag with every file of `dist` attached, `SHA256SUMS`
+   included, and nothing else.
+5. **Actions → Release → Run workflow** from `main`, with the tag and SHA256SUMS's sha256. The
+   workflow refuses the release unless SHA256SUMS has that sha256, every file matches it, and
+   the Release holds exactly the files it lists, and it refuses wheels whose files aren't the
+   tag's `src/cosmiq/` or whose version isn't the tag's. It runs `twine check --strict` and
+   installs the Linux x86_64 wheel and the sdist in clean venvs, then waits for approval.
+6. After it publishes: build and publish the docs site for the release, copy the build's
    `notebooks/*.ipynb` to the `notebooks` branch (Colab reads them there), and open the next
    development version (`X.Y+1.0.dev0`).
 
