@@ -386,3 +386,20 @@ def test_the_emulator_agrees_with_torch_kron() -> None:
     )
     jumps = [n for n in mine.report.notes if "quantum jumps" in n]
     assert jumps == [n for n in ref.report.notes if "quantum jumps" in n]
+
+
+def test_damping_without_a_callback_runs_cell_by_cell() -> None:
+    """Damping alone (no callback): rust's per-cell path, within STATE_TOL of torch-kron's."""
+    jumps = _hardware.Trajectories(
+        range(3), 3, 4, atoms=3, cells=5, rates=_hardware.Rates(1.0, 2.0), lost=None, device=CPU
+    )
+    problem = _problem(
+        jumps, rows=3, atoms=3, cells=5, dt=0.05, seed=4, own_positions=False, initial=None
+    )
+    problem = dataclasses.replace(problem, boundary=None, record=None)
+    out = {}
+    for backend in ("auto", "torch-kron"):
+        options = EngineOptions(n_sub=2, order=2, backend=backend)  # type: ignore[arg-type]
+        evolution = _engine.evolve(problem, options)
+        out[evolution.info.backend] = evolution.state
+    torch.testing.assert_close(out["rust"], out["torch-kron"], rtol=0, atol=STATE_TOL)
