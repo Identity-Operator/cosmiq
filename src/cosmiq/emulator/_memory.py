@@ -56,6 +56,16 @@ backward's peak at a loss on torch 2.5.1 and 2.8.0 (an `aten::mul` in the backwa
 DENSITY_SUBSTEPS = 8
 """`density_matrix` with a gradient: the substeps a cell its estimate assumes when n_sub isn't
 known yet (the front end's chunking); the engine checks the run's own n_sub."""
+NATIVE_ARRAYS = 4, 7
+"""`density_matrix` on `rust` (`_rust_density`): [D²] complex128 arrays per row besides the
+adjoint's checkpoints. The forward and its error control: the kept probe, rho₀ and the copy
+the engine evolves, then the probes' difference and its norm's float64 moduli. With a
+gradient: rho(T), rho₀ kept for the backward, rho(T)'s cotangent and the engine's λ, and three
+for the caller's loss on rho(T) (what autograd keeps of it, such as |rho|, and its backward's
+temporaries; 5.5 rows were live at a peak in rust step 2's first measurement, with 5
+counted)."""
+NATIVE_KQ = 10
+"""dm.rs's diagonal tables span the low min(2N, `NATIVE_KQ`) bits (lib.rs KQ)."""
 
 
 def default_max_memory(device: torch.device) -> int:
@@ -94,6 +104,7 @@ def estimate(
     rotation_weights: int = 1,
     slots: int = CHECKPOINT_SLOTS,
     sub_cells: int = 1,
+    recompute: bool = True,
 ) -> int:
     """Peak bytes for one `evolve` and its backward pass, from the arrays each phase holds:
 
@@ -113,7 +124,8 @@ def estimate(
     known; `phase_arrays` and
     `rotation_weights` are the split scheme's distinct phases (2 for Strang, each [P, D]) and
     rotation weights (1 for Strang). `sub_cells`: engine cells per user cell (2 under
-    cells="cf4"), so the per-cell terms count n_cells·sub_cells cells."""
+    cells="cf4"), so the per-cell terms count n_cells·sub_cells cells. `recompute`:
+    `density_matrix` on `rust`, whether its adjoint recomputes cells (`native_density`)."""
     if n_cells is not None:
         n_cells *= sub_cells
     if method == "density_matrix":
@@ -124,6 +136,7 @@ def estimate(
             backend=backend,
             n_cells=n_cells,
             n_sub=n_steps,
+            recompute=recompute,
         )
     size = 1 << n_atoms
     item = torch.empty((), dtype=dtype).element_size()
@@ -196,6 +209,57 @@ def _dense_bytes(
     return saved + max(forward, backward)
 
 
+def native_density(
+    n_atoms: int,
+    batch: int,
+    *,
+    requires_grad: bool,
+    n_cells: int | None = None,
+    n_sub: int | None = None,
+    threads: int | None = None,
+    recompute: bool = True,
+) -> int:
+    """`density_matrix`'s peak bytes beyond OVERHEAD on `rust` (`_rust_density`, dm.rs), with
+    M = 16·D² a row's rho:
+
+    - the tensors: `NATIVE_ARRAYS` rows per row, and with a gradient the adjoint's checkpoints
+      ((n_t + 1)·M a row, held from the error control's first probe to the end of the
+      backward);
+    - the engine's own heap: a positions row's five diagonal tables and a thread's chunk table
+      (16·2^kq bytes each, kq = min(2N, `NATIVE_KQ`), the first counted for every row running,
+      shared positions or not), and with a gradient, per row running, its work state (M), one
+      layer's per-block and per-tile sums (64·2N bytes each) and, with `recompute`
+      (`_rust_density.recomputes`; unknown counts as True), the n_sub - 1 states of the cell it
+      recomputes;
+    - the rows running at once: `threads` (torch's intra-op count, which the engine follows;
+      None reads it) up to the batch when rows run on threads (B > 1 and D² ≤ 2^16), else one;
+    - the per-cell arrays and a piece of uᵢ, as torch's path counts them.
+
+    n_sub None counts `DENSITY_SUBSTEPS`."""
+    matrix = 16 << (2 * n_atoms)
+    bits = 2 * n_atoms
+    grad = int(requires_grad)
+    threads = torch.get_num_threads() if threads is None else threads
+    by_rows = batch > 1 and bits <= 16
+    running = min(batch, threads) if by_rows else 1
+    table = 16 << min(bits, NATIVE_KQ)
+    heap = (5 * running + threads) * table
+    entries = max(_split.U_PIECE, batch * n_atoms)
+    if n_cells is not None:
+        entries = min(entries, batch * n_atoms * n_cells)
+    piece = PIECE_BYTES[grad] * entries
+    inputs = (n_cells or 0) * batch * n_atoms * INPUT_BYTES[grad]
+    per_cell = (n_cells or 0) * batch * 2 * n_atoms * U_BYTES[grad] + inputs
+    arrays = NATIVE_ARRAYS[grad] * batch * matrix
+    if not requires_grad:
+        return arrays + heap + per_cell + piece
+    substeps = DENSITY_SUBSTEPS if n_sub is None else n_sub
+    kept = ((n_cells or 1) + 1) * batch * matrix
+    sums = 64 * bits * ((1 << max(bits - 8, 0)) + (1 << max(bits - 12, 0)) + 1)
+    heap += running * ((substeps if recompute else 1) * matrix + sums)
+    return kept + arrays + heap + per_cell + piece
+
+
 def density(
     n_atoms: int,
     batch: int,
@@ -204,8 +268,10 @@ def density(
     backend: str,
     n_cells: int | None = None,
     n_sub: int | None = None,
+    recompute: bool = True,
 ) -> int:
-    """`density_matrix`'s peak bytes beyond OVERHEAD (`_density`), with M = 16·D² a row's rho:
+    """`density_matrix`'s peak bytes beyond OVERHEAD (`_density`), with M = 16·D² a row's rho;
+    on `rust`, `native_density`'s count (`recompute` is its own). On torch's backends:
 
     - the forward and its error control: `DENSITY_ARRAYS`·M per row, one row's phase (M) and
       the float64 V(a) - V(b) it's built from (M/2), the channels' two float64 tables (M), and
@@ -227,6 +293,15 @@ def density(
     layer inputs and the 4 temporaries; without the cotangent the estimate was one row short
     (6c-2's follow-up). On torch 2.5.1 and 2.8.0 that peak was 16,635,736 bytes higher (issue
     #4): the loss channel's quarter row, counted since 0.1.1."""
+    if backend == "rust":
+        return native_density(
+            n_atoms,
+            batch,
+            requires_grad=requires_grad,
+            n_cells=n_cells,
+            n_sub=n_sub,
+            recompute=recompute,
+        )
     matrix = 16 << (2 * n_atoms)
     grad = int(requires_grad)
     operands: _split.Backend = (
@@ -251,9 +326,9 @@ def density(
     substeps = DENSITY_SUBSTEPS if n_sub is None else n_sub
     kept = ((n_cells or 1) + 1) * batch * matrix
     cotangent = batch * matrix
-    recompute = (substeps * layers + DENSITY_ARRAYS) * batch * matrix
+    redo = (substeps * layers + DENSITY_ARRAYS) * batch * matrix
     loss = batch * matrix // DENSITY_LOSS_GRAD  # issue #4
-    backward = kept + cotangent + recompute + loss + 2 * matrix + blocks
+    backward = kept + cotangent + redo + loss + 2 * matrix + blocks
     return max(forward, backward) + per_cell + piece
 
 

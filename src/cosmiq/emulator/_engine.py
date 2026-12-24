@@ -253,6 +253,8 @@ def memory_estimate(
     elif method == "auto":
         method = "split"
     backend = "torch-ref" if options.backend == "torch-ref" else "torch-kron"
+    if method == "density_matrix" and _rust.chosen(options.backend, device, torch.complex128):
+        backend = _rust.NAME  # the engine's own count (`_memory.native_density`)
     schemes = (_split.STRANG, _split.FOURTH)
     if requires_grad and options.gradient == "trajectory":
         # The record pass (a forward) and then its replay under autograd: the larger.
@@ -947,6 +949,9 @@ def _need(
     scheme: _split.Scheme = _split.STRANG,
     n_sub: int | None = None,
 ) -> int:
+    from cosmiq.emulator import _rust_density
+
+    native = method == "density_matrix" and backend == _rust.NAME
     return _memory.estimate(
         problem.n_atoms,
         problem.batch_size,
@@ -959,6 +964,7 @@ def _need(
         n_steps=n_sub,
         phase_arrays=len(scheme.phase_weights),
         rotation_weights=len(scheme.rotation_weights),
+        recompute=not native or _rust_density.recomputes(problem),
     )
 
 

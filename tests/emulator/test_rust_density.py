@@ -18,7 +18,7 @@ import torch
 
 from cosmiq import _rs
 from cosmiq.devices import get
-from cosmiq.emulator import _density, _engine
+from cosmiq.emulator import _density, _engine, _rust_density
 from cosmiq.emulator._contracts import Channels, EngineOptions, Problem
 
 F64, C128, I64 = torch.float64, torch.complex128, torch.int64
@@ -158,8 +158,10 @@ def test_strong_channels_either_side_of_the_reversal_bound(relax: float) -> None
     Γ₁ per atom 33 (a growth of e^{4·33·0.02} ≈ 14: run back) and 40 (≈ 25: recomputed): the
     gradient within GRADIENT of torch's either way."""
     p = problem(2, 3, "none", seed=13)
+    assert not _rust_density.recomputes(p)
     rates = Channels(torch.full((2,), relax, dtype=F64), torch.zeros(2, dtype=F64))
     p = dataclasses.replace(p, channels=rates)
+    assert _rust_density.recomputes(p) == (relax > 33.0)
     worst = relative(gradients(p, "auto"), gradients(p, "torch-kron"))
     assert worst <= GRADIENT, worst
 

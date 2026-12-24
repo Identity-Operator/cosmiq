@@ -26,16 +26,16 @@
 //! block (a transfer's tiled pairs go first, in tiles), so a substep is one pass up to N = 6 and
 //! two (four with relaxation) above.
 //!
-//! The adjoint keeps rho at each cell's start and rho(T) (the caller's buffer, in the call's
-//! layout) and runs each cell's steps back on the cotangent λ, from the cell's end: each
-//! diagonal's and transfer's adjoint, and for each rotation layer split's sweep on (conj(rho), λ)
-//! at its output, which undoes R(β) on both and reduces each gate's cotangent. conj(rho) is run
-//! back with λ (the cell's start is kept, so it is reversed over one cell only): each diagonal and
-//! transfer undone on it in the same pass as λ's adjoint, R(β) undone by the sweep. A cell with a
-//! loss (not invertible), or whose channels' inverse could grow rounding by more than `GROWTH`,
-//! is recomputed from its start instead, keeping the state after each rotation layer. The
-//! reductions are summed block by block in a fixed order, so the results don't depend on the
-//! thread count.
+//! The adjoint keeps rho at each cell's end, before the cell's losses (the caller's buffer, in
+//! the call's layout), and runs each cell's steps back on the cotangent λ from there: the
+//! losses' adjoint first, then each diagonal's and transfer's adjoint, and for each rotation
+//! layer split's sweep on (conj(rho), λ) at its output, which undoes R(β) on both and reduces
+//! each gate's cotangent. conj(rho) is run back beside λ, over one cell only (each cell's end is
+//! kept): each diagonal and transfer undone on it in λ's pass, R(β) by the sweep. When a cell's
+//! inverse channels could grow rounding by more than `GROWTH`, the forward keeps each cell's
+//! input instead, and the adjoint recomputes the cell from it, keeping the state after each
+//! rotation layer. The reductions are summed block by block in a fixed order, so the results
+//! don't depend on the thread count.
 
 use super::arr::{check, ro, rw};
 use super::{
@@ -1047,8 +1047,8 @@ impl Run<'_> {
     /// The steps' adjoint on λ, in reverse, with conj(rho) (`b`, at the steps' end) run back
     /// with it: each diagonal and transfer undone on b in λ's pass, each rotation's sweep on
     /// (b, λ) with its reductions into `acc` (fused with the block steps before it). b's steps
-    /// before the cell's first rotation are skipped (it isn't read again). No losses (`Chan::rev`
-    /// and no `Ev::L`: the caller recomputes such a cell).
+    /// before the cell's first rotation are skipped (it isn't read again). No losses (the caller
+    /// takes their adjoint first).
     #[allow(clippy::too_many_arguments)]
     unsafe fn exec_rev(
         &self,
@@ -1105,14 +1105,15 @@ impl Run<'_> {
                     layer_back(kn, bs, l, sh, &cl.rot, &ops, acc.as_deref_mut(), par);
                     ops.clear();
                 }
-                Ev::L(_) => unreachable!("a cell with a loss is recomputed"),
+                Ev::L(_) => unreachable!("a cell's losses are taken before it"),
             }
         }
         flush_ops(kn, bs, sh, &mut ops, par);
     }
 
-    /// One row forward through every cell, in place; `keep`: each cell's input, then rho(T), in
-    /// the call's layout (pointer and stride).
+    /// One row forward through every cell, in place; `keep` (pointer and stride, in the call's
+    /// layout): with `Chan::rev`, slot c + 1 gets cell c's end before its losses (slot 0 isn't
+    /// written), else slot c gets cell c's input.
     unsafe fn forward_row(
         &self,
         cx: &Ctx,
@@ -1126,25 +1127,33 @@ impl Run<'_> {
         let (m, d) = (self.sh.m, 1usize << self.sh.m);
         let sw = swaps(self.n);
         relayout(x, m, &sw, false);
+        let rev = self.ch.rev;
         for c in 0..cells {
-            if let Some((k, stride)) = keep {
-                std::ptr::copy_nonoverlapping(x as *const C, k.add(c * stride), d);
-            }
             let cl = cell(self.n, u, c);
             let evs = self.events(c, cells, lost);
-            self.exec(cx, &cl, &evs, x, par, &mut |_| {});
-        }
-        if let Some((k, stride)) = keep {
-            std::ptr::copy_nonoverlapping(x as *const C, k.add(cells * stride), d);
+            let Some((k, stride)) = keep else {
+                self.exec(cx, &cl, &evs, x, par, &mut |_| {});
+                continue;
+            };
+            if rev {
+                // the cell's end before its losses, where its adjoint starts
+                let at = losses_at(&evs);
+                self.exec(cx, &cl, &evs[..at], x, par, &mut |_| {});
+                std::ptr::copy_nonoverlapping(x as *const C, k.add((c + 1) * stride), d);
+                self.exec(cx, &cl, &evs[at..], x, par, &mut |_| {});
+            } else {
+                std::ptr::copy_nonoverlapping(x as *const C, k.add(c * stride), d);
+                self.exec(cx, &cl, &evs, x, par, &mut |_| {});
+            }
         }
         relayout(x, m, &sw, true);
     }
 
     /// One row's adjoint: λ (the cotangent of rho(T)) becomes rho₀'s, in place; the row's
-    /// grad_u ([cells, 2N, 2, 2], `gu`) is written. Each cell runs back from its end (the next
-    /// cell's kept input, or rho(T)) with conj(rho) (`exec_rev`); a cell with a loss, or every
-    /// cell when not `Chan::rev`, is recomputed from its kept input instead, keeping the state
-    /// after each rotation (the last in the work buffer).
+    /// grad_u ([cells, 2N, 2, 2], `gu`) is written. With `Chan::rev`, each cell's losses'
+    /// adjoint, then the cell run back from its kept end with conj(rho) (`exec_rev`); else
+    /// every cell recomputed from its kept input, keeping the state after each rotation (the
+    /// last in the work buffer).
     unsafe fn backward_row(
         &self,
         cx: &Ctx,
@@ -1172,10 +1181,16 @@ impl Run<'_> {
             } else {
                 None
             };
-            if self.ch.rev && !evs.iter().any(|e| matches!(e, Ev::L(_))) {
+            if self.ch.rev {
+                let at = losses_at(&evs);
+                for e in evs[at..].iter().rev() {
+                    if let Ev::L(p) = *e {
+                        lose(lam, m, p, true);
+                    }
+                }
                 std::ptr::copy_nonoverlapping(keep.0.add((c + 1) * keep.1), x as *mut C, d);
                 negate_im(x, d);
-                self.exec_rev(cx, &cl, &evs, x, lam, a, par);
+                self.exec_rev(cx, &cl, &evs[..at], x, lam, a, par);
             } else {
                 store.resize(2 * d * (n_sub - 1), 0.0);
                 self.recompute_back(cx, &cl, &evs, x, store.as_mut_ptr(), lam, keep, c, a, par);
@@ -1225,6 +1240,13 @@ impl Run<'_> {
         };
         self.exec_back(cx, cl, evs, lam, &mut state, a, par);
     }
+}
+
+/// Where a cell's losses start (they end it), or its length.
+fn losses_at(evs: &[Ev]) -> usize {
+    evs.iter()
+        .position(|e| matches!(e, Ev::L(_)))
+        .unwrap_or(evs.len())
 }
 
 /// x = conj(x) over d amplitudes in AoSoA-4.
@@ -1356,8 +1378,8 @@ fn rows_of<F: Fn(usize, bool) + Sync>(b: usize, d: usize, row: F) {
 /// rho [R, D²] (complex128, ket bits high) in place through every cell. u: [R, cells, 2N, 2, 2]
 /// (uᵢ, then ūᵢ); tau: a substep; j: couplings [J_rows, N, N] (atom order); relax, dephase: Γ₁
 /// and Γ_φ [N]; loss: [R, N] int64 (the cell after which atom i is lost; any other value: not
-/// lost), or None; keep: [cells + 1, R, D²], written with each cell's input and rho(T) (the
-/// adjoint's), or None.
+/// lost), or None; keep: [cells + 1, R, D²], the adjoint's checkpoints (`Run::forward_row`), or
+/// None.
 #[allow(clippy::too_many_arguments)]
 #[pyfunction]
 #[pyo3(signature = (rho, rows, n, u, cells, n_sub, tau, j, j_rows, relax, dephase, loss, keep))]

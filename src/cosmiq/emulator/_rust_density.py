@@ -6,15 +6,16 @@ The same model and step order as `_density.Density`'s torch path, so results agr
 channels as their rates, never a D²-sized phase or channel array, and works on rho in place.
 Rows with their own positions run in the same call.
 
-The gradient is the engine's adjoint: rho at each cell's start and rho(T) are kept (one [D²] row
-a cell, and one more), and the cotangent runs back through the exact adjoint of each step, the
-rotation layers by split's reversible sweep, with rho run back beside it from the cell's end (a
-cell with a loss, or with channels too strong to invert within the engine's bound, is recomputed
-from its start). It returns u's cotangent (then Ω's, φ's and Δ's
+The gradient is the engine's adjoint: rho at each cell's end, before its losses, is kept (one
+[D²] row a cell), and the cotangent runs back through the exact adjoint of each step, the
+rotation layers by split's reversible sweep, with rho run back beside it over the cell. With
+channels too strong to run back within `GROWTH` (`recomputes`), each cell's input is kept
+instead and the cell recomputed from it. It returns u's cotangent (then Ω's, φ's and Δ's
 through `_rust.TrackedU`) and rho₀'s (then ψ₀'s through rho₀ = |ψ₀⟩⟨ψ₀|). A second-order
 gradient (create_graph) takes the torch path instead, checkpointed per cell.
 """
 
+import math
 from typing import TYPE_CHECKING, Any
 
 import torch
@@ -24,12 +25,32 @@ from cosmiq.emulator._hamiltonian import couplings
 from cosmiq.emulator._rust import opt, threads, view
 
 if TYPE_CHECKING:
+    from cosmiq.emulator._contracts import Problem
     from cosmiq.emulator._density import Density
 
 C128, F64, I64 = torch.complex128, torch.float64, torch.int64
 
 Args = tuple[int, Any, int, int, float, Any, int, Any, Any, Any]
 """The engine's arguments after rho's row count and before `keep`."""
+
+
+GROWTH = 16.0
+"""dm.rs's GROWTH: the most a cell's inverse channels may scale an entry for the adjoint to run
+rho back over the cell, Π_i e^{(Γ₁ + max(Γ₁, Γ₁/2 + Γ_φ))·dt} (`Chan::rev`)."""
+
+
+def recomputes(problem: "Problem") -> bool:
+    """Whether the engine's adjoint recomputes every cell (its channels are above `GROWTH`),
+    holding n_sub - 1 more rows per row running (`_memory.native_density`). Decided with a
+    margin of 1e-9 on the engine's own test, so that rounding in the sum never says no when it
+    says yes."""
+    channels = problem.channels
+    if channels is None:
+        return False
+    relax = channels.relaxation.detach().to(F64).cpu()
+    dephase = channels.dephasing.detach().to(F64).cpu()
+    rate = float((relax + torch.maximum(relax, relax / 2 + dephase)).sum())
+    return rate * problem.dt > math.log(GROWTH) * (1 - 1e-9)
 
 
 def _args(

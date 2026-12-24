@@ -41,6 +41,7 @@ mod blk;
 mod dense;
 mod dense_eig;
 mod dm;
+mod dm_heap;
 mod su;
 
 use arr::{check, ro, rw};
@@ -1598,5 +1599,7 @@ fn _rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dense::dense_cell_eigh, m)?)?;
     m.add_function(wrap_pyfunction!(dm::dm_forward, m)?)?;
     m.add_function(wrap_pyfunction!(dm::dm_backward, m)?)?;
+    m.add_function(wrap_pyfunction!(dm_heap::heap, m)?)?;
+    m.add_function(wrap_pyfunction!(dm_heap::heap_reset, m)?)?;
     Ok(())
 }
