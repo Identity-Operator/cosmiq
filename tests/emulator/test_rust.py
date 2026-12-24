@@ -325,6 +325,10 @@ def test_boundary_checks_every_array() -> None:
         _rs.forward(x[:7], *args)
     with pytest.raises(ValueError, match="not C-contiguous"):
         _rs.forward(np.zeros(2 * b * d, dtype=np.complex128)[::2], *args)
+    with pytest.raises(ValueError, match="not C-contiguous"):  # Fortran order: transposed
+        _rs.forward(np.zeros((2, b * d // 2), dtype=np.complex128).T, *args)
+    with pytest.raises(ValueError, match="not C-contiguous"):  # read-only arguments too
+        _rs.forward(x, *args[:9], np.zeros((2 * n, 2), dtype=np.complex128).T, *args[10:])
     with pytest.raises(TypeError):
         _rs.forward(np.zeros(b * d), *args)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="out of range"):
