@@ -39,6 +39,7 @@ use std::cell::UnsafeCell;
 mod arr;
 mod blk;
 mod dense;
+mod dense_eig;
 mod dm;
 mod su;
 
@@ -1583,6 +1584,8 @@ fn _rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(su::scheme_u_vjp, m)?)?;
     m.add_function(wrap_pyfunction!(dense::dense_forward, m)?)?;
     m.add_function(wrap_pyfunction!(dense::dense_backward, m)?)?;
+    m.add_function(wrap_pyfunction!(dense::dense_eigh, m)?)?;
+    m.add_function(wrap_pyfunction!(dense::dense_cell_eigh, m)?)?;
     m.add_function(wrap_pyfunction!(dm::dm_forward, m)?)?;
     Ok(())
 }

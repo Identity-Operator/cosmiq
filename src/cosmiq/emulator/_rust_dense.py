@@ -1,12 +1,19 @@
-"""`dense`, natively: the same cell model (U_k = exp(-i·dt·H_k), H_k = Σᵢ hᵢ + diag(V)), each
-cell's exponential from its eigendecomposition (`torch.linalg.eigh`, batched) and the product
-and its exact gradient (Daleckii-Krein) in `cosmiq_rs`.
+"""`dense`, natively: the same cell model (U_k = exp(-i·dt·H_k), H_k = Σᵢ hᵢ + diag(V)), every
+cell built, decomposed and applied in `cosmiq._rs`, and the exact gradient (Daleckii-Krein).
 
-The cells go in the chunks `_dense.chunk_cells` gives torch's path, so the memory estimate
-holds: a gradient run keeps each cell's input state ([B, n_t, D]) and recomputes a chunk's
-eigendecomposition in its backward pass. A second-order gradient (create_graph) takes torch's
-path for its backward. Only the CPU, up to `MAX_ATOMS` atoms, with positions that don't need a
-gradient, takes this path; `_dense.evolve_dense` does the rest.
+The engine has its own eigensolver: H_k = P·H_r·P^H exactly, with P = diag(e^{iφ·|x|}) and H_r
+real symmetric (Ωᵢ/2 on each single flip, V - Σᵢ Δᵢxᵢ on the diagonal), decomposed by Householder
+tridiagonalisation and implicit QL. Each cell is one thread's work in a fixed order, so results
+are the same bits at every thread count. A row's runs of identical cells (bitwise equal Ω, φ and
+Δ, one after another) are decomposed once, e^{-i·dt·count·Λ} forward; the gradient still gives
+every cell its own exact value.
+
+Memory: a gradient run keeps each cell's input state ([B, n_t, D]); the engine's other buffers
+are per chunk of `chunk_cells` cells, within `CHUNK_BYTES`, less than what the memory model
+counts for torch's path (`_memory`, its batched matrix_exp) for as many cells. A second-order
+gradient (create_graph) takes torch's path for its backward. Only the CPU, up to `MAX_ATOMS`
+atoms, with positions that don't need a gradient, takes this path; `_dense.evolve_dense` does
+the rest.
 """
 
 import dataclasses
@@ -17,11 +24,27 @@ import torch
 from cosmiq import _rs
 from cosmiq.emulator import _rust
 from cosmiq.emulator._contracts import Problem
-from cosmiq.emulator._rust import view
+from cosmiq.emulator._rust import opt, view
 
 C128, F64 = torch.complex128, torch.float64
 MAX_ATOMS = 6
-"""Up to 64 x 64 per cell: O(D³) per cell natively; above it torch's batched matrix_exp."""
+"""Up to 64 x 64 per cell (O(D³) a cell); above it torch's batched matrix_exp."""
+CHUNK_BYTES = 16 << 20
+"""The engine's per-chunk buffers, for `chunk_cells` cells of every row (`cell_bytes` each)."""
+
+
+def cell_bytes(atoms: int) -> int:
+    """The engine's buffers per (row, cell) of a chunk: a piece's matrix, reflectors and QL
+    rotations, or its R and R^T (48·D² bytes, the rotations' typical count included), and the
+    gradient's linear forms (16·(2N + 1)·D)."""
+    size = 1 << atoms
+    return 48 * size * size + 16 * (2 * atoms + 1) * size
+
+
+def chunk_cells(atoms: int, batch: int) -> int:
+    """Cells per engine chunk: as many as `CHUNK_BYTES` holds for `batch` rows, at least one.
+    The forward and backward calls take the same, so they cut the same pieces."""
+    return max(1, CHUNK_BYTES // (batch * cell_bytes(atoms)))
 
 
 def chosen(problem: Problem, backend: str) -> bool:
@@ -35,30 +58,18 @@ def chosen(problem: Problem, backend: str) -> bool:
     )
 
 
-def _eig(
-    problem: Problem, h: torch.Tensor, v: torch.Tensor, first: int, last: int
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """λ [B·c, D] and Q [B·c, D, D] of cells [first, last) (row-major: row b's cells together)."""
-    from cosmiq.emulator._dense import hamiltonians
-
-    atoms, batch, cells = problem.n_atoms, problem.batch_size, last - first
-    vv = v if v.shape[0] == 1 else v.repeat_interleave(cells, dim=0)
-    big = hamiltonians(h[:, first:last].reshape(batch * cells, atoms, 2, 2), vv)
-    lam, q = torch.linalg.eigh(big)
-    return lam.contiguous(), q.contiguous()
+Drive = tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
 
 
-def _parts(
+def _drive(
     problem: Problem, omega: torch.Tensor, phase: torch.Tensor, detuning: torch.Tensor
-) -> tuple[torch.Tensor, torch.Tensor, list[tuple[int, int]]]:
-    from cosmiq.emulator._dense import chunk_cells
-    from cosmiq.emulator._hamiltonian import interaction_diagonal, single_atom_h
+) -> Drive:
+    """Ω, φ, Δ and V as the engine takes them: float64, contiguous, detached."""
+    from cosmiq.emulator._hamiltonian import interaction_diagonal
 
-    v = interaction_diagonal(problem.positions, problem.c6)
-    h = single_atom_h(omega, phase, detuning)  # [B, n_t, N, 2, 2]
-    step = chunk_cells(problem.n_atoms, problem.batch_size, True)
-    chunks = [(c, min(c + step, problem.n_cells)) for c in range(0, problem.n_cells, step)]
-    return v, h, chunks
+    v = interaction_diagonal(problem.positions.detach(), problem.c6)
+    om, ph, de, vv = (t.detach().to(F64).contiguous() for t in (omega, phase, detuning, v))
+    return om, ph, de, vv
 
 
 class _Dense(torch.autograd.Function):
@@ -71,56 +82,30 @@ class _Dense(torch.autograd.Function):
         initial: torch.Tensor,
         problem: Problem,
     ) -> torch.Tensor:
-        batch, size = problem.batch_size, 1 << problem.n_atoms
+        batch, cells, atoms = problem.batch_size, problem.n_cells, problem.n_atoms
         need = any(ctx.needs_input_grad[:4])
-        v, h, chunks = _parts(problem, omega.detach(), phase.detach(), detuning.detach())
-        psi = initial.detach().to(C128).clone().contiguous()
-        if not need:
-            # runs of identical cells: one eigendecomposition each, applied `count` times (the
-            # same products as a gradient run's, which takes every cell on its own)
-            from cosmiq.emulator._dense import _runs
-
-            firsts, counts = _runs(problem, False)
-            picked = h[:, firsts]
-            for start in range(0, len(firsts), max(1, chunks[0][1] - chunks[0][0])):
-                stop = min(start + chunks[0][1] - chunks[0][0], len(firsts))
-                lam, q = _eig(problem, picked, v, start, stop)
-                _rust.threads()
-                _rs.dense_forward(
-                    view(q),
-                    view(lam),
-                    batch,
-                    stop - start,
-                    size,
-                    float(problem.dt),
-                    view(psi),
-                    None,
-                    [float(c) for c in counts[start:stop]],
-                )
-            return psi
-        # a gradient run keeps every cell's input state and eigendecomposition (within what
-        # the memory model gives torch's path: its scaled H and U per cell)
-        states = torch.empty(batch, problem.n_cells, size, dtype=C128)
-        eig = []
-        for first, last in chunks:
-            lam, q = _eig(problem, h, v, first, last)
-            part = torch.empty(batch, last - first, size, dtype=C128)
-            _rust.threads()
-            _rs.dense_forward(
-                view(q),
-                view(lam),
-                batch,
-                last - first,
-                size,
-                float(problem.dt),
-                view(psi),
-                view(part),
-                [],
-            )
-            states[:, first:last] = part
-            eig.append((lam, q))
-        ctx.save_for_backward(omega, phase, detuning, states)
-        ctx.problem, ctx.initial, ctx.eig, ctx.chunks = problem, initial, eig, chunks
+        drive = _drive(problem, omega, phase, detuning)
+        psi = initial.detach().to(C128).clone(memory_format=torch.contiguous_format)
+        states = torch.empty(batch, cells, 1 << atoms, dtype=C128) if need else None
+        chunk = chunk_cells(atoms, batch)
+        _rust.threads()
+        om, ph, de, v = drive
+        _rs.dense_forward(
+            view(om),
+            view(ph),
+            view(de),
+            view(v),
+            batch,
+            cells,
+            atoms,
+            float(problem.dt),
+            chunk,
+            view(psi),
+            opt(states),
+        )
+        if need:
+            ctx.save_for_backward(omega, phase, detuning, states)
+            ctx.problem, ctx.initial, ctx.drive, ctx.chunk = problem, initial, drive, chunk
         return psi
 
     @staticmethod
@@ -129,44 +114,33 @@ class _Dense(torch.autograd.Function):
     ) -> tuple[torch.Tensor | None, ...]:
         if torch.is_grad_enabled():  # create_graph: the torch path, differentiable again
             return _torch_backward(ctx, grad)
-        omega, phase, _, states = ctx.saved_tensors
+        states = ctx.saved_tensors[3]
         problem: Problem = ctx.problem
-        atoms, batch = problem.n_atoms, problem.batch_size
-        size = 1 << atoms
-        bar = grad.to(C128).clone().contiguous()
-        g = torch.empty(batch, problem.n_cells, atoms, 2, 2, dtype=C128)
-        for (first, last), (lam, q) in zip(reversed(ctx.chunks), reversed(ctx.eig), strict=True):
-            part = states[:, first:last].contiguous()
-            gpart = torch.empty(batch, last - first, atoms, 2, 2, dtype=C128)
-            _rust.threads()
-            _rs.dense_backward(
-                view(q),
-                view(lam),
-                batch,
-                last - first,
-                size,
-                atoms,
-                float(problem.dt),
-                view(part),
-                view(bar),
-                view(gpart),
-            )
-            g[:, first:last] = gpart
-            del part
-        # hᵢ = [[0, Ω e^{-iφ}/2], [Ω e^{iφ}/2, -Δ]]: dL/dp = Re Σ conj(G)·∂h/∂p
-        phi = phase[..., None].expand_as(omega)
-        e = torch.polar(torch.ones_like(phi), phi)
-        g01, g10, g11 = g[..., 0, 1], g[..., 1, 0], g[..., 1, 1]
-        d_omega = (g01.conj() * e.conj() / 2 + g10.conj() * e / 2).real
-        d_detuning = -g11.real
-        d_phase = (
-            g01.conj() * (-1j) * omega * e.conj() / 2 + g10.conj() * 1j * omega * e / 2
-        ).real.sum(-1)
+        omega, phase, detuning, v = ctx.drive
+        bar = grad.to(C128).clone(memory_format=torch.contiguous_format)
+        g = [torch.empty_like(t) for t in (omega, phase, detuning)]
+        _rust.threads()
+        _rs.dense_backward(
+            view(omega),
+            view(phase),
+            view(detuning),
+            view(v),
+            problem.batch_size,
+            problem.n_cells,
+            problem.n_atoms,
+            float(problem.dt),
+            ctx.chunk,
+            view(states),
+            view(bar),
+            view(g[0]),
+            view(g[1]),
+            view(g[2]),
+        )
         need = ctx.needs_input_grad
         return (
-            d_omega if need[0] else None,
-            d_phase.sum_to_size(phase.shape) if need[1] else None,
-            d_detuning if need[2] else None,
+            g[0] if need[0] else None,
+            g[1] if need[1] else None,
+            g[2] if need[2] else None,
             bar if need[3] else None,
             None,
         )
@@ -197,3 +171,29 @@ def evolve(problem: Problem) -> torch.Tensor:
         problem.omega, problem.phase, problem.detuning, psi0, problem
     )
     return out
+
+
+def eigh(a: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """The engine's eigensolver on real symmetric a [M, D, D]: λ [M, D] (unsorted) and R
+    [M, D, D] with a = R·diag(λ)·Rᵀ (column j for λ_j)."""
+    m, d = a.shape[0], a.shape[-1]
+    lam = torch.empty(m, d, dtype=F64)
+    rt = torch.empty(m, d, d, dtype=F64)
+    _rust.threads()
+    _rs.dense_eigh(view(a.detach().to(F64).contiguous()), m, d, view(lam), view(rt))
+    return lam, rt.mT
+
+
+def cell_eigh(problem: Problem) -> tuple[torch.Tensor, torch.Tensor]:
+    """Every cell's H = Q·diag(λ)·Q^H as the engine builds and decomposes it: λ [B, n_t, D] and
+    Q [B, n_t, D, D] (column j for λ_j)."""
+    batch, cells, atoms = problem.batch_size, problem.n_cells, problem.n_atoms
+    size = 1 << atoms
+    om, ph, de, v = _drive(problem, problem.omega, problem.phase, problem.detuning)
+    lam = torch.empty(batch, cells, size, dtype=F64)
+    q = torch.empty(batch, cells, size, size, dtype=C128)
+    _rust.threads()
+    _rs.dense_cell_eigh(
+        view(om), view(ph), view(de), view(v), batch, cells, atoms, view(lam), view(q)
+    )
+    return lam, q
