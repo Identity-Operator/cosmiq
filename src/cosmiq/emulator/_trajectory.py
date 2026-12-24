@@ -6,8 +6,9 @@ jump record and a score-function term over the records.
 (`_hardware.Trajectories`) writes each row's events into `Problem.record` (`_contracts.Record`):
 per jump (boundary, atom, channel), per loss measurement (boundary, atom, outcome).
 
-**The replay** (`replay`) evolves the same rows again, with autograd, each cell under
-`torch.utils.checkpoint`: the same n_sub, scheme, backend and dtype as the record pass, H_eff's
+**The replay** (`replay`) evolves the same rows again, with autograd, each cell checkpointed
+(`_Cell`: run without a graph, recomputed with one in the backward pass): the same n_sub,
+scheme, backend and dtype as the record pass, H_eff's
 damping on the phases, every row renormalised at the end of every cell (differentiably), and
 the recorded events applied at their recorded boundaries, ignoring the thresholds, so the replay
 can't diverge from the record. Along the way it accumulates each row's log p(record),
@@ -32,9 +33,10 @@ probability isn't the replay's. Durations and dt aren't differentiable (the cell
 
 from collections import Counter, defaultdict
 from collections.abc import Callable
-from typing import cast
+from typing import Any, cast
 
 import torch
+from torch.autograd.function import once_differentiable
 
 from cosmiq._errors import STRICT, Accepted, FormatError, Gate, refuse
 from cosmiq.emulator import _density, _kron, _split
@@ -95,10 +97,6 @@ def check(problem: Problem, gate: Accepted = STRICT) -> None:
 def replay(problem: Problem, info: EngineInfo) -> tuple[torch.Tensor, torch.Tensor]:
     """(ψ(T) [B, D], log p(record) [B] float64) of the record pass `info` reports, with
     autograd (the module docstring)."""
-    # Imported here, not at the top: torch.utils.checkpoint's import pulls in sympy (about
-    # 0.6 s on torch 2.5.1), which only a gradient run needs.
-    from torch.utils.checkpoint import checkpoint
-
     record = cast(Record, problem.record)  # `check` checked it
     scheme = _split.STRANG  # the record pass's, always (`_engine._order`)
     n_sub = int(info.n_sub or 1)
@@ -122,15 +120,7 @@ def replay(problem: Problem, info: EngineInfo) -> tuple[torch.Tensor, torch.Tens
     lam = torch.zeros(problem.batch_size, dtype=F64, device=x.device)
     score = torch.zeros_like(lam)
     for cell in range(problem.n_cells):
-        x, lam, logp = checkpoint(
-            replayed.cell,
-            x,
-            u[:, :, cell],
-            lam,
-            cell,
-            use_reentrant=False,
-            preserve_rng_state=False,
-        )
+        x, lam, logp = _Cell.apply(x, u[:, :, cell], lam, replayed, cell)
         score = score + logp
     return x, score - lam  # the tail: no jump since the last one
 
@@ -165,6 +155,51 @@ def _events(record: Record) -> Events:
         for k, atom, kind in events:
             out[k].append((row, atom, kind))
     return out
+
+
+class _Cell(torch.autograd.Function):
+    """One replayed cell, checkpointed: (x, Λ, log p) = `_Replay.cell` run without a graph, and
+    run again with one from the same inputs in the backward pass, whose vector-Jacobian
+    product it returns (`torch.utils.checkpoint`'s recomputation, without its per-tensor
+    hooks). Differentiable once, as split's adjoint and uᵢ's closed form are: a second-order
+    gradient through it is refused, not silently wrong."""
+
+    @staticmethod
+    def forward(  # type: ignore[override,unused-ignore]
+        ctx: Any,
+        x: torch.Tensor,
+        u: torch.Tensor,
+        lam: torch.Tensor,
+        replayed: "_Replay",
+        cell: int,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        ctx.save_for_backward(x, u, lam)
+        ctx.replayed, ctx.cell = replayed, cell
+        return replayed.cell(x, u, lam, cell)
+
+    @staticmethod
+    @once_differentiable  # type: ignore[untyped-decorator,unused-ignore]
+    def backward(  # type: ignore[override,unused-ignore]
+        ctx: Any, *grads: torch.Tensor
+    ) -> tuple[torch.Tensor | None, ...]:
+        saved = ctx.saved_tensors
+        inputs = [t for t in saved if t.requires_grad]
+        with torch.enable_grad():  # type: ignore[no-untyped-call,unused-ignore]
+            outs = ctx.replayed.cell(*saved, ctx.cell)
+            # Re Σ conj(g)·o has g for o's cotangent, as in `_split._Rebuilt` (no grad_outputs:
+            # their first call imports sympy). Some input needs grad, or this backward wouldn't
+            # run, and the cell's state depends on x and u, so its output needs grad too.
+            loss = torch.stack(
+                [
+                    ((o * g.conj()).real if o.is_complex() else o * g).sum()
+                    for o, g in zip(outs, grads, strict=True)
+                    if o.requires_grad
+                ]
+            ).sum()
+        found = list(torch.autograd.grad(loss, inputs, allow_unused=True))
+        found.reverse()
+        out = [found.pop() if t.requires_grad else None for t in saved]
+        return *out, None, None
 
 
 class _Replay:

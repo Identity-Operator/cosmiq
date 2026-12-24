@@ -399,7 +399,7 @@ def test_damping_without_a_callback_runs_cell_by_cell() -> None:
     problem = dataclasses.replace(problem, boundary=None, record=None)
     out = {}
     for backend in ("auto", "torch-kron"):
-        options = EngineOptions(n_sub=2, order=2, backend=backend)  # type: ignore[arg-type]
+        options = EngineOptions(n_sub=2, order=2, backend=backend)
         evolution = _engine.evolve(problem, options)
         out[evolution.info.backend] = evolution.state
     torch.testing.assert_close(out["rust"], out["torch-kron"], rtol=0, atol=STATE_TOL)
