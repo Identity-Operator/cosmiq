@@ -34,7 +34,7 @@
 use numpy::{PyReadonlyArrayDyn, PyReadwriteArrayDyn};
 use pyo3::prelude::*;
 use rayon::prelude::*;
-use std::cell::RefCell;
+use std::cell::UnsafeCell;
 
 mod arr;
 mod blk;
@@ -420,11 +420,13 @@ struct Diag<'a> {
 }
 
 thread_local! {
-    static SEP: RefCell<(Vec<f64>, Vec<f64>)> = const { RefCell::new((Vec::new(), Vec::new())) };
+    /// `diag_chunk`'s per-chunk table, one per thread (only `diag_chunk` touches it).
+    static SEP: UnsafeCell<(Vec<f64>, Vec<f64>)> = const { UnsafeCell::new((Vec::new(), Vec::new())) };
 }
 
 /// The diagonal's table for the chunk whose high bits are h: sep[x_lo] (unit-normalised per
 /// bit) and its scalar, so diag(x) = scalar * sep[x_lo] * Q[x_lo].
+#[inline(always)]
 fn chunk_table(dg: &Diag, h: usize, sep: &mut (Vec<f64>, Vec<f64>)) {
     let it = dg.inter;
     let (n, kq) = (it.n, it.kq);
@@ -493,32 +495,33 @@ fn chunk_table(dg: &Diag, h: usize, sep: &mut (Vec<f64>, Vec<f64>)) {
 unsafe fn diag_chunk<T: V>(x: St, pair: Option<St>, dg: &Diag, off: usize) {
     let kq = dg.inter.kq;
     let len = 1usize << kq;
-    SEP.with(|cell| {
-        let mut sep = cell.borrow_mut();
-        chunk_table(dg, off >> kq, &mut sep);
-        let (sr, si) = (sep.0.as_ptr(), sep.1.as_ptr());
-        let q = dg
-            .phase
-            .map(|k| (dg.inter.q[k].0.as_ptr(), dg.inter.q[k].1.as_ptr()));
-        let mut t = 0;
-        while t < len {
-            let (mut er, mut ei) = (T::ld(sr.add(t)), T::ld(si.add(t)));
-            if let Some((qr, qi)) = q {
-                let (pr, pi) = (T::ld(qr.add(t)), T::ld(qi.add(t)));
-                let r = pi.fnma(ei, pr.mul(er));
-                ei = pi.fma(er, pr.mul(ei));
-                er = r;
-            }
-            let o = off + t;
-            let (xr, xi) = x.ld::<T>(o);
-            x.st(o, (ei.fnma(xi, er.mul(xr)), ei.fma(xr, er.mul(xi))));
-            if let Some(l) = pair {
-                let (yr, yi) = l.ld::<T>(o);
-                l.st(o, (ei.fma(yi, er.mul(yr)), ei.fnma(yr, er.mul(yi))));
-            }
-            t += 4;
+    // The thread's table, by pointer: the vector work must stay in this function, not in a
+    // closure handed to `LocalKey::with`, or it loses the leaf's target features (each
+    // intrinsic becomes a call). Nothing else borrows SEP while this runs.
+    let sep = &mut *SEP.with(|cell| cell.get());
+    chunk_table(dg, off >> kq, sep);
+    let (sr, si) = (sep.0.as_ptr(), sep.1.as_ptr());
+    let q = dg
+        .phase
+        .map(|k| (dg.inter.q[k].0.as_ptr(), dg.inter.q[k].1.as_ptr()));
+    let mut t = 0;
+    while t < len {
+        let (mut er, mut ei) = (T::ld(sr.add(t)), T::ld(si.add(t)));
+        if let Some((qr, qi)) = q {
+            let (pr, pi) = (T::ld(qr.add(t)), T::ld(qi.add(t)));
+            let r = pi.fnma(ei, pr.mul(er));
+            ei = pi.fma(er, pr.mul(ei));
+            er = r;
         }
-    });
+        let o = off + t;
+        let (xr, xi) = x.ld::<T>(o);
+        x.st(o, (ei.fnma(xi, er.mul(xr)), ei.fma(xr, er.mul(xi))));
+        if let Some(l) = pair {
+            let (yr, yi) = l.ld::<T>(o);
+            l.st(o, (ei.fma(yi, er.mul(yr)), ei.fnma(yr, er.mul(yi))));
+        }
+        t += 4;
+    }
 }
 
 /// The diagonal over a block [off, off + len), chunk by chunk.
@@ -705,6 +708,7 @@ unsafe fn lanes2_back<T: V>(
     (s0, s1)
 }
 
+#[inline(always)]
 fn fold_lanes<T: V>(s: &Red<T>, q: usize, acc: &mut Acc) {
     let (or, oi, xr, xi) = (
         s.v[0].to_arr(),
@@ -730,6 +734,7 @@ fn fold_lanes<T: V>(s: &Red<T>, q: usize, acc: &mut Acc) {
         }
     }
 }
+#[inline(always)]
 fn fold_full<T: V>(s: &Red<T>, acc: &mut Acc) {
     for e in 0..4 {
         let (r, i) = (s.v[2 * e].to_arr(), s.v[2 * e + 1].to_arr());
