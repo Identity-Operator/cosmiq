@@ -41,7 +41,7 @@ from cosmiq._wire import ScheduleData
 from cosmiq.devices._spec import DeviceSpec
 from cosmiq.emulator import _blockade as engine
 from cosmiq.emulator import _blockade_envelope as envelope
-from cosmiq.emulator import _blockade_memory, _provenance
+from cosmiq.emulator import _blockade_memory, _provenance, _rust_blockade
 from cosmiq.emulator._contracts import EngineInfo, EngineOptions
 from cosmiq.emulator._noise import NoiseModel, Value, child_seed, uniforms
 from cosmiq.emulator._observables import (
@@ -289,7 +289,7 @@ def run(
     seconds = time.perf_counter() - start
     info = EngineInfo(
         method="blockade",
-        backend="torch",
+        backend="rust" if _rust_blockade.available(dtype, device) else "torch",
         dtype=str(dtype).removeprefix("torch."),
         n_sub=None,
         error_estimate=None,

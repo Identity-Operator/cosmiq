@@ -1,0 +1,105 @@
+# The release's wheels: cosmiq is Python with a compiled engine (cosmiq._rs, rust/), so there
+# is one abi3 wheel per platform (CPython >= 3.11), built by maturin, plus the sdist. Run by
+# hand from a release tag (Actions → Wheels → Run workflow); each wheel is installed and
+# smoke-tested on its own platform (tools/check_wheel.sh's program), and the job prints the
+# SHA256SUMS that release.yml takes. Attach every file of the `dist` artifact, SHA256SUMS
+# included, to the tag's GitHub Release (CONTRIBUTING.md, "Releasing").
+name: Wheels
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The release's tag, e.g. v0.3.0"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  wheel:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64, manylinux: "2_28", test: true }
+          - { os: ubuntu-24.04-arm, target: aarch64, manylinux: "2_28", test: true }
+          - { os: macos-13, target: x86_64, test: true }
+          - { os: macos-14, target: aarch64, test: true }
+          - { os: windows-latest, target: x64, test: true }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux || 'auto' }}
+          args: --release --out dist
+      - name: The wheel installs and runs, with its gradient
+        if: matrix.test
+        shell: bash
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          py="$RUNNER_TEMP/venv/bin/python"; [ -x "$py" ] || py="$RUNNER_TEMP/venv/Scripts/python.exe"
+          "$py" -m pip install --quiet dist/*.whl
+          cd "$RUNNER_TEMP" && "$py" -I -W error -c "
+          import cosmiq as cq
+          from cosmiq import _rs
+          from cosmiq.emulator import density
+          spec = cq.devices.get('cosmiq-ref-1')
+          program = cq.program(cq.Register.chain(2, spacing=6.1), lambda p: cq.GlobalDrive(
+              cq.pwl([0.0, 0.1, 0.3, 0.4], [0.0, p['w'], p['w'], 0.0]), cq.constant(0.4, 0.0)),
+              {'w': 6.0}).to_target(spec)
+          r = cq.Emulator(method='split').run(program(), observables=[density()])
+          r.expectations['density'].sum().backward()
+          assert program.params['w'].grad is not None
+          assert r.report.infos[0].backend == 'rust', r.report.infos[0].backend
+          print('cosmiq', cq.__version__, 'runs on the engine,', _rs.isa_name())
+          "
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.os }}-${{ matrix.target }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  sdist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  sums:
+    needs: [wheel, sdist]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: SHA256SUMS, and its own sha256 for release.yml
+        run: |
+          cd dist && sha256sum -- *.whl *.tar.gz | tee SHA256SUMS
+          echo "SHA256SUMS sha256: $(sha256sum SHA256SUMS | cut -d' ' -f1)" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error

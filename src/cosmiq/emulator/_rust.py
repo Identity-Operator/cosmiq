@@ -1,5 +1,5 @@
 """`rust`: the split engine's step sequence and adjoint sweep in one native call each
-(`cosmiq_rs`, an optional compiled extension).
+(`cosmiq._rs`, the compiled engine that ships in every wheel).
 
 Same model and step order as `Steps.forward` and `_adjoint._Sweep`, so results agree with
 `torch-kron` to rounding. The native path takes the interaction as V's couplings J_ij (and the
@@ -9,34 +9,48 @@ any other case, a forward pass with a per-step callback (checkpointing) and the 
 open problems run on `torch-kron`'s operands, which this backend inherits.
 """
 
-import os
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
+import numpy as np
 import torch
 from torch.autograd.function import once_differentiable
 
-from cosmiq.emulator._split import KronBackend
+from cosmiq import _rs
+from cosmiq.emulator._split import KronBackend, Source
 
 if TYPE_CHECKING:
     from cosmiq.emulator._split import Steps
 
-try:
-    import cosmiq_rs as _native  # type: ignore[import-untyped,unused-ignore]
-except ImportError:  # pragma: no cover - the extension is optional
-    _native = None  # type: ignore[assignment,unused-ignore]
-
 NAME = "rust"
 
 
-def available() -> bool:
-    """The extension is importable (and not switched off by COSMIQ_RUST=0)."""
-    return _native is not None and os.environ.get("COSMIQ_RUST", "1") != "0"
+def view(t: torch.Tensor) -> "np.ndarray[Any, Any]":
+    """A CPU tensor's memory as a numpy array, with no copy: what `cosmiq._rs` takes. The engine
+    checks its dtype, C-contiguity and length against the call's sizes, so a tensor that isn't
+    contiguous is refused there rather than read wrongly; callers make it contiguous first."""
+    return t.detach().numpy()
+
+
+def opt(t: torch.Tensor | None) -> "np.ndarray[Any, Any] | None":
+    return None if t is None else view(t)
+
+
+def threads() -> None:
+    """The engine's next calls on this thread run at torch's intra-op count, so `threads=`,
+    `threads="auto"`'s table and OMP_NUM_THREADS apply to them as to torch."""
+    _rs.set_threads(torch.get_num_threads())
 
 
 def native(x: torch.Tensor) -> bool:
     """Whether a state of this dtype, device and size runs natively."""
-    return (
-        available() and x.dtype == torch.complex128 and x.device.type == "cpu" and x.shape[-1] >= 4
+    return x.dtype == torch.complex128 and x.device.type == "cpu" and x.shape[-1] >= 4
+
+
+def chosen(backend: str, device: torch.device, dtype: torch.dtype) -> bool:
+    """Whether a run with this `backend` option on `device` in `dtype` takes the native
+    engine: "rust", or "auto" on the CPU in complex128."""
+    return backend == NAME or (
+        backend == "auto" and device.type == "cpu" and dtype == torch.complex128
     )
 
 
@@ -62,22 +76,29 @@ def _couplings(v: torch.Tensor, atoms: int) -> torch.Tensor:
     return j.contiguous()
 
 
-def _plan(steps: "Steps") -> tuple[list[torch.Tensor], tuple]:
-    """The tensors to keep alive through the call, and the scalar arguments."""
+# The plan's arguments to _rs.forward and _rs.backward, after the state (and backward's grad_u)
+# and before forward's range.
+Args = tuple[
+    int, int, int, int, list[int], list[int], int, int, int, Any, list[float], Any, int, Any
+]
+
+
+def _plan(steps: "Steps") -> tuple[torch.Tensor, Args]:
+    """u (contiguous, kept alive by the caller) and the engine's arguments after the state."""
     u = steps.u.contiguous()
-    v, tau, damping, weights = steps.phases.source
-    weights = list(weights)
+    src = cast(Source, steps.phases.source)  # fused steps always have one
+    weights = list(src.weights)
     index = {c: i for i, c in enumerate(weights)}
     w, b, t, n = (int(s) for s in u.shape[:4])
-    cached = getattr(steps.phases, "_native", None)
-    if cached is None:
-        j = _couplings(v, n)
+    if steps.phases.native is None:
+        j = _couplings(src.v, n)
         gamma = None
-        if damping is not None:
+        if src.damping is not None:
+            damping = src.damping
             gamma = torch.stack([damping[1 << (n - 1 - i)] for i in range(n)]).to(torch.float64)
             gamma = gamma.contiguous()
-        steps.phases._native = cached = (j, gamma)
-    j, gamma = cached
+        steps.phases.native = (j, gamma)
+    j, gamma = steps.phases.native
     scheme = steps.scheme
     args = (
         n,
@@ -89,22 +110,22 @@ def _plan(steps: "Steps") -> tuple[list[torch.Tensor], tuple]:
         index[scheme.phases[0]],
         index[scheme.phases[-1]],
         steps.n_sub,
-        u.data_ptr(),
-        [c * tau for c in weights],
-        j.data_ptr(),
+        view(u),
+        [c * src.tau for c in weights],
+        view(j),
         int(j.shape[0]),
-        0 if gamma is None else gamma.data_ptr(),
+        opt(gamma),
     )
-    return [u, j, gamma], args
+    return u, args
 
 
 def forward(steps: "Steps", x: torch.Tensor, start: int, stop: int) -> torch.Tensor:
     """Steps [start, stop) on x [B, D] in place (natively)."""
     if not x.is_contiguous():
         x = x.contiguous()
-    keep, args = _plan(steps)
-    _native.forward(x.data_ptr(), *args, start, stop)
-    del keep
+    _, args = _plan(steps)
+    threads()
+    _rs.forward(view(x), *args, start, stop)
     return x
 
 
@@ -114,16 +135,17 @@ def backward(
     """The whole reverse sweep from pair [2, B, D] (psi_bar(T), lambda(T)), in place: the
     cotangents of u (or None) and the pair it ends with, as `adjoint_backward` returns them."""
     pair = pair.contiguous()
-    keep, (n, *rest) = _plan(steps)
-    grad_u = torch.zeros_like(keep[0]) if need_u else None
-    _native.backward(pair.data_ptr(), 0 if grad_u is None else grad_u.data_ptr(), n, *rest)
-    del keep
+    u, args = _plan(steps)
+    grad_u = torch.zeros_like(u) if need_u else None
+    threads()
+    _rs.backward(view(pair), opt(grad_u), *args)
     return grad_u, pair
 
 
-def native_u(omega: torch.Tensor) -> bool:
-    """Whether uᵢ's closed form runs natively for these inputs (float64 on the CPU)."""
-    return available() and omega.dtype == torch.float64 and omega.device.type == "cpu"
+def native_u(omega: torch.Tensor, phase: torch.Tensor) -> bool:
+    """Whether uᵢ's closed form can run natively for these inputs (float64 on the CPU)."""
+    doubles = omega.dtype == torch.float64 and phase.dtype == torch.float64
+    return doubles and omega.device.type == "cpu"
 
 
 def _u_args(
@@ -142,7 +164,7 @@ def scheme_u(
     om, ph, de = _u_args(omega, phase, detuning)
     b, t, n = (int(s) for s in om.shape)
     out = torch.empty(len(taus), b, t, n, 2, 2, dtype=torch.complex128)
-    _native.scheme_u(om.data_ptr(), ph.data_ptr(), de.data_ptr(), b, t, n, taus, out.data_ptr())
+    _rs.scheme_u(view(om), view(ph), view(de), b, t, n, taus, view(out))
     return out
 
 
@@ -175,31 +197,17 @@ class TrackedU(torch.autograd.Function):
         g_ph = torch.zeros(b, t, dtype=torch.float64) if need[1] else None
         g_de = torch.zeros_like(de) if need[2] else None
         g = grad.to(torch.complex128).contiguous()
-        _native.scheme_u_vjp(
-            om.data_ptr(),
-            ph.data_ptr(),
-            de.data_ptr(),
-            b,
-            t,
-            n,
-            ctx.taus,
-            g.data_ptr(),
-            0 if g_om is None else g_om.data_ptr(),
-            0 if g_ph is None else g_ph.data_ptr(),
-            0 if g_de is None else g_de.data_ptr(),
-        )
+        outs = (opt(g_om), opt(g_ph), opt(g_de))
+        _rs.scheme_u_vjp(view(om), view(ph), view(de), b, t, n, ctx.taus, view(g), *outs)
         if g_ph is not None and phase.shape != g_ph.shape:
             g_ph = g_ph.sum_to_size(phase.shape)
         return g_om, g_ph, g_de, None
 
 
-def _channel(
-    c: Any,
-) -> tuple[Any, tuple[int, list[tuple[int, float]], list[tuple[int, float, float]]]]:
-    mask = None if c.mask is None else c.mask.to(torch.float64).contiguous()
-    pointer = 0 if mask is None else mask.data_ptr()
-    return mask, (
-        pointer,
+def _channel(c: Any) -> tuple[Any, list[tuple[int, float]], list[tuple[int, float, float]]]:
+    mask = None if c.mask is None else view(c.mask.to(torch.float64).contiguous())
+    return (
+        mask,
         [(int(i), float(w)) for i, w in c.transfers],
         [(int(i), float(k), float(h)) for i, k, h in c.explicit],
     )
@@ -217,27 +225,25 @@ def density_forward(
     """`_density.Density._forward`, natively: rho [R, D²] through every cell, in place."""
     ends, inner = pair
     x = x.contiguous()
-    u = u.to(torch.complex128).contiguous()
+    u = u.to(torch.complex128).resolve_conj().contiguous()
     half = half.to(torch.complex128).contiguous()
-    m_ends, a_ends = _channel(ends)
-    m_inner, a_inner = _channel(inner)
     loss = None
     if density.loss_cell is not None:
         loss = density.loss_cell[rows].to(torch.int64).contiguous()
-    _native.dm_forward(
-        x.data_ptr(),
+    threads()
+    _rs.dm_forward(
+        view(x),
         int(x.shape[0]),
         density.atoms,
-        u.data_ptr(),
+        view(u),
         int(u.shape[1]),
         n_sub,
-        half.data_ptr(),
+        view(half),
         int(half.shape[0]),
-        a_ends,
-        a_inner,
-        0 if loss is None else loss.data_ptr(),
+        _channel(ends),
+        _channel(inner),
+        opt(loss),
     )
-    del m_ends, m_inner, loss
     return x
 
 
@@ -247,8 +253,8 @@ def forward_cell(steps: "Steps", x: torch.Tensor, cell: int) -> None:
     full = steps.u
     steps.u = full[:, :, cell : cell + 1].contiguous()
     try:
-        keep, args = _plan(steps)
-        _native.forward(x.data_ptr(), *args, 0, steps.per_cell)
+        _, args = _plan(steps)
+        threads()
+        _rs.forward(view(x), *args, 0, steps.per_cell)
     finally:
         steps.u = full
-    del keep

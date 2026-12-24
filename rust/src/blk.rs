@@ -8,7 +8,10 @@
 //! cotangents come out as two numbers, with no graph and no checkpointing. The states between
 //! cells are stored when they fit, and otherwise rebuilt by the exact reverse step.
 
-use super::{cadd, cmul, conj, C};
+use super::arr::{check, ro, ro_all, rw};
+use super::{C, cadd, cmul, conj};
+use numpy::{PyReadonlyArrayDyn, PyReadwriteArrayDyn};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use rayon::prelude::*;
 
@@ -32,17 +35,33 @@ impl Du {
         Du { v, h: 0.0, d: 0.0 }
     }
     fn add(self, o: Du) -> Du {
-        Du { v: self.v + o.v, h: self.h + o.h, d: self.d + o.d }
+        Du {
+            v: self.v + o.v,
+            h: self.h + o.h,
+            d: self.d + o.d,
+        }
     }
     fn mul(self, o: Du) -> Du {
-        Du { v: self.v * o.v, h: self.h * o.v + self.v * o.h, d: self.d * o.v + self.v * o.d }
+        Du {
+            v: self.v * o.v,
+            h: self.h * o.v + self.v * o.h,
+            d: self.d * o.v + self.v * o.d,
+        }
     }
     fn scale(self, s: f64) -> Du {
-        Du { v: self.v * s, h: self.h * s, d: self.d * s }
+        Du {
+            v: self.v * s,
+            h: self.h * s,
+            d: self.d * s,
+        }
     }
     fn recip(self) -> Du {
         let r = 1.0 / self.v;
-        Du { v: r, h: -self.h * r * r, d: -self.d * r * r }
+        Du {
+            v: r,
+            h: -self.h * r * r,
+            d: -self.d * r * r,
+        }
     }
 }
 
@@ -55,27 +74,47 @@ trait Num: Copy + Default + Send + Sync {
 }
 impl Num for f64 {
     #[inline(always)]
-    fn c(v: f64) -> f64 { v }
+    fn c(v: f64) -> f64 {
+        v
+    }
     #[inline(always)]
-    fn add(self, o: f64) -> f64 { self + o }
+    fn add(self, o: f64) -> f64 {
+        self + o
+    }
     #[inline(always)]
-    fn mul(self, o: f64) -> f64 { self * o }
+    fn mul(self, o: f64) -> f64 {
+        self * o
+    }
     #[inline(always)]
-    fn scale(self, s: f64) -> f64 { self * s }
+    fn scale(self, s: f64) -> f64 {
+        self * s
+    }
     #[inline(always)]
-    fn recip(self) -> f64 { 1.0 / self }
+    fn recip(self) -> f64 {
+        1.0 / self
+    }
 }
 impl Num for Du {
     #[inline(always)]
-    fn c(v: f64) -> Du { Du::c(v) }
+    fn c(v: f64) -> Du {
+        Du::c(v)
+    }
     #[inline(always)]
-    fn add(self, o: Du) -> Du { Du::add(self, o) }
+    fn add(self, o: Du) -> Du {
+        Du::add(self, o)
+    }
     #[inline(always)]
-    fn mul(self, o: Du) -> Du { Du::mul(self, o) }
+    fn mul(self, o: Du) -> Du {
+        Du::mul(self, o)
+    }
     #[inline(always)]
-    fn scale(self, s: f64) -> Du { Du::scale(self, s) }
+    fn scale(self, s: f64) -> Du {
+        Du::scale(self, s)
+    }
     #[inline(always)]
-    fn recip(self) -> Du { Du::recip(self) }
+    fn recip(self) -> Du {
+        Du::recip(self)
+    }
 }
 
 /// Buffers `coefficients` reuses.
@@ -125,23 +164,56 @@ pub(crate) struct Sub {
     ckind: Vec<u32>,
 }
 
-unsafe fn f64s(p: (usize, usize)) -> Vec<f64> {
-    std::slice::from_raw_parts(p.0 as *const f64, p.1).to_vec()
-}
-unsafe fn idx(p: (usize, usize)) -> Vec<usize> {
-    std::slice::from_raw_parts(p.0 as *const i64, p.1).iter().map(|&x| x as usize).collect()
-}
-unsafe fn opt(p: (usize, usize)) -> Option<Vec<f64>> {
-    if p.0 == 0 { None } else { Some(f64s(p)) }
+fn idx(a: &[i64], name: &str) -> PyResult<Vec<usize>> {
+    a.iter()
+        .map(|&x| {
+            usize::try_from(x).map_err(|_| {
+                PyValueError::new_err(format!("cosmiq._rs: {name} has a negative index"))
+            })
+        })
+        .collect()
 }
 
+/// The subspace's index arrays in `_rust_blockade.INTS`' order.
+const INTS: usize = 13;
+/// Its float arrays in `_rust_blockade.FLOATS`' order (s1w, s2w and t_w may be None).
+const FLOATS: usize = 12;
+
 impl Sub {
-    /// From (pointer, length) pairs in `_rust_blockade.ARRAYS`' order.
-    unsafe fn new(n: usize, d1: usize, nnz_m: usize, a: &[(usize, usize)]) -> Sub {
-        let tab: Vec<u32> = idx(a[0]).iter().map(|&x| x as u32).collect();
-        let crow = idx(a[24]);
-        let col: Vec<u32> = idx(a[25]).iter().map(|&x| x as u32).collect();
-        debug_assert_eq!(tab.len(), n * d1);
+    /// From the subspace's arrays, checked: the CSR and the flip table must index within the
+    /// subspace (the matrix-vector product reads them unchecked).
+    fn new(
+        n: usize,
+        d1: usize,
+        nnz_m: usize,
+        ints: &[&[i64]],
+        floats: &[Option<&[f64]>],
+    ) -> PyResult<Sub> {
+        check(
+            ints.len() == INTS && floats.len() == FLOATS,
+            "blockade arrays: wrong count",
+        )?;
+        check(d1 >= 1, "an empty subspace")?;
+        let need = |k: usize, name: &str| -> PyResult<Vec<f64>> {
+            floats[k]
+                .map(|f| f.to_vec())
+                .ok_or_else(|| PyValueError::new_err(format!("cosmiq._rs: {name} is required")))
+        };
+        let tab: Vec<u32> = idx(ints[0], "tab")?.iter().map(|&x| x as u32).collect();
+        let crow = idx(ints[11], "crow")?;
+        let col: Vec<u32> = idx(ints[12], "col")?.iter().map(|&x| x as u32).collect();
+        check(
+            tab.len() == n * d1 && tab.iter().all(|&x| (x as usize) < d1),
+            "tab must be [N, d1] within the subspace",
+        )?;
+        check(
+            crow.len() == d1 + 1 && crow[0] == 0 && crow.windows(2).all(|w| w[0] <= w[1]),
+            "crow must be a CSR row index",
+        )?;
+        check(
+            crow[d1] == col.len() && col.iter().all(|&x| (x as usize) < d1),
+            "col must index within the subspace",
+        )?;
         let nnz = col.len();
         let dp = d1 - 1;
         let (mut ccrow, mut ccol, mut ckind) = (vec![0usize], Vec::new(), Vec::new());
@@ -159,49 +231,67 @@ impl Sub {
             }
             ccrow.push(ccol.len());
         }
-        Sub {
+        let sub = Sub {
             d1,
-            wq: f64s(a[1]),
-            vd: f64s(a[2]),
-            pop: f64s(a[3]),
-            s1a: idx(a[4]),
-            s1de: f64s(a[5]),
-            s1w: opt(a[6]),
-            h2_e1: idx(a[7]),
-            h2_e2: idx(a[8]),
-            h2_pos: idx(a[9]),
-            s2_ex: idx(a[10]),
-            s2_ey: idx(a[11]),
-            s2_sx: f64s(a[12]),
-            s2_sy: f64s(a[13]),
-            s2_de: f64s(a[14]),
-            s2_dpop: f64s(a[15]),
-            s2w: opt(a[16]),
-            t_s2: idx(a[17]),
-            t_w: opt(a[18]),
-            t_m: idx(a[19]),
+            wq: need(0, "wq")?,
+            vd: need(1, "vd")?,
+            pop: need(2, "pop")?,
+            s1a: idx(ints[1], "s1a")?,
+            s1de: need(3, "s1de")?,
+            s1w: floats[4].map(|f| f.to_vec()),
+            h2_e1: idx(ints[2], "h2_e1")?,
+            h2_e2: idx(ints[3], "h2_e2")?,
+            h2_pos: idx(ints[4], "h2_pos")?,
+            s2_ex: idx(ints[5], "s2_ex")?,
+            s2_ey: idx(ints[6], "s2_ey")?,
+            s2_sx: need(5, "s2_sx")?,
+            s2_sy: need(6, "s2_sy")?,
+            s2_de: need(7, "s2_de")?,
+            s2_dpop: need(8, "s2_dpop")?,
+            s2w: floats[9].map(|f| f.to_vec()),
+            t_s2: idx(ints[7], "t_s2")?,
+            t_w: floats[10].map(|f| f.to_vec()),
+            t_m: idx(ints[8], "t_m")?,
             nnz_m,
-            m_pos: idx(a[20]),
-            m_pos_t: idx(a[21]),
+            m_pos: idx(ints[9], "m_pos")?,
+            m_pos_t: idx(ints[10], "m_pos_t")?,
             nnz,
             crow,
             col,
-            wdeg: f64s(a[22]),
+            wdeg: need(11, "wdeg")?,
             ccrow,
             ccol,
             ckind,
-        }
+        };
+        check(
+            sub.wq.len() == n && sub.vd.len() == d1 && sub.pop.len() == d1 && sub.wdeg.len() == d1,
+            "wq [N], vd, pop and wdeg [d1]",
+        )?;
+        Ok(sub)
     }
 
     /// H_eff's diagonal [d1] and off-diagonal values [nnz] at (Omega, Delta_eff)
     /// (`Subspace.coefficients`); with T = Du, their derivatives in h and Delta_eff too.
-    fn coefficients<T: Num>(&self, h: T, de: T, d: &mut Vec<T>, w: &mut Vec<T>, sc: &mut Scratch<T>) {
+    fn coefficients<T: Num>(
+        &self,
+        h: T,
+        de: T,
+        d: &mut Vec<T>,
+        w: &mut Vec<T>,
+        sc: &mut Scratch<T>,
+    ) {
         let hh = h.mul(h);
         sc.inv1.clear();
-        sc.inv1.extend(self.s1de.iter().map(|&s| de.add(T::c(-s)).recip()));
+        sc.inv1
+            .extend(self.s1de.iter().map(|&s| de.add(T::c(-s)).recip()));
         let inv1 = &sc.inv1;
         d.clear();
-        d.extend(self.vd.iter().zip(&self.pop).map(|(&v, &p)| T::c(v).add(de.scale(-p))));
+        d.extend(
+            self.vd
+                .iter()
+                .zip(&self.pop)
+                .map(|(&v, &p)| T::c(v).add(de.scale(-p))),
+        );
         for (s, &a) in self.s1a.iter().enumerate() {
             let mut sh = inv1[s];
             if let Some(w) = &self.s1w {
@@ -224,7 +314,9 @@ impl Sub {
         let hhh = hh.mul(h);
         sc.s2.clear();
         for s in 0..self.s2_ex.len() {
-            let num = inv1[self.s2_ex[s]].scale(self.s2_sx[s]).add(inv1[self.s2_ey[s]].scale(self.s2_sy[s]));
+            let num = inv1[self.s2_ex[s]]
+                .scale(self.s2_sx[s])
+                .add(inv1[self.s2_ey[s]].scale(self.s2_sy[s]));
             let den = de.scale(self.s2_dpop[s]).add(T::c(-self.s2_de[s]));
             let mut v = hhh.mul(num).mul(den.recip());
             if let Some(sw) = &self.s2w {
@@ -269,14 +361,27 @@ impl Sub {
         out.clear();
         out.extend(self.ckind.iter().map(|&k| {
             let k = k as usize;
-            if k < self.nnz { w[k] } else { h * self.wq[k - self.nnz] }
+            if k < self.nnz {
+                w[k]
+            } else {
+                h * self.wq[k - self.nnz]
+            }
         }));
     }
 }
 
 /// Rows from `lo`: out[i] = s * ((d[i] - c) v[i] + sum_e val[e] v[col[e]]).
 #[inline(always)]
-fn rows_apply(sub: &Sub, d: &[f64], val: &[f64], c: f64, s: f64, v: &[C], lo: usize, out: &mut [C]) {
+fn rows_apply(
+    sub: &Sub,
+    d: &[f64],
+    val: &[f64],
+    c: f64,
+    s: f64,
+    v: &[C],
+    lo: usize,
+    out: &mut [C],
+) {
     for (k, o) in out.iter_mut().enumerate() {
         let i = lo + k;
         let di = d[i] - c;
@@ -289,7 +394,10 @@ fn rows_apply(sub: &Sub, d: &[f64], val: &[f64], c: f64, s: f64, v: &[C], lo: us
                 im += a * x.im;
             }
         }
-        *o = C { re: re * s, im: im * s };
+        *o = C {
+            re: re * s,
+            im: im * s,
+        };
     }
 }
 
@@ -341,8 +449,25 @@ impl Cell {
     fn new(sub: &Sub, om: f64, de: f64, dt: f64, sign: f64, duals: bool) -> Cell {
         let (mut dd, mut wd) = (Vec::new(), Vec::new());
         let (d, w): (Vec<f64>, Vec<f64>) = if duals {
-            sub.coefficients(Du { v: om / 2.0, h: 1.0, d: 0.0 }, Du { v: de, h: 0.0, d: 1.0 }, &mut dd, &mut wd, &mut Scratch::default());
-            (dd.iter().map(|x| x.v).collect(), wd.iter().map(|x| x.v).collect())
+            sub.coefficients(
+                Du {
+                    v: om / 2.0,
+                    h: 1.0,
+                    d: 0.0,
+                },
+                Du {
+                    v: de,
+                    h: 0.0,
+                    d: 1.0,
+                },
+                &mut dd,
+                &mut wd,
+                &mut Scratch::default(),
+            );
+            (
+                dd.iter().map(|x| x.v).collect(),
+                wd.iter().map(|x| x.v).collect(),
+            )
         } else {
             let (mut d, mut w) = (Vec::new(), Vec::new());
             sub.coefficients(om / 2.0, de, &mut d, &mut w, &mut Scratch::default());
@@ -352,21 +477,50 @@ impl Cell {
         let c = 0.5 * (hi + lo);
         let r = 0.5 * (hi - lo) + 1e-9;
         let (j, last) = series(r * dt);
-        let mi = [C { re: 1.0, im: 0.0 }, C { re: 0.0, im: -sign }, C { re: -1.0, im: 0.0 }, C { re: 0.0, im: sign }];
+        let mi = [
+            C { re: 1.0, im: 0.0 },
+            C { re: 0.0, im: -sign },
+            C { re: -1.0, im: 0.0 },
+            C { re: 0.0, im: sign },
+        ];
         let mut val = Vec::new();
         sub.values(om / 2.0, &w, &mut val);
         let alpha = (0..=last)
-            .map(|k| if k == 0 { C { re: j[0], im: 0.0 } } else { let m = mi[k % 4]; C { re: 2.0 * m.re * j[k], im: 2.0 * m.im * j[k] } })
+            .map(|k| {
+                if k == 0 {
+                    C { re: j[0], im: 0.0 }
+                } else {
+                    let m = mi[k % 4];
+                    C {
+                        re: 2.0 * m.re * j[k],
+                        im: 2.0 * m.im * j[k],
+                    }
+                }
+            })
             .collect();
         let a = -sign * c * dt;
-        Cell { d, val, dd, wd, c, r, alpha, phase: C { re: a.cos(), im: a.sin() } }
+        Cell {
+            d,
+            val,
+            dd,
+            wd,
+            c,
+            r,
+            alpha,
+            phase: C {
+                re: a.cos(),
+                im: a.sin(),
+            },
+        }
     }
 
     /// out = A v, A = (H - c) / r, times `scale`.
     fn apply(&self, sub: &Sub, v: &[C], out: &mut [C], scale: f64) {
         let s = scale / self.r;
         if sub.d1 >= PAR_ROWS {
-            out.par_chunks_mut(CHUNK).enumerate().for_each(|(k, o)| rows_apply(sub, &self.d, &self.val, self.c, s, v, k * CHUNK, o));
+            out.par_chunks_mut(CHUNK)
+                .enumerate()
+                .for_each(|(k, o)| rows_apply(sub, &self.d, &self.val, self.c, s, v, k * CHUNK, o));
         } else {
             rows_apply(sub, &self.d, &self.val, self.c, s, v, 0, out);
         }
@@ -414,7 +568,9 @@ impl Cell {
         self.run(sub, &mut psi, Some(ts));
         let last = self.alpha.len() - 1;
         let ybar: Vec<C> = bar.iter().map(|x| cmul(conj(self.phase), *x)).collect();
-        let mut tb: Vec<Vec<C>> = (0..=last).map(|k| ybar.iter().map(|y| cmul(conj(self.alpha[k]), *y)).collect()).collect();
+        let mut tb: Vec<Vec<C>> = (0..=last)
+            .map(|k| ybar.iter().map(|y| cmul(conj(self.alpha[k]), *y)).collect())
+            .collect();
         // dL/dH by entry (times r): the diagonal and the combined CSR's entries
         let mut gd = vec![0.0; d1];
         let mut gc = vec![0.0; sub.ccol.len()];
@@ -424,27 +580,33 @@ impl Cell {
             {
                 let (tbk, prev) = (&tb[k], &ts[k - 1]);
                 let s = m / self.r;
-                let body = |lo: usize, out: &mut [C], gdc: &mut [f64], gcc: &mut [f64], e0: usize| {
-                    for (j, o) in out.iter_mut().enumerate() {
-                        let i = lo + j;
-                        let (t, p) = (tbk[i], prev[i]);
-                        gdc[j] += m * (t.re * p.re + t.im * p.im);
-                        let di = self.d[i] - self.c;
-                        let (mut re, mut im) = (di * t.re, di * t.im);
-                        for e in sub.ccrow[i]..sub.ccrow[i + 1] {
-                            let col = sub.ccol[e] as usize;
-                            let (x, q) = (tbk[col], prev[col]);
-                            re += self.val[e] * x.re;
-                            im += self.val[e] * x.im;
-                            gcc[e - e0] += m * (t.re * q.re + t.im * q.im);
+                let body =
+                    |lo: usize, out: &mut [C], gdc: &mut [f64], gcc: &mut [f64], e0: usize| {
+                        for (j, o) in out.iter_mut().enumerate() {
+                            let i = lo + j;
+                            let (t, p) = (tbk[i], prev[i]);
+                            gdc[j] += m * (t.re * p.re + t.im * p.im);
+                            let di = self.d[i] - self.c;
+                            let (mut re, mut im) = (di * t.re, di * t.im);
+                            for e in sub.ccrow[i]..sub.ccrow[i + 1] {
+                                let col = sub.ccol[e] as usize;
+                                let (x, q) = (tbk[col], prev[col]);
+                                re += self.val[e] * x.re;
+                                im += self.val[e] * x.im;
+                                gcc[e - e0] += m * (t.re * q.re + t.im * q.im);
+                            }
+                            *o = C {
+                                re: re * s,
+                                im: im * s,
+                            };
                         }
-                        *o = C { re: re * s, im: im * s };
-                    }
-                };
+                    };
                 if sub.d1 >= PAR_ROWS {
                     // split rows, and the matching ranges of gd and gc
-                    let mut parts: Vec<(usize, &mut [C], &mut [f64], &mut [f64], usize)> = Vec::new();
-                    let (mut out_rest, mut gd_rest, mut gc_rest) = (&mut tmp[..], &mut gd[..], &mut gc[..]);
+                    let mut parts: Vec<(usize, &mut [C], &mut [f64], &mut [f64], usize)> =
+                        Vec::new();
+                    let (mut out_rest, mut gd_rest, mut gc_rest) =
+                        (&mut tmp[..], &mut gd[..], &mut gc[..]);
                     let mut lo = 0;
                     while lo < d1 {
                         let hi = (lo + CHUNK).min(d1);
@@ -458,7 +620,9 @@ impl Cell {
                         gc_rest = cr;
                         lo = hi;
                     }
-                    parts.into_par_iter().for_each(|(lo, o, g, c, e0)| body(lo, o, g, c, e0));
+                    parts
+                        .into_par_iter()
+                        .for_each(|(lo, o, g, c, e0)| body(lo, o, g, c, e0));
                 } else {
                     body(0, &mut tmp, &mut gd, &mut gc, 0);
                 }
@@ -505,68 +669,149 @@ fn axpy(out: &mut [C], a: C, x: &[C]) {
 fn kick(v: &mut [C], pop: &[f64], dphi: f64, sign: f64) {
     for (x, &p) in v.iter_mut().zip(pop) {
         let a = -sign * dphi * p;
-        *x = cmul(*x, C { re: a.cos(), im: a.sin() });
+        *x = cmul(
+            *x,
+            C {
+                re: a.cos(),
+                im: a.sin(),
+            },
+        );
     }
 }
 
 // ------------------------------------------------------------------ python
 
+type Ints<'py> = Vec<PyReadonlyArrayDyn<'py, i64>>;
+type Floats<'py> = Vec<Option<PyReadonlyArrayDyn<'py, f64>>>;
+
+fn sub_of(
+    n: usize,
+    d1: usize,
+    nnz_m: usize,
+    ints: &Ints<'_>,
+    floats: &Floats<'_>,
+) -> PyResult<Sub> {
+    let mut is = Vec::with_capacity(ints.len());
+    for (k, a) in ints.iter().enumerate() {
+        is.push(ro_all(a, &format!("blockade int array {k}"))?);
+    }
+    let mut fs = Vec::with_capacity(floats.len());
+    for (k, a) in floats.iter().enumerate() {
+        fs.push(match a {
+            Some(a) => Some(ro_all(a, &format!("blockade float array {k}"))?),
+            None => None,
+        });
+    }
+    Sub::new(n, d1, nnz_m, &is, &fs)
+}
+
+/// chi [d1] (complex128) through every cell in place; with `states` [n_t, d1], each cell's
+/// input (after its kick) is kept.
 #[allow(clippy::too_many_arguments)]
 #[pyfunction]
+#[pyo3(signature = (n, d1, nnz_m, ints, floats, omega, deff, kicks, dt, chi, states))]
 pub(crate) fn blk_forward(
-    py: Python<'_>, n: usize, d1: usize, nnz_m: usize, arrays: Vec<(usize, usize)>,
-    omega: Vec<f64>, deff: Vec<f64>, kicks: Vec<f64>, dt: f64, chi: usize, states: usize,
-) {
-    py.allow_threads(|| unsafe {
-        let sub = Sub::new(n, d1, nnz_m, &arrays);
-        let v = std::slice::from_raw_parts_mut(chi as *mut C, d1);
-        for k in 0..omega.len() {
-            if kicks[k] != 0.0 {
-                kick(v, &sub.pop, kicks[k], 1.0);
+    py: Python<'_>,
+    n: usize,
+    d1: usize,
+    nnz_m: usize,
+    ints: Ints<'_>,
+    floats: Floats<'_>,
+    omega: Vec<f64>,
+    deff: Vec<f64>,
+    kicks: Vec<f64>,
+    dt: f64,
+    mut chi: PyReadwriteArrayDyn<'_, C>,
+    states: Option<PyReadwriteArrayDyn<'_, C>>,
+) -> PyResult<()> {
+    let sub = sub_of(n, d1, nnz_m, &ints, &floats)?;
+    let cells = omega.len();
+    check(
+        deff.len() == cells && kicks.len() == cells,
+        "omega, deff and kicks: one per cell",
+    )?;
+    let v = rw(&mut chi, "chi", d1)?;
+    let mut states = states;
+    let mut st = match states.as_mut() {
+        Some(a) => Some(rw(a, "states", cells * d1)?),
+        None => None,
+    };
+    py.allow_threads(|| {
+        crate::pooled(|| {
+            for k in 0..cells {
+                if kicks[k] != 0.0 {
+                    kick(v, &sub.pop, kicks[k], 1.0);
+                }
+                if let Some(s) = st.as_deref_mut() {
+                    s[k * d1..(k + 1) * d1].copy_from_slice(v);
+                }
+                Cell::new(&sub, omega[k], deff[k], dt, 1.0, false).run(&sub, v, None);
             }
-            if states != 0 {
-                let s = std::slice::from_raw_parts_mut((states as *mut C).add(k * d1), d1);
-                s.copy_from_slice(v);
-            }
-            Cell::new(&sub, omega[k], deff[k], dt, 1.0, false).run(&sub, v, None);
-        }
+        })
     });
+    Ok(())
 }
 
 /// The reverse sweep: chi (the final state, overwritten), bar (its cotangent, overwritten with
-/// the initial state's), states (each cell's input, or 0 to rebuild them); writes the
-/// cotangents of omega and deff.
+/// the initial state's), states (each cell's input, or None to rebuild them); writes the
+/// cotangents of omega and deff [n_t].
 #[allow(clippy::too_many_arguments)]
 #[pyfunction]
+#[pyo3(signature = (n, d1, nnz_m, ints, floats, omega, deff, kicks, dt, chi, bar, states, grad_omega, grad_deff))]
 pub(crate) fn blk_backward(
-    py: Python<'_>, n: usize, d1: usize, nnz_m: usize, arrays: Vec<(usize, usize)>,
-    omega: Vec<f64>, deff: Vec<f64>, kicks: Vec<f64>, dt: f64, chi: usize, bar: usize,
-    states: usize, grad_omega: usize, grad_deff: usize,
-) {
-    py.allow_threads(|| unsafe {
-        let sub = Sub::new(n, d1, nnz_m, &arrays);
-        let s = std::slice::from_raw_parts_mut(chi as *mut C, d1);
-        let b = std::slice::from_raw_parts_mut(bar as *mut C, d1);
-        let (go, gd) = (grad_omega as *mut f64, grad_deff as *mut f64);
-        let mut ts = Vec::new();
-        for k in (0..omega.len()).rev() {
-            let cell = Cell::new(&sub, omega[k], deff[k], dt, 1.0, true);
-            // the cell's input (after its kick)
-            let mut a: Vec<C> = if states != 0 {
-                std::slice::from_raw_parts((states as *const C).add(k * d1), d1).to_vec()
-            } else {
-                let mut a = s.to_vec();
-                Cell::new(&sub, omega[k], deff[k], dt, -1.0, false).run(&sub, &mut a, None);
-                a
-            };
-            let (o, e) = cell.vjp(&sub, &a, b, &mut ts);
-            *go.add(k) = o;
-            *gd.add(k) = e;
-            if kicks[k] != 0.0 {
-                kick(&mut a, &sub.pop, kicks[k], -1.0);
-                kick(b, &sub.pop, kicks[k], -1.0);
+    py: Python<'_>,
+    n: usize,
+    d1: usize,
+    nnz_m: usize,
+    ints: Ints<'_>,
+    floats: Floats<'_>,
+    omega: Vec<f64>,
+    deff: Vec<f64>,
+    kicks: Vec<f64>,
+    dt: f64,
+    mut chi: PyReadwriteArrayDyn<'_, C>,
+    mut bar: PyReadwriteArrayDyn<'_, C>,
+    states: Option<PyReadonlyArrayDyn<'_, C>>,
+    mut grad_omega: PyReadwriteArrayDyn<'_, f64>,
+    mut grad_deff: PyReadwriteArrayDyn<'_, f64>,
+) -> PyResult<()> {
+    let sub = sub_of(n, d1, nnz_m, &ints, &floats)?;
+    let cells = omega.len();
+    check(
+        deff.len() == cells && kicks.len() == cells,
+        "omega, deff and kicks: one per cell",
+    )?;
+    let s = rw(&mut chi, "chi", d1)?;
+    let b = rw(&mut bar, "bar", d1)?;
+    let kept = match &states {
+        Some(a) => Some(ro(a, "states", cells * d1)?),
+        None => None,
+    };
+    let go = rw(&mut grad_omega, "grad_omega", cells)?;
+    let gd = rw(&mut grad_deff, "grad_deff", cells)?;
+    py.allow_threads(|| {
+        crate::pooled(|| {
+            let mut ts = Vec::new();
+            for k in (0..cells).rev() {
+                let cell = Cell::new(&sub, omega[k], deff[k], dt, 1.0, true);
+                // the cell's input (after its kick)
+                let mut a: Vec<C> = if let Some(st) = kept {
+                    st[k * d1..(k + 1) * d1].to_vec()
+                } else {
+                    let mut a = s.to_vec();
+                    Cell::new(&sub, omega[k], deff[k], dt, -1.0, false).run(&sub, &mut a, None);
+                    a
+                };
+                let (o, e) = cell.vjp(&sub, &a, b, &mut ts);
+                go[k] = o;
+                gd[k] = e;
+                if kicks[k] != 0.0 {
+                    kick(&mut a, &sub.pop, kicks[k], -1.0);
+                    kick(b, &sub.pop, kicks[k], -1.0);
+                }
+                s.copy_from_slice(&a);
             }
-            s.copy_from_slice(&a);
-        }
+        })
     });
+    Ok(())
 }

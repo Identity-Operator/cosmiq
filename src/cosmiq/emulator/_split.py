@@ -28,7 +28,7 @@ import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 import torch
 from torch.autograd.function import once_differentiable
@@ -104,9 +104,9 @@ problems of 2-8 atoms (TRUNCATION_MARGIN's family plus problems at large τ·Ω)
 check at larger N found no under-estimate. An order without an entry doesn't use the rule."""
 REF_CHUNK = 1 << 14
 """Amplitudes per piece of `torch-ref`'s backward reductions."""
-PER_ATOM_BACKENDS = ("torch-ref", "triton")
-"""The backends whose rotation layer applies each atom's complex64 2 x 2 factor in turn
-(`RefBackend`, and `_triton.TritonBackend`'s forward pass), so `rounding_rate` gives them
+PER_ATOM_BACKENDS = ("torch-ref", "triton", "rust")
+"""The backends whose rotation layer applies each atom's 2 x 2 factor in turn (`RefBackend`,
+`_triton.TritonBackend`'s forward pass and the `rust` engine), so `rounding_rate` gives them
 `PER_ATOM_ROUNDING`. Names, since `_triton` imports this module."""
 
 
@@ -170,6 +170,17 @@ FOURTH = BLANES_MOAN
 benchmark's P-a sweep and on random drives (about 0.7x Suzuki's and 0.4x Yoshida's)."""
 
 
+class Source(NamedTuple):
+    """What lazy `Phases` are built from: V [P, D] float64, τ, the damping [D] or None, the
+    storage dtype, and the phase weights c in order."""
+
+    v: torch.Tensor
+    tau: float
+    damping: torch.Tensor | None
+    dtype: torch.dtype
+    weights: tuple[float, ...]
+
+
 class Phases:
     """The interaction phases e^{-i·c·τ·V} of one τ, [P, D], by weight c.
 
@@ -178,26 +189,30 @@ class Phases:
     itself), so a run there holds no phase array at all."""
 
     def __init__(
-        self, arrays: dict[float, torch.Tensor] | None = None, lazy: tuple[Any, ...] | None = None
+        self, arrays: dict[float, torch.Tensor] | None = None, source: Source | None = None
     ) -> None:
         self._arrays = arrays
-        self._lazy = lazy
-        self.source = None if lazy is None else (*lazy[:3], lazy[5])
-        """(v [P, D] float64, tau, damping [D] or None, weights) when built from V."""
+        self.source = source
+        """What the arrays are built from, when `build` made these phases."""
+        self.native: tuple[torch.Tensor, torch.Tensor | None] | None = None
+        """The `rust` backend's operands, made once: the couplings J [P, N, N] and the
+        damping's rates [N] or None (`_rust._plan`)."""
 
     @property
     def arrays(self) -> dict[float, torch.Tensor]:
         if self._arrays is None:
-            v, tau, damping, dtype, scheme, _ = self._lazy
+            src = cast(Source, self.source)  # one of the two is always given
             self._arrays = {
-                c: phase_factor(v, c * tau, dtype, damping) for c in scheme.phase_weights
+                c: phase_factor(src.v, c * src.tau, src.dtype, src.damping) for c in src.weights
             }
         return self._arrays
 
     @property
     def weights(self) -> list[float]:
         """The phase weights c, in the arrays' order."""
-        return list(self._arrays) if self._arrays is not None else list(self._lazy[5])
+        if self._arrays is not None:
+            return list(self._arrays)
+        return list(cast(Source, self.source).weights)
 
     @classmethod
     def build(
@@ -210,7 +225,7 @@ class Phases:
     ) -> "Phases":
         """`damping` ([D], d(x) = Σᵢ Γᵢ·sᵢ(x)) adds H_eff's damping to every phase stage, as
         a magnitude (`phase_factor`)."""
-        return cls(lazy=(v, tau, damping, dtype, scheme, scheme.phase_weights))
+        return cls(source=Source(v, tau, damping, dtype, tuple(scheme.phase_weights)))
 
     def __getitem__(self, weight: float) -> torch.Tensor:
         return self.arrays[weight]
@@ -231,13 +246,21 @@ class Phases:
 
 
 def scheme_u(
-    omega: torch.Tensor, phase: torch.Tensor, detuning: torch.Tensor, tau: float, scheme: Scheme
+    omega: torch.Tensor,
+    phase: torch.Tensor,
+    detuning: torch.Tensor,
+    tau: float,
+    scheme: Scheme,
+    *,
+    native: bool = False,
 ) -> torch.Tensor:
     """uᵢ for every rotation weight, [W, B, n_t, N, 2, 2], without autograd: built a piece of
-    cells at a time (`u_pieces`), so the closed form's temporaries don't grow with n_t."""
+    cells at a time (`u_pieces`), so the closed form's temporaries don't grow with n_t.
+    `native`: the run is on the `rust` backend, whose engine builds them (float64 on the CPU:
+    the same closed form, to rounding)."""
     from cosmiq.emulator import _rust
 
-    if _rust.native_u(omega) and phase.dtype == torch.float64:
+    if native and _rust.native_u(omega, phase):
         return _rust.scheme_u(omega, phase, detuning, [tau * w for w in scheme.rotation_weights])
     batch, cells, atoms = omega.shape
     out = torch.empty(
@@ -259,14 +282,21 @@ def scheme_u(
 
 
 def tracked_scheme_u(
-    omega: torch.Tensor, phase: torch.Tensor, detuning: torch.Tensor, tau: float, scheme: Scheme
+    omega: torch.Tensor,
+    phase: torch.Tensor,
+    detuning: torch.Tensor,
+    tau: float,
+    scheme: Scheme,
+    *,
+    native: bool = False,
 ) -> torch.Tensor:
     """`scheme_u` with autograd, for a gradient run: the same pieces, each one's graph not kept
     but rebuilt in backward, a piece at a time (about 40 [W, B, cells, N] intermediates each;
-    `_Rebuilt`). The values are bitwise `scheme_u`'s."""
+    `_Rebuilt`). The values are bitwise `scheme_u`'s (with the same `native`); natively, the
+    cotangents come from the engine in one loop (`_rust.TrackedU`)."""
     from cosmiq.emulator import _rust
 
-    if _rust.native_u(omega) and phase.dtype == torch.float64:
+    if native and _rust.native_u(omega, phase):
         taus = [tau * w for w in scheme.rotation_weights]
         out: torch.Tensor = _rust.TrackedU.apply(omega, phase, detuning, taus)  # type: ignore[no-untyped-call,unused-ignore]
         return out

@@ -281,6 +281,9 @@ class Density:
             if backend == "torch-ref"
             else _split.KronBackend(2 * atoms)
         )
+        self.native = backend == "rust"
+        """The `rust` engine runs the forward pass (and builds uᵢ); torch-kron's operands
+        serve the gradient's autograd path."""
         self.v = interaction_diagonal(problem.positions, problem.c6)
         """[P, D] float64: V per row of positions."""
         channels = problem.channels
@@ -303,7 +306,7 @@ class Density:
         """[B, n_t, 2N, 2, 2]: each cell's uᵢ, then conj(uᵢ), for the 2N-atom layer."""
         p = self.problem
         build = _split.tracked_scheme_u if tracked else _split.scheme_u
-        u = build(p.omega, p.phase, p.detuning, tau, _split.STRANG)[0]
+        u = build(p.omega, p.phase, p.detuning, tau, _split.STRANG, native=self.native)[0]
         return torch.cat([u, u.conj()], 2)
 
     def initial(self) -> torch.Tensor:
@@ -368,9 +371,9 @@ class Density:
     ) -> torch.Tensor:
         ends, inner = pair
         backend, atoms = self.backend, self.atoms
-        from cosmiq.emulator import _rust
+        if self.native:
+            from cosmiq.emulator import _rust
 
-        if _rust.available() and x.device.type == "cpu":
             return _rust.density_forward(self, x, u, half, pair, rows, n_sub)
         runner = backend.runner(x)
         cells = u.shape[1]

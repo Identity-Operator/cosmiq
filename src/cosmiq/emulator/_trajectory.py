@@ -112,7 +112,11 @@ def replay(problem: Problem, info: EngineInfo) -> tuple[torch.Tensor, torch.Tens
         v = interaction_diagonal(problem.positions, problem.c6)
         damping = None if problem.damping is None else occupation_diagonal(problem.damping)
         phases = _split.Phases.build(v, tau, dtype, scheme, damping)
-    u = _split.tracked_scheme_u(problem.omega, problem.phase, problem.detuning, tau, scheme)
+    # the record pass's uᵢ, from the same closed form (`rust` builds them natively)
+    native = info.backend == "rust"
+    u = _split.tracked_scheme_u(
+        problem.omega, problem.phase, problem.detuning, tau, scheme, native=native
+    )
     replayed = _Replay(backend, scheme, phases, n_sub, _events(record), record)
     x = initial_state(problem, dtype)
     lam = torch.zeros(problem.batch_size, dtype=F64, device=x.device)

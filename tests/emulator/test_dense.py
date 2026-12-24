@@ -268,14 +268,14 @@ def test_auto_runs_dense_up_to_n_dense(atoms: int) -> None:
     info = evolution.info
     assert (info.method, info.backend, info.dtype, info.n_sub) == (
         "dense",
-        None,
+        "rust",
         "complex128",
         None,
     )
     assert info.notes == ("precision auto: complex128 on cpu", NOTE)
     assert info.error_estimate is None
     assert (info.probes, info.re_estimated, info.estimate_seconds) == ((), False, 0.0)
-    assert torch.equal(evolution.state, evolve_dense(p))
+    assert torch.equal(evolution.state, evolve_dense(p, native=True))
     split = evolve(p, EngineOptions(method="split", tol=1e-9)).state
     assert float((evolution.state - split).norm(dim=-1).max()) <= 1e-9 + 1e-12
     double = evolve(p, EngineOptions(precision="double", tol=1e-5, threads="torch")).info
@@ -312,7 +312,7 @@ def test_auto_runs_dense_with_gradient_none() -> None:
     info = evolution.info
     assert (info.method, info.error_estimate) == ("dense", None)
     assert info.notes == ("precision auto: complex128 on cpu", NOTE)
-    assert torch.equal(evolution.state, evolve_dense(p))
+    assert torch.equal(evolution.state, evolve_dense(p, native=True))
     # Its other exclusions still hold: a named backend keeps split.
     named = evolve(p, EngineOptions(gradient="none", backend="torch-kron")).info
     assert named.method == "split"

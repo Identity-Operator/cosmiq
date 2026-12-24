@@ -15,3 +15,7 @@ htmlcov/
 docs/_build/
 docs/api/
 docs/jupyter_execute/
+# The Rust engine (rust/): cargo build output.
+rust/target/
+src/cosmiq/_rs*.so
+src/cosmiq/_rs*.pyd

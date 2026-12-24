@@ -285,7 +285,10 @@ def test_gradients_reach_the_programs_parameters() -> None:
         return (value * weights).sum()
 
     torch.autograd.backward(loss())
-    h = 1e-6
+    # h = 1e-5: central differences' truncation is O(h²), far under the tolerance, while
+    # h = 1e-6 amplifies the forward's rounding (a few ulps, through eigh on the engine's path)
+    # into about 1e-9, the tolerance itself.
+    h = 1e-5
     for parameter in prog.parameters():
         assert parameter.grad is not None
         with torch.no_grad():

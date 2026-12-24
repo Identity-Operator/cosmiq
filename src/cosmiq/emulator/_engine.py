@@ -16,6 +16,7 @@ from cosmiq.emulator import (
     _memory,
     _provenance,
     _rust,
+    _rust_dense,
     _split,
     _threads,
     _trajectory,
@@ -102,6 +103,7 @@ def evolve(
     ) as note:
         start = time.perf_counter()
         device = problem.omega.device
+        check_rust_device(options.backend, device)
         grad = _needs_grad(problem)
         if options.method == "density_matrix":
             return _noted(_evolve_density(problem, options, grad, start, gate), note)
@@ -145,15 +147,17 @@ def evolve(
                 f"method auto: dense (N <= {N_DENSE} on the CPU: the exact cell model, no error"
                 " estimate)"
             )
-            state = evolve_dense(problem)
-            info = _info("dense", None, torch.complex128, start, device, notes)
+            native = _rust_dense.chosen(problem, options.backend)
+            state = evolve_dense(problem, native=native)
+            info = _info("dense", _rust.NAME if native else None, C128, start, device, notes)
             return _noted(Evolution(state, info), note)
         if options.method == "dense":
             _fits(problem, "dense", "", torch.complex128, grad, budget.limit)
             if dtype != torch.complex128:
                 notes.append("dense always runs in complex128")
-            state = evolve_dense(problem)
-            info = _info("dense", None, torch.complex128, start, device, notes)
+            native = _rust_dense.chosen(problem, options.backend)
+            state = evolve_dense(problem, native=native)
+            info = _info("dense", _rust.NAME if native else None, C128, start, device, notes)
             return _noted(Evolution(state, info), note)
         if options.method == "krylov":
             evolution = _krylov(problem, options, dtype, tol, budget, start, notes, gate=gate)
@@ -310,6 +314,8 @@ def _evolve_density(
         refuse("ENG_TOL_FLOOR", floor=finest_tol(C128), dtype="complex128", tol=tol)
     budget = _Memory.of(options, device)
     name = "torch-ref" if options.backend == "torch-ref" else "torch-kron"
+    if _rust.chosen(options.backend, device, C128):
+        name = _rust.NAME
     atoms, cells = problem.n_atoms, problem.n_cells
     notes = [
         f"method density_matrix: rho as a state of 2N = {2 * atoms} atoms on {name}, complex128;"
@@ -450,10 +456,7 @@ def _split_or_krylov(
     estimator: _split.Backend = (
         _split.RefBackend(atoms) if options.backend == "torch-ref" else _split.KronBackend(atoms)
     )
-    if _rust.available() and (
-        options.backend == "rust"
-        or (options.backend == "auto" and device.type == "cpu" and dtype == C128)
-    ):
+    if _rust.chosen(options.backend, device, dtype):
         estimator = _rust.RustBackend(atoms)
     v = interaction_diagonal(problem.positions, problem.c6)
     if options.n_sub is not None:
@@ -510,7 +513,7 @@ def _split_or_krylov(
     def run(n: int) -> torch.Tensor:
         began = time.perf_counter()
         tau = problem.dt / n
-        u = _split.scheme_u(omega, phase, detuning, tau, scheme)
+        u = _split.scheme_u(omega, phase, detuning, tau, scheme, native=backend.name == "rust")
         phases = _split.Phases.build(v, tau, dtype, scheme)
         state = _split.integrate(backend, u, psi0, phases, n, scheme)
         _sync(device)
@@ -758,7 +761,12 @@ def _main(
     state: torch.Tensor
     if grad:
         u = _split.tracked_scheme_u(
-            problem.omega, problem.phase, problem.detuning, problem.dt / n_sub, scheme
+            problem.omega,
+            problem.phase,
+            problem.detuning,
+            problem.dt / n_sub,
+            scheme,
+            native=backend.name == "rust",
         )
         steps = _split.Steps(backend, u.detach(), phases, n_sub, dtype, scheme)
         initial = None if problem.initial is None else problem.initial.to(dtype)
@@ -784,7 +792,9 @@ def _main(
             problem.phase.detach(),
             problem.detuning.detach(),
         )
-        u = _split.scheme_u(omega, phase, detuning, problem.dt / n_sub, scheme)
+        u = _split.scheme_u(
+            omega, phase, detuning, problem.dt / n_sub, scheme, native=backend.name == "rust"
+        )
         psi0 = initial_state(problem, dtype).detach()
         if problem.open:
             notes.append(
@@ -1010,6 +1020,14 @@ def check_cpu(device: torch.device, what: str, gate: Gate = STRICT) -> None:
         gate.hit("ENG_CPU", what=what, device=device.type)
 
 
+def check_rust_device(backend: str, device: torch.device) -> None:
+    """FormatError for backend="rust" off the CPU: the engine is CPU code."""
+    if backend == "rust" and device.type != "cpu":
+        raise FormatError(
+            f"backend='rust' runs on the CPU, got device {device.type!r}; fix: backend='auto'"
+        )
+
+
 def _check_options(options: EngineOptions, gate: Accepted = STRICT) -> None:
     for name, value, allowed in (
         ("method", options.method, _METHODS),
@@ -1023,6 +1041,11 @@ def _check_options(options: EngineOptions, gate: Accepted = STRICT) -> None:
     threads = options.threads
     if not (threads in ("auto", "torch") or (type(threads) is int and threads >= 1)):
         raise FormatError(f"threads must be 'auto', 'torch' or an int >= 1, got {threads!r}")
+    if options.backend == "rust" and options.precision == "single":
+        raise FormatError(
+            "backend='rust' runs in complex128 only, got precision='single'; fix: precision='auto'"
+            " or 'double', or another backend"
+        )
     if options.cells == "cf4" and options.method == "density_matrix":
         refuse(
             "CF4_SCOPE", why="isn't built for method='density_matrix' (its channels act per cell)"

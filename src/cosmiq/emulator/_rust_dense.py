@@ -14,17 +14,21 @@ from typing import Any
 
 import torch
 
+from cosmiq import _rs
 from cosmiq.emulator import _rust
 from cosmiq.emulator._contracts import Problem
+from cosmiq.emulator._rust import view
 
 C128, F64 = torch.complex128, torch.float64
 MAX_ATOMS = 6
 """Up to 64 x 64 per cell: O(D³) per cell natively; above it torch's batched matrix_exp."""
 
 
-def available(problem: Problem) -> bool:
+def chosen(problem: Problem, backend: str) -> bool:
+    """Whether `dense` runs natively: the `rust` backend (`_rust.chosen`), on the CPU, up to
+    `MAX_ATOMS` atoms, with positions that don't need a gradient."""
     return (
-        _rust.available()
+        _rust.chosen(backend, problem.omega.device, C128)
         and problem.omega.device.type == "cpu"
         and problem.n_atoms <= MAX_ATOMS
         and not problem.positions.requires_grad
@@ -44,7 +48,9 @@ def _eig(
     return lam.contiguous(), q.contiguous()
 
 
-def _parts(problem: Problem, omega: torch.Tensor, phase: torch.Tensor, detuning: torch.Tensor):
+def _parts(
+    problem: Problem, omega: torch.Tensor, phase: torch.Tensor, detuning: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor, list[tuple[int, int]]]:
     from cosmiq.emulator._dense import chunk_cells
     from cosmiq.emulator._hamiltonian import interaction_diagonal, single_atom_h
 
@@ -79,15 +85,16 @@ class _Dense(torch.autograd.Function):
             for start in range(0, len(firsts), max(1, chunks[0][1] - chunks[0][0])):
                 stop = min(start + chunks[0][1] - chunks[0][0], len(firsts))
                 lam, q = _eig(problem, picked, v, start, stop)
-                _rust._native.dense_forward(
-                    q.data_ptr(),
-                    lam.data_ptr(),
+                _rust.threads()
+                _rs.dense_forward(
+                    view(q),
+                    view(lam),
                     batch,
                     stop - start,
                     size,
                     float(problem.dt),
-                    psi.data_ptr(),
-                    0,
+                    view(psi),
+                    None,
                     [float(c) for c in counts[start:stop]],
                 )
             return psi
@@ -98,15 +105,16 @@ class _Dense(torch.autograd.Function):
         for first, last in chunks:
             lam, q = _eig(problem, h, v, first, last)
             part = torch.empty(batch, last - first, size, dtype=C128)
-            _rust._native.dense_forward(
-                q.data_ptr(),
-                lam.data_ptr(),
+            _rust.threads()
+            _rs.dense_forward(
+                view(q),
+                view(lam),
                 batch,
                 last - first,
                 size,
                 float(problem.dt),
-                psi.data_ptr(),
-                part.data_ptr(),
+                view(psi),
+                view(part),
                 [],
             )
             states[:, first:last] = part
@@ -130,17 +138,18 @@ class _Dense(torch.autograd.Function):
         for (first, last), (lam, q) in zip(reversed(ctx.chunks), reversed(ctx.eig), strict=True):
             part = states[:, first:last].contiguous()
             gpart = torch.empty(batch, last - first, atoms, 2, 2, dtype=C128)
-            _rust._native.dense_backward(
-                q.data_ptr(),
-                lam.data_ptr(),
+            _rust.threads()
+            _rs.dense_backward(
+                view(q),
+                view(lam),
                 batch,
                 last - first,
                 size,
                 atoms,
                 float(problem.dt),
-                part.data_ptr(),
-                bar.data_ptr(),
-                gpart.data_ptr(),
+                view(part),
+                view(bar),
+                view(gpart),
             )
             g[:, first:last] = gpart
             del part

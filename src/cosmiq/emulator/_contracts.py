@@ -288,11 +288,12 @@ class EngineOptions:
     """"auto": `split` whenever a gradient may be needed (D36); otherwise `split` unless the
     error control needs more than the device class's `n_sub_max` substeps, then `krylov`.
     "density_matrix" evolves rho, with `Problem.channels` (`_density`): N ≤ 12, gradients
-    N ≤ 10, complex128, Strang only, on torch-kron or torch-ref."""
+    N ≤ 10, complex128, Strang only, on rust, torch-kron or torch-ref."""
     backend: Backend = "auto"
-    """For `split`. "auto": `torch-kron`, or `triton` when it has proved itself (plan §4.5);
-    on the CPU in complex128, `rust` when the optional `cosmiq_rs` extension is installed (the
-    same steps in one native call, to rounding; `COSMIQ_RUST=0` switches it off)."""
+    """"auto": on the CPU in complex128, `rust`, the compiled engine (`cosmiq._rs`), for split,
+    dense, density_matrix and uᵢ; elsewhere `torch-kron`, or `triton` when it has proved
+    itself (plan §4.5). "rust" asks for the engine (the CPU and complex128 only);
+    "torch-kron" and "torch-ref" run torch's path everywhere, as 0.2.0 did."""
     precision: Precision = "auto"
     """"auto": double on the CPU; single storage with float64 phases and reductions on CUDA."""
     gradient: Gradient = "auto"

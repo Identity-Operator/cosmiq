@@ -1,0 +1,24 @@
+---
+prelude: >
+  cosmiq's CPU engine is compiled: the split engine's steps and reversible adjoint, the
+  uᵢ closed form, ``dense``, ``density_matrix`` and the blockade fast mode run in Rust
+  (``cosmiq._rs``), which ships inside every wheel. Python stays the interface; torch still
+  holds every tensor and runs every GPU path.
+features:
+  - |
+    ``backend="rust"``: the compiled engine, on the CPU in complex128. Under
+    ``backend="auto"`` (the default) every CPU run in complex128 takes it; each report's
+    ``backend`` says ``rust`` when it ran. ``backend="torch-kron"`` and ``"torch-ref"`` keep
+    torch's path everywhere, as before, including ``dense``, ``density_matrix`` and uᵢ.
+  - |
+    The engine runs at torch's intra-op thread count for each call, so ``threads=``,
+    ``threads="auto"`` and ``OMP_NUM_THREADS`` apply to it as they do to torch. Its split
+    results don't depend on the thread count.
+upgrade:
+  - |
+    cosmiq's wheels are per platform (one abi3 wheel per OS and CPU for CPython 3.11 and up)
+    instead of one pure-Python wheel; building from the sdist needs a Rust toolchain.
+  - |
+    CPU results under ``backend="auto"`` change in the last digits (about 1e-12 relative),
+    since the engine rounds differently from torch's kernels; ``backend="torch-kron"`` gives
+    the earlier values.

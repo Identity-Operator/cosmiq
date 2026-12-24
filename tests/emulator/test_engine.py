@@ -16,9 +16,8 @@ from cosmiq.emulator import _adjoint, _engine, _memory, _precision, _rust, _spli
 from cosmiq.emulator._contracts import EngineOptions, Problem
 from cosmiq.emulator._engine import evolve, memory_estimate
 
-CPU_SPLIT = "rust" if _rust.available() else "torch-kron"
-"""`split`'s backend on the CPU in complex128 under backend="auto": the native kernel when the
-`cosmiq_rs` extension is installed."""
+CPU_SPLIT = _rust.NAME
+"""`split`'s backend on the CPU in complex128 under backend="auto": the engine."""
 
 F64, C64, C128 = torch.float64, torch.complex64, torch.complex128
 C6 = 5420158.53
@@ -93,7 +92,7 @@ def test_dense_reports_itself() -> None:
     info = evolution.info
     assert (info.method, info.backend, info.dtype, info.n_sub) == (
         "dense",
-        None,
+        "rust",
         "complex128",
         None,
     )

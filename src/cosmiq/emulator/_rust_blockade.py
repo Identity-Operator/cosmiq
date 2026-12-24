@@ -1,4 +1,4 @@
-"""The blockade fast mode's cells, native (`cosmiq_rs.blk_forward` / `blk_backward`).
+"""The blockade fast mode's cells, native (`cosmiq._rs.blk_forward` / `blk_backward`).
 
 The same formulas as `_blockade.Subspace.step` and `chebyshev` (the SW3 coefficients, the
 Gershgorin interval, the series to |J_k| < 1e-13), run for every cell in one call. The gradient
@@ -13,7 +13,8 @@ from typing import TYPE_CHECKING, Any
 
 import torch
 
-from cosmiq.emulator import _rust
+from cosmiq import _rs
+from cosmiq.emulator._rust import opt, threads, view
 
 if TYPE_CHECKING:
     from cosmiq.emulator._blockade import Subspace
@@ -26,48 +27,53 @@ above it, the reverse sweep rebuilds them with the exact reverse step."""
 
 
 def available(dtype: torch.dtype, device: torch.device) -> bool:
-    return _rust.available() and dtype == C128 and device.type == "cpu"
+    """Whether the blockade fast mode's cells run natively: complex128 on the CPU."""
+    return dtype == C128 and device.type == "cpu"
 
 
-def _arrays(sub: "Subspace") -> tuple[list[torch.Tensor], list[tuple[int, int]]]:
-    """The subspace's arrays in `blk.rs`'s order, contiguous (kept alive by the caller)."""
+Arrays = tuple[list[Any], list[Any]]
 
-    def f(t: torch.Tensor | None) -> torch.Tensor | None:
-        return None if t is None else t.detach().to(F64).contiguous()
 
-    def i(t: torch.Tensor) -> torch.Tensor:
-        return t.detach().to(I64).contiguous()
+def _arrays(sub: "Subspace") -> Arrays:
+    """The subspace's index arrays (int64) and float arrays (float64, or None) as numpy views,
+    in `blk.rs`'s order (`Sub::new`), contiguous."""
 
-    tensors = [
+    def f(t: torch.Tensor | None) -> Any:
+        return None if t is None else view(t.detach().to(F64).contiguous())
+
+    def i(t: torch.Tensor) -> Any:
+        return view(t.detach().to(I64).contiguous())
+
+    ints = [
         i(sub.tab),
-        f(sub.wq),
-        f(sub.vd),
-        f(sub.pop),
         i(sub.s1a),
-        f(sub.s1de),
-        f(sub.s1w),
         i(sub.h2_e1),
         i(sub.h2_e2),
         i(sub.h2_pos),
         i(sub.s2_ex),
         i(sub.s2_ey),
+        i(sub.t_s2),
+        i(sub.t_m),
+        i(sub.m_pos),
+        i(sub.m_pos_t),
+        i(sub.offdiag.crow),
+        i(sub.offdiag.col),
+    ]
+    floats = [
+        f(sub.wq),
+        f(sub.vd),
+        f(sub.pop),
+        f(sub.s1de),
+        f(sub.s1w),
         f(sub.s2_sx),
         f(sub.s2_sy),
         f(sub.s2_de),
         f(sub.s2_dpop),
         f(sub.s2w),
-        i(sub.t_s2),
         f(sub.t_w),
-        i(sub.t_m),
-        i(sub.m_pos),
-        i(sub.m_pos_t),
         f(sub.wdeg),
-        None,
-        i(sub.offdiag.crow),
-        i(sub.offdiag.col),
     ]
-    pointers = [(0, 0) if t is None else (t.data_ptr(), t.numel()) for t in tensors]
-    return [t for t in tensors if t is not None], pointers
+    return ints, floats
 
 
 def _kicks(kicks: Mapping[int, float] | None, cells: int) -> list[float]:
@@ -87,18 +93,19 @@ class _Evolve(torch.autograd.Function):
         dt: float,
         kicks: list[float],
     ) -> torch.Tensor:
-        keep, pointers = _arrays(sub)
+        ints, floats = _arrays(sub)
         om = [float(x) for x in omega.detach().to(F64)]
         de = [float(x) for x in deff.detach().to(F64)]
         cells = len(om)
         chi = sub.initial(C128).contiguous()
-        grad = torch.is_grad_enabled() and (omega.requires_grad or deff.requires_grad)
+        # grad mode is off inside forward: whether a backward will come is needs_input_grad's
+        grad = any(ctx.needs_input_grad[:2])
         states = None
         if grad and cells * sub.d1 * 16 <= STATES_BYTES:
             states = torch.empty(cells, sub.d1, dtype=C128)
-        args = (sub.geometry.n, sub.d1, sub.nnz_m, pointers, om, de, kicks, dt)
-        _rust._native.blk_forward(*args, chi.data_ptr(), 0 if states is None else states.data_ptr())
-        del keep
+        args = (sub.geometry.n, sub.d1, sub.nnz_m, ints, floats, om, de, kicks, dt)
+        threads()
+        _rs.blk_forward(*args, view(chi), opt(states))
         ctx.sub, ctx.args, ctx.cells = sub, (om, de, kicks, dt), cells
         ctx.save_for_backward(omega, deff, chi, *([] if states is None else [states]))
         ctx.kept = states is not None
@@ -123,28 +130,30 @@ class _Evolve(torch.autograd.Function):
                 need = ctx.needs_input_grad[:2]
                 wanted = [t for t, n in zip((omega, deff), need, strict=True) if n]
                 grads = iter(torch.autograd.grad(out, wanted, grad, create_graph=True))
-            return (*(next(grads) if n else None for n in need), None, None, None)
-        keep, pointers = _arrays(sub)
+            first, second = (next(grads) if n else None for n in need)
+            return first, second, None, None, None
+        ints, floats = _arrays(sub)
         state = chi.detach().clone().contiguous()
         bar = grad.detach().to(C128).clone().contiguous()
         g_om = torch.zeros(ctx.cells, dtype=F64)
         g_de = torch.zeros(ctx.cells, dtype=F64)
-        _rust._native.blk_backward(
+        threads()
+        _rs.blk_backward(
             sub.geometry.n,
             sub.d1,
             sub.nnz_m,
-            pointers,
+            ints,
+            floats,
             om,
             de,
             kicks,
             dt,
-            state.data_ptr(),
-            bar.data_ptr(),
-            0 if states is None else states.data_ptr(),
-            g_om.data_ptr(),
-            g_de.data_ptr(),
+            view(state),
+            view(bar),
+            opt(states),
+            view(g_om),
+            view(g_de),
         )
-        del keep
         return g_om, g_de, None, None, None
 
 

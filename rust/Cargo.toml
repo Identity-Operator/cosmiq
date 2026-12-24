@@ -1,0 +1,26 @@
+[package]
+name = "cosmiq-engine"
+version = "0.3.0-dev0"
+edition = "2024"
+license = "Apache-2.0"
+description = "cosmiq's CPU engine: the split, dense, density-matrix and blockade kernels"
+publish = false
+
+[lib]
+# The extension module cosmiq._rs (pyproject.toml's [tool.maturin]).
+name = "_rs"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+# abi3-py311: one wheel per platform for every CPython >= 3.11.
+pyo3 = { version = "0.23", features = ["extension-module", "abi3-py311"] }
+numpy = "0.23"
+rayon = "1.10"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+# panic = "unwind" (the default): a panic inside a call is raised in Python as PanicException,
+# never an abort of the interpreter.

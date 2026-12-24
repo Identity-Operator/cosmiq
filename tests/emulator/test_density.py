@@ -384,7 +384,7 @@ def test_without_channels_it_is_the_split_state(atoms: int, cells: int, n_sub: i
 
 def test_torch_ref_and_torch_kron_agree() -> None:
     p = problem(3, 4, relaxation=0.5, dephasing=0.25, loss_cell=torch.tensor([[-1, 2, 0]]))
-    fixed = options(n_sub=3, order=2)
+    fixed = options(n_sub=3, order=2, backend="torch-kron")
     kron = _engine.evolve(p, fixed)
     ref = _engine.evolve(p, dataclasses.replace(fixed, backend="torch-ref"))
     assert kron.info.backend == "torch-kron"
@@ -685,7 +685,7 @@ def test_chunks_and_repeat() -> None:
         info.n_sub,
         2,
         None,
-        "torch-kron",
+        "rust",
     )
 
     grad_need = _engine.memory_estimate(
@@ -715,7 +715,7 @@ def test_the_report() -> None:
     info = evolution.info
     assert (info.method, info.backend, info.dtype, info.order) == (
         "density_matrix",
-        "torch-kron",
+        "rust",
         "complex128",
         2,
     )

@@ -63,14 +63,16 @@ def chunk_cells(atoms: int, batch: int, tracked: bool) -> int:
     return max(1, DENSE_CHUNK_BYTES // matrices)
 
 
-def evolve_dense(problem: Problem) -> torch.Tensor:
-    """ψ(T), [B, D] complex128. The cells' exponentials come from one batched matrix_exp per
-    chunk of `chunk_cells` cells, then ψ ← U_k·ψ cell by cell. Without grad, runs of identical
-    cells share one exponential (raised to their count by repeated squaring)."""
+def evolve_dense(problem: Problem, *, native: bool = False) -> torch.Tensor:
+    """ψ(T), [B, D] complex128. `native` (`_rust_dense.chosen`): the engine's path; else
+    torch's: the cells' exponentials from one batched
+    matrix_exp per chunk of `chunk_cells` cells, then ψ ← U_k·ψ cell by cell. Without grad,
+    runs of identical cells share one exponential (raised to their count by repeated
+    squaring)."""
     check_size(problem.n_atoms)
     from cosmiq.emulator import _rust_dense
 
-    if _rust_dense.available(problem):
+    if native:
         return _rust_dense.evolve(problem)
     return torch_evolve(problem)
 

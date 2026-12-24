@@ -38,6 +38,17 @@ jobs:
       - run: uv run ruff check .
       - run: uv run mypy
 
+  # The engine (rust/): rustfmt and clippy, warnings as errors. Its behaviour is the test job's.
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup component add rustfmt clippy
+      - run: cargo fmt --check
+        working-directory: rust
+      - run: cargo clippy --release -- -D warnings
+        working-directory: rust
+
   test:
     strategy:
       fail-fast: false

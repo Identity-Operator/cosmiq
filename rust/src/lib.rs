@@ -1,4 +1,9 @@
-#![allow(unsafe_op_in_unsafe_fn)]
+#![allow(
+    unsafe_op_in_unsafe_fn,
+    clippy::too_many_arguments,
+    clippy::needless_range_loop
+)]
+#![allow(clippy::type_complexity, clippy::chunks_exact_to_as_chunks)]
 //! cosmiq_rs: the split engine's forward run and reversible-adjoint sweep, fused and SIMD.
 //!
 //! First principles. A rotation layer is N single-atom 2x2 unitaries and one diagonal phase
@@ -26,14 +31,18 @@
 //! Conventions are cosmiq's (`_split.Steps`, `_adjoint._Sweep`): atom i is bit N-1-i, u is
 //! [W, B, n_t, N, 2, 2] complex128 and unitary, states [B, D] complex128.
 
+use numpy::{PyReadonlyArrayDyn, PyReadwriteArrayDyn};
 use pyo3::prelude::*;
 use rayon::prelude::*;
 use std::cell::RefCell;
 
+mod arr;
 mod blk;
-mod su;
 mod dense;
 mod dm;
+mod su;
+
+use arr::{check, ro, rw};
 
 // ------------------------------------------------------------------ 4-lane vectors
 
@@ -92,7 +101,9 @@ impl V for S4 {
     }
     #[inline(always)]
     fn fnma(self, b: Self, c: Self) -> Self {
-        S4(std::array::from_fn(|i| (-self.0[i]).mul_add(b.0[i], c.0[i])))
+        S4(std::array::from_fn(|i| {
+            (-self.0[i]).mul_add(b.0[i], c.0[i])
+        }))
     }
     #[inline(always)]
     fn sw1(self) -> Self {
@@ -162,28 +173,36 @@ mod avx {
 
 // ------------------------------------------------------------------ complex scalars
 
-#[derive(Clone, Copy, Default, Debug)]
-#[repr(C)]
-struct C {
-    re: f64,
-    im: f64,
-}
+/// complex128 as numpy and torch hold it: (re, im), `#[repr(C)]`.
+pub(crate) type C = numpy::Complex64;
 const ONE: C = C { re: 1.0, im: 0.0 };
 #[inline(always)]
-fn cmul(a: C, b: C) -> C {
-    C { re: a.re * b.re - a.im * b.im, im: a.re * b.im + a.im * b.re }
+pub(crate) fn cmul(a: C, b: C) -> C {
+    C {
+        re: a.re * b.re - a.im * b.im,
+        im: a.re * b.im + a.im * b.re,
+    }
 }
 #[inline(always)]
-fn cadd(a: C, b: C) -> C {
-    C { re: a.re + b.re, im: a.im + b.im }
+pub(crate) fn cadd(a: C, b: C) -> C {
+    C {
+        re: a.re + b.re,
+        im: a.im + b.im,
+    }
 }
 #[inline(always)]
-fn conj(a: C) -> C {
-    C { re: a.re, im: -a.im }
+pub(crate) fn conj(a: C) -> C {
+    C {
+        re: a.re,
+        im: -a.im,
+    }
 }
 #[inline(always)]
 fn cscale(a: C, r: f64) -> C {
-    C { re: a.re * r, im: a.im * r }
+    C {
+        re: a.re * r,
+        im: a.im * r,
+    }
 }
 fn cabs(a: C) -> f64 {
     a.re.hypot(a.im)
@@ -191,7 +210,10 @@ fn cabs(a: C) -> f64 {
 /// e^{-i theta v} with the angle reduced mod 2 pi in f64 first, as cosmiq's `phase_factor`.
 fn cis_neg(theta: f64, v: f64) -> C {
     let a = (v * theta).rem_euclid(std::f64::consts::TAU);
-    C { re: a.cos(), im: -a.sin() }
+    C {
+        re: a.cos(),
+        im: -a.sin(),
+    }
 }
 
 /// u = diag(l0, l1) . [[c, -s], [s, c]] . diag(1, r1), every phase of modulus 1.
@@ -210,9 +232,18 @@ fn factor(u: [C; 4]) -> Factor {
     let tiny = 1e-300;
     let l0 = if a > tiny { cscale(u[0], 1.0 / a) } else { ONE };
     let l1 = if b > tiny { cscale(u[2], 1.0 / b) } else { ONE };
-    let r1 = if c >= s { cmul(conj(l1), u[3]) } else { cscale(cmul(conj(l0), u[1]), -1.0) };
+    let r1 = if c >= s {
+        cmul(conj(l1), u[3])
+    } else {
+        cscale(cmul(conj(l0), u[1]), -1.0)
+    };
     let r1 = cscale(r1, 1.0 / cabs(r1).max(tiny));
-    Factor { c, s, l: [l0, l1], r1 }
+    Factor {
+        c,
+        s,
+        l: [l0, l1],
+        r1,
+    }
 }
 
 // ------------------------------------------------------------------ layout
@@ -261,6 +292,13 @@ fn tile_base(i: usize, g0: usize, g1: usize, cb: usize) -> usize {
 struct P(*mut f64);
 unsafe impl Send for P {}
 unsafe impl Sync for P {}
+impl P {
+    /// The pointer (a method, so a closure captures the Send + Sync wrapper, not the field).
+    #[inline(always)]
+    fn get(self) -> *mut f64 {
+        self.0
+    }
+}
 
 /// A state in AoSoA-4: amplitude a's re at 2a - (a mod 4) ... i.e. group g = a/4 holds
 /// re[4] then im[4] at 8g. Offsets `o` are amplitude indices, multiples of 4.
@@ -269,11 +307,11 @@ struct St(P);
 impl St {
     #[inline(always)]
     unsafe fn re(&self, o: usize) -> *mut f64 {
-        self.0 .0.add(2 * o)
+        self.0.0.add(2 * o)
     }
     #[inline(always)]
     unsafe fn im(&self, o: usize) -> *mut f64 {
-        self.0 .0.add(2 * o + 4)
+        self.0.0.add(2 * o + 4)
     }
     #[inline(always)]
     unsafe fn ld<T: V>(&self, o: usize) -> (T, T) {
@@ -327,8 +365,12 @@ struct Inter {
 impl Inter {
     fn new(n: usize, j: &[f64], gamma: Option<&[f64]>, thetas: &[f64]) -> Inter {
         let kq = n.min(KQ);
-        let jb: Vec<Vec<f64>> = (0..n).map(|q| (0..n).map(|q2| j[(n - 1 - q) * n + (n - 1 - q2)]).collect()).collect();
-        let gb: Vec<f64> = (0..n).map(|q| gamma.map_or(0.0, |g| g[n - 1 - q])).collect();
+        let jb: Vec<Vec<f64>> = (0..n)
+            .map(|q| (0..n).map(|q2| j[(n - 1 - q) * n + (n - 1 - q2)]).collect())
+            .collect();
+        let gb: Vec<f64> = (0..n)
+            .map(|q| gamma.map_or(0.0, |g| g[n - 1 - q]))
+            .collect();
         // V and d over the low bits, by doubling
         let size = 1usize << kq;
         let (mut v, mut dd) = (vec![0.0; size], vec![0.0; size]);
@@ -358,7 +400,14 @@ impl Inter {
                 (r, i)
             })
             .collect();
-        Inter { n, kq, jb, gb, thetas: thetas.to_vec(), q }
+        Inter {
+            n,
+            kq,
+            jb,
+            gb,
+            thetas: thetas.to_vec(),
+            q,
+        }
     }
 }
 
@@ -425,7 +474,10 @@ fn chunk_table(dg: &Diag, h: usize, sep: &mut (Vec<f64>, Vec<f64>)) {
     for q in 0..kq {
         let r = ratio[q];
         for x in 0..len {
-            let v = C { re: sep.0[x], im: sep.1[x] };
+            let v = C {
+                re: sep.0[x],
+                im: sep.1[x],
+            };
             let c = cmul(v, r);
             sep.0[x + len] = c.re;
             sep.1[x + len] = c.im;
@@ -445,7 +497,9 @@ unsafe fn diag_chunk<T: V>(x: St, pair: Option<St>, dg: &Diag, off: usize) {
         let mut sep = cell.borrow_mut();
         chunk_table(dg, off >> kq, &mut sep);
         let (sr, si) = (sep.0.as_ptr(), sep.1.as_ptr());
-        let q = dg.phase.map(|k| (dg.inter.q[k].0.as_ptr(), dg.inter.q[k].1.as_ptr()));
+        let q = dg
+            .phase
+            .map(|k| (dg.inter.q[k].0.as_ptr(), dg.inter.q[k].1.as_ptr()));
         let mut t = 0;
         while t < len {
             let (mut er, mut ei) = (T::ld(sr.add(t)), T::ld(si.add(t)));
@@ -489,7 +543,10 @@ unsafe fn lanes2<T: V>(x: St, off: usize, len: usize, r0: (f64, f64), r1: (f64, 
         let o = off + t;
         let (xr, xi) = x.ld::<T>(o);
         let (yr, yi) = (p0.fma(xr.sw1(), c0.mul(xr)), p0.fma(xi.sw1(), c0.mul(xi)));
-        x.st(o, (p1.fma(yr.sw2(), c1.mul(yr)), p1.fma(yi.sw2(), c1.mul(yi))));
+        x.st(
+            o,
+            (p1.fma(yr.sw2(), c1.mul(yr)), p1.fma(yi.sw2(), c1.mul(yi))),
+        );
         t += 4;
     }
 }
@@ -527,7 +584,11 @@ unsafe fn hi2<T: V>(x: St, off: usize, len: usize, q: usize, r0: (f64, f64), r1:
 #[inline(always)]
 unsafe fn rot_pair<T: V>(x: St, oa: usize, ob: usize, c: T, s: T) {
     for part in 0..2 {
-        let (pa, pb) = if part == 0 { (x.re(oa), x.re(ob)) } else { (x.im(oa), x.im(ob)) };
+        let (pa, pb) = if part == 0 {
+            (x.re(oa), x.re(ob))
+        } else {
+            (x.im(oa), x.im(ob))
+        };
         let (a, b) = (T::ld(pa), T::ld(pb));
         s.fnma(b, c.mul(a)).st(pa);
         s.fma(a, c.mul(b)).st(pb);
@@ -606,7 +667,15 @@ fn acc_mul<T: V>(ar: &mut T, ai: &mut T, lr: T, li: T, pr: T, pi: T) {
 }
 
 #[inline(always)]
-unsafe fn lanes2_back<T: V>(b: St, l: St, off: usize, len: usize, r0: (f64, f64), r1: (f64, f64), want: bool) -> (Red<T>, Red<T>) {
+unsafe fn lanes2_back<T: V>(
+    b: St,
+    l: St,
+    off: usize,
+    len: usize,
+    r0: (f64, f64),
+    r1: (f64, f64),
+    want: bool,
+) -> (Red<T>, Red<T>) {
     let (c0, p0) = (T::splat(r0.0), T::arr([r0.1, -r0.1, r0.1, -r0.1]));
     let (c1, p1) = (T::splat(r1.0), T::arr([r1.1, r1.1, -r1.1, -r1.1]));
     let (mut s0, mut s1) = (Red::<T>::zero(), Red::<T>::zero());
@@ -637,10 +706,21 @@ unsafe fn lanes2_back<T: V>(b: St, l: St, off: usize, len: usize, r0: (f64, f64)
 }
 
 fn fold_lanes<T: V>(s: &Red<T>, q: usize, acc: &mut Acc) {
-    let (or, oi, xr, xi) = (s.v[0].to_arr(), s.v[1].to_arr(), s.v[2].to_arr(), s.v[3].to_arr());
+    let (or, oi, xr, xi) = (
+        s.v[0].to_arr(),
+        s.v[1].to_arr(),
+        s.v[2].to_arr(),
+        s.v[3].to_arr(),
+    );
     for lane in 0..4 {
-        let own = C { re: or[lane], im: oi[lane] };
-        let cross = C { re: xr[lane], im: xi[lane] };
+        let own = C {
+            re: or[lane],
+            im: oi[lane],
+        };
+        let cross = C {
+            re: xr[lane],
+            im: xi[lane],
+        };
         if (lane >> q) & 1 == 0 {
             acc[0] = cadd(acc[0], own);
             acc[1] = cadd(acc[1], cross);
@@ -653,12 +733,26 @@ fn fold_lanes<T: V>(s: &Red<T>, q: usize, acc: &mut Acc) {
 fn fold_full<T: V>(s: &Red<T>, acc: &mut Acc) {
     for e in 0..4 {
         let (r, i) = (s.v[2 * e].to_arr(), s.v[2 * e + 1].to_arr());
-        acc[e] = cadd(acc[e], C { re: (r[0] + r[1]) + (r[2] + r[3]), im: (i[0] + i[1]) + (i[2] + i[3]) });
+        acc[e] = cadd(
+            acc[e],
+            C {
+                re: (r[0] + r[1]) + (r[2] + r[3]),
+                im: (i[0] + i[1]) + (i[2] + i[3]),
+            },
+        );
     }
 }
 
 #[inline(always)]
-unsafe fn pair_back<T: V>(b: St, l: St, oa: usize, ob: usize, c: T, s: T, red: Option<&mut Red<T>>) {
+unsafe fn pair_back<T: V>(
+    b: St,
+    l: St,
+    oa: usize,
+    ob: usize,
+    c: T,
+    s: T,
+    red: Option<&mut Red<T>>,
+) {
     let (p0r, p0i) = b.ld::<T>(oa);
     let (p1r, p1i) = b.ld::<T>(ob);
     let (l0r, l0i) = l.ld::<T>(oa);
@@ -677,7 +771,16 @@ unsafe fn pair_back<T: V>(b: St, l: St, oa: usize, ob: usize, c: T, s: T, red: O
 }
 
 #[inline(always)]
-unsafe fn block_back<T: V>(b: St, l: St, off: usize, k: usize, n: usize, rot: &[(f64, f64)], dg: &Diag, acc: Option<&mut [Acc]>) {
+unsafe fn block_back<T: V>(
+    b: St,
+    l: St,
+    off: usize,
+    k: usize,
+    n: usize,
+    rot: &[(f64, f64)],
+    dg: &Diag,
+    acc: Option<&mut [Acc]>,
+) {
     let len = 1usize << k;
     diag_run::<T>(b, Some(l), dg, off, len);
     let want = acc.is_some();
@@ -695,7 +798,15 @@ unsafe fn block_back<T: V>(b: St, l: St, off: usize, k: usize, n: usize, rot: &[
         while base < off + len {
             let mut t = 0;
             while t < st {
-                pair_back(b, l, base + t, base + t + st, c, s, if want { Some(&mut red) } else { None });
+                pair_back(
+                    b,
+                    l,
+                    base + t,
+                    base + t + st,
+                    c,
+                    s,
+                    if want { Some(&mut red) } else { None },
+                );
                 t += 4;
             }
             base += 2 * st;
@@ -707,7 +818,15 @@ unsafe fn block_back<T: V>(b: St, l: St, off: usize, k: usize, n: usize, rot: &[
 }
 
 #[inline(always)]
-unsafe fn tile_back<T: V>(b: St, l: St, base: usize, g: (usize, usize, usize), n: usize, rot: &[(f64, f64)], mut acc: Option<&mut [Acc]>) {
+unsafe fn tile_back<T: V>(
+    b: St,
+    l: St,
+    base: usize,
+    g: (usize, usize, usize),
+    n: usize,
+    rot: &[(f64, f64)],
+    mut acc: Option<&mut [Acc]>,
+) {
     let (g0, g1, cb) = g;
     let c = 1usize << cb;
     let rows = 1usize << (g1 - g0);
@@ -722,7 +841,15 @@ unsafe fn tile_back<T: V>(b: St, l: St, base: usize, g: (usize, usize, usize), n
                 let (o0, o1) = (base + (rr << g0), base + ((rr + rs) << g0));
                 let mut t = 0;
                 while t < c {
-                    pair_back(b, l, o0 + t, o1 + t, cv, sv, if want { Some(&mut red) } else { None });
+                    pair_back(
+                        b,
+                        l,
+                        o0 + t,
+                        o1 + t,
+                        cv,
+                        sv,
+                        if want { Some(&mut red) } else { None },
+                    );
                     t += 4;
                 }
             }
@@ -734,18 +861,69 @@ unsafe fn tile_back<T: V>(b: St, l: St, base: usize, g: (usize, usize, usize), n
     }
 }
 
+// ------------------------------------------------------------------ work units, per ISA
+
+/// One forward block: the diagonal before the step over [off, off + 2^k), then its rotations
+/// on the block's low bits.
+#[inline(always)]
+unsafe fn fwd_block<T: V>(x: St, before: &Diag, rot: &[(f64, f64)], off: usize, k: usize) {
+    diag_run::<T>(x, None, before, off, 1 << k);
+    block_rot::<T>(x, off, k, rot);
+}
+
+/// The units the layers hand to threads, compiled once per instruction set. Each entry is a
+/// leaf that inlines the generic kernels above, so the AVX2 table's code is AVX2 and FMA
+/// throughout, chosen at run time (`isa`): the crate itself is built for the baseline CPU.
+#[derive(Clone, Copy)]
+struct Kern {
+    fwd_block: unsafe fn(St, &Diag, &[(f64, f64)], usize, usize),
+    fwd_tile: unsafe fn(St, usize, (usize, usize, usize), &[(f64, f64)]),
+    back_block: unsafe fn(St, St, usize, usize, usize, &[(f64, f64)], &Diag, Option<&mut [Acc]>),
+    back_tile:
+        unsafe fn(St, St, usize, (usize, usize, usize), usize, &[(f64, f64)], Option<&mut [Acc]>),
+    diag_chunk: unsafe fn(St, Option<St>, &Diag, usize),
+}
+
+macro_rules! kern_table {
+    ($modname:ident, $t:ty $(, $feat:literal)?) => {
+        mod $modname {
+            use super::*;
+            $(#[target_feature(enable = $feat)])?
+            unsafe fn fwd_block(x: St, before: &Diag, rot: &[(f64, f64)], off: usize, k: usize) {
+                super::fwd_block::<$t>(x, before, rot, off, k)
+            }
+            $(#[target_feature(enable = $feat)])?
+            unsafe fn fwd_tile(x: St, base: usize, g: (usize, usize, usize), rot: &[(f64, f64)]) {
+                super::tile_rot::<$t>(x, base, g, rot)
+            }
+            $(#[target_feature(enable = $feat)])?
+            unsafe fn back_block(b: St, l: St, off: usize, k: usize, n: usize, rot: &[(f64, f64)], dg: &Diag, acc: Option<&mut [Acc]>) {
+                super::block_back::<$t>(b, l, off, k, n, rot, dg, acc)
+            }
+            $(#[target_feature(enable = $feat)])?
+            unsafe fn back_tile(b: St, l: St, base: usize, g: (usize, usize, usize), n: usize, rot: &[(f64, f64)], acc: Option<&mut [Acc]>) {
+                super::tile_back::<$t>(b, l, base, g, n, rot, acc)
+            }
+            $(#[target_feature(enable = $feat)])?
+            unsafe fn diag_chunk(x: St, pair: Option<St>, dg: &Diag, off: usize) {
+                super::diag_chunk::<$t>(x, pair, dg, off)
+            }
+            pub(super) const KERN: Kern = Kern { fwd_block, fwd_tile, back_block, back_tile, diag_chunk };
+        }
+    };
+}
+kern_table!(k_scalar, S4);
+#[cfg(target_arch = "x86_64")]
+kern_table!(k_avx2, avx::A4, "avx2,fma");
+
 // ------------------------------------------------------------------ layers
 
 /// One forward step: the diagonal before it (`before`), then its rotations.
-#[inline(always)]
-unsafe fn layer_fwd<T: V>(x: St, sh: &Shape, rot: &[(f64, f64)], before: &Diag, par: bool) {
+unsafe fn layer_fwd(kn: &Kern, x: St, sh: &Shape, rot: &[(f64, f64)], before: &Diag, par: bool) {
     let (n, k) = (sh.n, sh.k);
     let d = 1usize << n;
     let nb = d >> k;
-    let blk = |i: usize| {
-        diag_run::<T>(x, None, before, i << k, 1 << k);
-        block_rot::<T>(x, i << k, k, rot);
-    };
+    let blk = |i: usize| unsafe { (kn.fwd_block)(x, before, rot, i << k, k) };
     if par && nb > 1 {
         (0..nb).into_par_iter().for_each(blk);
     } else {
@@ -754,7 +932,7 @@ unsafe fn layer_fwd<T: V>(x: St, sh: &Shape, rot: &[(f64, f64)], before: &Diag, 
     for &g in &sh.groups {
         let (g0, g1, cb) = g;
         let tiles = d >> (g1 - g0) >> cb;
-        let tile = |i: usize| tile_rot::<T>(x, tile_base(i, g0, g1, cb), g, rot);
+        let tile = |i: usize| unsafe { (kn.fwd_tile)(x, tile_base(i, g0, g1, cb), g, rot) };
         if par {
             (0..tiles).into_par_iter().for_each(tile);
         } else {
@@ -773,8 +951,18 @@ fn sum_into(dst: &mut [Acc], parts: &[Vec<Acc>]) {
     }
 }
 
-#[inline(always)]
-unsafe fn layer_back<T: V>(b: St, l: St, sh: &Shape, rot: &[(f64, f64)], dg: &Diag, acc: Option<&mut [Acc]>, par: bool) {
+/// One backward step. With `par`, every block's and tile's sums are kept apart and added in
+/// index order, so the result doesn't depend on the thread count.
+unsafe fn layer_back(
+    kn: &Kern,
+    b: St,
+    l: St,
+    sh: &Shape,
+    rot: &[(f64, f64)],
+    dg: &Diag,
+    acc: Option<&mut [Acc]>,
+    par: bool,
+) {
     let (n, k) = (sh.n, sh.k);
     let d = 1usize << n;
     let nb = d >> k;
@@ -782,12 +970,20 @@ unsafe fn layer_back<T: V>(b: St, l: St, sh: &Shape, rot: &[(f64, f64)], dg: &Di
     if !par {
         let mut acc = acc;
         for i in 0..nb {
-            block_back::<T>(b, l, i << k, k, n, rot, dg, acc.as_deref_mut());
+            (kn.back_block)(b, l, i << k, k, n, rot, dg, acc.as_deref_mut());
         }
         for &g in &sh.groups {
             let tiles = d >> (g.1 - g.0) >> g.2;
             for i in 0..tiles {
-                tile_back::<T>(b, l, tile_base(i, g.0, g.1, g.2), g, n, rot, acc.as_deref_mut());
+                (kn.back_tile)(
+                    b,
+                    l,
+                    tile_base(i, g.0, g.1, g.2),
+                    g,
+                    n,
+                    rot,
+                    acc.as_deref_mut(),
+                );
             }
         }
         return;
@@ -797,7 +993,18 @@ unsafe fn layer_back<T: V>(b: St, l: St, sh: &Shape, rot: &[(f64, f64)], dg: &Di
         .into_par_iter()
         .map(|i| {
             let mut a = fresh();
-            block_back::<T>(b, l, i << k, k, n, rot, dg, if want { Some(&mut a) } else { None });
+            unsafe {
+                (kn.back_block)(
+                    b,
+                    l,
+                    i << k,
+                    k,
+                    n,
+                    rot,
+                    dg,
+                    if want { Some(&mut a) } else { None },
+                )
+            };
             a
         })
         .collect();
@@ -809,7 +1016,17 @@ unsafe fn layer_back<T: V>(b: St, l: St, sh: &Shape, rot: &[(f64, f64)], dg: &Di
             .into_par_iter()
             .map(|i| {
                 let mut a = fresh();
-                tile_back::<T>(b, l, tile_base(i, g.0, g.1, g.2), g, n, rot, if want { Some(&mut a) } else { None });
+                unsafe {
+                    (kn.back_tile)(
+                        b,
+                        l,
+                        tile_base(i, g.0, g.1, g.2),
+                        g,
+                        n,
+                        rot,
+                        if want { Some(&mut a) } else { None },
+                    )
+                };
                 a
             })
             .collect();
@@ -820,19 +1037,24 @@ unsafe fn layer_back<T: V>(b: St, l: St, sh: &Shape, rot: &[(f64, f64)], dg: &Di
     }
 }
 
-#[inline(always)]
-unsafe fn diag_all<T: V>(x: St, pair: Option<St>, dg: &Diag, d: usize, par: bool) {
+unsafe fn diag_all(kn: &Kern, x: St, pair: Option<St>, dg: &Diag, d: usize, par: bool) {
     let c = 1usize << dg.inter.kq;
     if par && d > c {
-        (0..d / c).into_par_iter().for_each(|i| diag_chunk::<T>(x, pair, dg, i * c));
+        (0..d / c)
+            .into_par_iter()
+            .for_each(|i| unsafe { (kn.diag_chunk)(x, pair, dg, i * c) });
     } else {
-        diag_run::<T>(x, pair, dg, 0, d);
+        let mut o = 0;
+        while o < d {
+            (kn.diag_chunk)(x, pair, dg, o);
+            o += c;
+        }
     }
 }
 
 // ------------------------------------------------------------------ the step sequence
 
-struct Plan {
+struct Plan<'a> {
     n: usize,
     w: usize,
     b: usize,
@@ -842,14 +1064,15 @@ struct Plan {
     start: usize,
     end: usize,
     n_sub: usize,
-    u: usize,
+    /// u [W, B, n_t, N, 2, 2]
+    u: &'a [C],
     /// u's factors, [W, B, n_t, N] (atom order)
     f: Vec<Factor>,
     /// per row (or one shared)
     inter: Vec<Inter>,
 }
 
-impl Plan {
+impl Plan<'_> {
     fn stages(&self) -> usize {
         self.weight.len()
     }
@@ -872,7 +1095,11 @@ impl Plan {
     }
     /// The phase index after step j.
     fn after(&self, j: usize) -> usize {
-        if j == self.count() - 1 { self.end } else { self.post[j % self.stages()] }
+        if j == self.count() - 1 {
+            self.end
+        } else {
+            self.post[j % self.stages()]
+        }
     }
     fn rot(&self, j: usize, b: usize, out: &mut Vec<(f64, f64)>) {
         let (w, cell) = self.at(j);
@@ -901,7 +1128,15 @@ impl Plan {
     }
 }
 
-unsafe fn forward_row<T: V>(plan: &Plan, x: St, b: usize, start: usize, stop: usize, par: bool) {
+unsafe fn forward_row(
+    kn: &Kern,
+    plan: &Plan,
+    x: St,
+    b: usize,
+    start: usize,
+    stop: usize,
+    par: bool,
+) {
     let sh = shape(plan.n);
     let d = 1usize << plan.n;
     let inter = plan.inter(b);
@@ -910,8 +1145,12 @@ unsafe fn forward_row<T: V>(plan: &Plan, x: St, b: usize, start: usize, stop: us
     if start == stop {
         if start == 0 {
             plan.bits(None, None, b, &mut bits);
-            let dg = Diag { f: &bits, phase: Some(plan.start), inter };
-            diag_all::<T>(x, None, &dg, d, par);
+            let dg = Diag {
+                f: &bits,
+                phase: Some(plan.start),
+                inter,
+            };
+            diag_all(kn, x, None, &dg, d, par);
         }
         return;
     }
@@ -923,28 +1162,40 @@ unsafe fn forward_row<T: V>(plan: &Plan, x: St, b: usize, start: usize, stop: us
             (Some(j - 1), Some(plan.after(j - 1)))
         };
         plan.bits(prev, Some(j), b, &mut bits);
-        let dg = Diag { f: &bits, phase, inter };
+        let dg = Diag {
+            f: &bits,
+            phase,
+            inter,
+        };
         plan.rot(j, b, &mut rot);
-        layer_fwd::<T>(x, &sh, &rot, &dg, par);
+        layer_fwd(kn, x, &sh, &rot, &dg, par);
     }
     plan.bits(Some(stop - 1), None, b, &mut bits);
-    let dg = Diag { f: &bits, phase: Some(plan.after(stop - 1)), inter };
-    diag_all::<T>(x, None, &dg, d, par);
+    let dg = Diag {
+        f: &bits,
+        phase: Some(plan.after(stop - 1)),
+        inter,
+    };
+    diag_all(kn, x, None, &dg, d, par);
 }
 
-/// grad_u[w, b, cell, i] = (D_l G' D_l^H) @ u[w, b, cell, i]
-unsafe fn flush(plan: &Plan, acc: &mut [Vec<Acc>], gu: *mut C, b: usize, cell: usize) {
-    let u = plan.u as *const C;
+/// grad_u[w, b, cell, i] = (D_l G' D_l^H) @ u[w, b, cell, i]. `gu` is grad_u's start: rows
+/// write disjoint entries (row b's), so rows may run on threads at once.
+unsafe fn flush(plan: &Plan, acc: &mut [Vec<Acc>], gu: Pc, b: usize, cell: usize) {
     let n = plan.n;
     for w in 0..plan.w {
         let base = (((w * plan.b + b) * plan.t + cell) * n) * 4;
         for i in 0..n {
             let gp = acc[w][i];
             let l = plan.fac(w, b, cell, i).l;
-            let g = [gp[0], cmul(cmul(l[0], conj(l[1])), gp[1]), cmul(cmul(l[1], conj(l[0])), gp[2]), gp[3]];
-            let p = u.add(base + i * 4);
-            let m = [*p, *p.add(1), *p.add(2), *p.add(3)];
-            let o = gu.add(base + i * 4);
+            let g = [
+                gp[0],
+                cmul(cmul(l[0], conj(l[1])), gp[1]),
+                cmul(cmul(l[1], conj(l[0])), gp[2]),
+                gp[3],
+            ];
+            let m = &plan.u[base + i * 4..base + i * 4 + 4];
+            let o = gu.0.add(base + i * 4);
             *o = cadd(cmul(g[0], m[0]), cmul(g[1], m[2]));
             *o.add(1) = cadd(cmul(g[0], m[1]), cmul(g[1], m[3]));
             *o.add(2) = cadd(cmul(g[2], m[0]), cmul(g[3], m[2]));
@@ -954,7 +1205,15 @@ unsafe fn flush(plan: &Plan, acc: &mut [Vec<Acc>], gu: *mut C, b: usize, cell: u
     }
 }
 
-unsafe fn backward_row<T: V>(plan: &Plan, bs: St, ls: St, gu: Option<*mut C>, b: usize, par: bool) {
+unsafe fn backward_row(
+    kn: &Kern,
+    plan: &Plan,
+    bs: St,
+    ls: St,
+    gu: Option<Pc>,
+    b: usize,
+    par: bool,
+) {
     let sh = shape(plan.n);
     let (n, count, d) = (plan.n, plan.count(), 1usize << plan.n);
     let inter = plan.inter(b);
@@ -965,20 +1224,38 @@ unsafe fn backward_row<T: V>(plan: &Plan, bs: St, ls: St, gu: Option<*mut C>, b:
         plan.rot(j, b, &mut rot);
         let next = if j + 1 < count { Some(j + 1) } else { None };
         plan.bits(Some(j), next, b, &mut bits);
-        let dg = Diag { f: &bits, phase: Some(plan.after(j)), inter };
+        let dg = Diag {
+            f: &bits,
+            phase: Some(plan.after(j)),
+            inter,
+        };
         let (w, cell) = plan.at(j);
-        let a = if gu.is_some() { Some(acc[w].as_mut_slice()) } else { None };
-        layer_back::<T>(bs, ls, &sh, &rot, &dg, a, par);
-        if j % plan.per_cell() == 0 {
-            if let Some(g) = gu {
-                flush(plan, &mut acc, g, b, cell);
-            }
+        let a = if gu.is_some() {
+            Some(acc[w].as_mut_slice())
+        } else {
+            None
+        };
+        layer_back(kn, bs, ls, &sh, &rot, &dg, a, par);
+        if j % plan.per_cell() == 0
+            && let Some(g) = gu
+        {
+            flush(plan, &mut acc, g, b, cell);
         }
     }
     plan.bits(None, if count > 0 { Some(0) } else { None }, b, &mut bits);
-    let dg = Diag { f: &bits, phase: Some(plan.start), inter };
-    diag_all::<T>(bs, Some(ls), &dg, d, par);
+    let dg = Diag {
+        f: &bits,
+        phase: Some(plan.start),
+        inter,
+    };
+    diag_all(kn, bs, Some(ls), &dg, d, par);
 }
+
+/// A complex pointer that rows on several threads share, each writing its own entries.
+#[derive(Clone, Copy)]
+struct Pc(*mut C);
+unsafe impl Send for Pc {}
+unsafe impl Sync for Pc {}
 
 // ------------------------------------------------------------------ dispatch
 
@@ -988,8 +1265,11 @@ enum Isa {
     #[cfg(target_arch = "x86_64")]
     Avx2,
 }
+
+/// AVX2 and FMA when the CPU has both, else the portable path; COSMIQ_RUST_SCALAR=1 forces
+/// the portable path (the tests run both).
 fn isa() -> Isa {
-    if std::env::var_os("COSMIQ_RS_SCALAR").is_some() {
+    if std::env::var_os("COSMIQ_RUST_SCALAR").is_some_and(|v| v == "1") {
         return Isa::Scalar;
     }
     #[cfg(target_arch = "x86_64")]
@@ -999,42 +1279,134 @@ fn isa() -> Isa {
     Isa::Scalar
 }
 
-unsafe fn run_forward(plan: &Plan, x: St, b: usize, start: usize, stop: usize, par: bool) {
+fn kern() -> &'static Kern {
     match isa() {
         #[cfg(target_arch = "x86_64")]
-        Isa::Avx2 => forward_row::<avx::A4>(plan, x, b, start, stop, par),
-        Isa::Scalar => forward_row::<S4>(plan, x, b, start, stop, par),
+        Isa::Avx2 => &k_avx2::KERN,
+        Isa::Scalar => &k_scalar::KERN,
     }
 }
-unsafe fn run_backward(plan: &Plan, bs: St, ls: St, gu: Option<*mut C>, b: usize, par: bool) {
-    match isa() {
-        #[cfg(target_arch = "x86_64")]
-        Isa::Avx2 => backward_row::<avx::A4>(plan, bs, ls, gu, b, par),
-        Isa::Scalar => backward_row::<S4>(plan, bs, ls, gu, b, par),
+
+// ------------------------------------------------------------------ threads
+
+thread_local! {
+    /// The count the calling thread's next calls run at (`set_threads`); 0: rayon's own pool.
+    static WANT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+static POOLS: std::sync::Mutex<Vec<(usize, std::sync::Arc<rayon::ThreadPool>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// `f` on a pool of the calling thread's count: one pool per count, kept for the process.
+pub(crate) fn pooled<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+    let k = WANT.with(|w| w.get());
+    if k == 0 {
+        return f();
     }
+    let pool = {
+        let mut pools = POOLS.lock().unwrap_or_else(|e| e.into_inner());
+        match pools.iter().find(|(c, _)| *c == k) {
+            Some((_, p)) => p.clone(),
+            None => {
+                let p = std::sync::Arc::new(
+                    rayon::ThreadPoolBuilder::new()
+                        .num_threads(k)
+                        .build()
+                        .expect("a rayon pool"),
+                );
+                pools.push((k, p.clone()));
+                p
+            }
+        }
+    };
+    pool.install(f)
+}
+
+/// The thread count this Python thread's next calls run at (cosmiq passes torch's intra-op
+/// count, so `threads=` and OMP_NUM_THREADS apply to the engine as to torch). 0: rayon's pool.
+#[pyfunction]
+fn set_threads(k: usize) {
+    WANT.with(|w| w.set(k.min(1024)));
 }
 
 // ------------------------------------------------------------------ python
 
-#[allow(clippy::too_many_arguments)]
-fn make_plan(
-    n: usize, w: usize, b: usize, t: usize, weight: Vec<usize>, post: Vec<usize>, start: usize,
-    end: usize, n_sub: usize, u: usize, thetas: Vec<f64>, j: usize, j_rows: usize, gamma: usize,
-) -> Plan {
-    let up = u as *const C;
-    let f = (0..w * b * t * n)
-        .map(|e| unsafe { factor([*up.add(4 * e), *up.add(4 * e + 1), *up.add(4 * e + 2), *up.add(4 * e + 3)]) })
-        .collect();
-    let gamma = if gamma == 0 { None } else { Some(unsafe { std::slice::from_raw_parts(gamma as *const f64, n) }) };
-    let inter = (0..j_rows)
-        .map(|r| {
-            let jr = unsafe { std::slice::from_raw_parts((j as *const f64).add(r * n * n), n * n) };
-            Inter::new(n, jr, gamma, &thetas)
-        })
-        .collect();
-    Plan { n, w, b, t, weight, post, start, end, n_sub, u, f, inter }
+/// The split call's sizes and tables, checked against each other and the arrays.
+struct Sizes {
+    n: usize,
+    w: usize,
+    b: usize,
+    t: usize,
 }
 
+#[allow(clippy::too_many_arguments)]
+fn make_plan<'a>(
+    sz: &Sizes,
+    weight: Vec<usize>,
+    post: Vec<usize>,
+    start: usize,
+    end: usize,
+    n_sub: usize,
+    u: &'a [C],
+    thetas: Vec<f64>,
+    j: &[f64],
+    j_rows: usize,
+    gamma: Option<&[f64]>,
+) -> PyResult<Plan<'a>> {
+    let (n, w, b, t) = (sz.n, sz.w, sz.b, sz.t);
+    check((2..=30).contains(&n), "n must be 2..=30")?;
+    check(
+        n_sub >= 1 && !weight.is_empty() && post.len() == weight.len(),
+        "bad step plan",
+    )?;
+    check(
+        weight.iter().all(|&x| x < w),
+        "a step's rotation weight is out of range",
+    )?;
+    check(
+        post.iter().chain([&start, &end]).all(|&x| x < thetas.len()),
+        "a step's phase weight is out of range",
+    )?;
+    check(
+        j_rows == 1 || j_rows == b,
+        "couplings: one row, or one per state row",
+    )?;
+    check(
+        j.len() == j_rows * n * n,
+        "couplings must be [J_rows, N, N]",
+    )?;
+    check(
+        gamma.is_none_or(|g| g.len() == n),
+        "damping rates must be [N]",
+    )?;
+    check(
+        u.len() == w * b * t * n * 4,
+        "u must be [W, B, n_t, N, 2, 2]",
+    )?;
+    let f = u
+        .chunks_exact(4)
+        .map(|e| factor([e[0], e[1], e[2], e[3]]))
+        .collect();
+    let inter = (0..j_rows)
+        .map(|r| Inter::new(n, &j[r * n * n..(r + 1) * n * n], gamma, &thetas))
+        .collect();
+    Ok(Plan {
+        n,
+        w,
+        b,
+        t,
+        weight,
+        post,
+        start,
+        end,
+        n_sub,
+        u,
+        f,
+        inter,
+    })
+}
+
+/// Rows on threads at once below PAR_D amplitudes; from it, one row at a time with each
+/// layer split across threads. Neither choice depends on the thread count.
 fn rows<F: Fn(usize, bool) + Sync>(b: usize, d: usize, row: F) {
     if d >= PAR_D || b == 1 {
         for r in 0..b {
@@ -1045,51 +1417,146 @@ fn rows<F: Fn(usize, bool) + Sync>(b: usize, d: usize, row: F) {
     }
 }
 
-/// Steps [start, stop) on x [B, D] (interleaved complex128) in place. N >= 2.
-/// thetas: c * tau per phase index; j: couplings [J_rows, N, N] float64 (atom order);
-/// gamma: damping rates [N] float64 or 0.
+/// Steps [start, stop) on x [B, D] (complex128) in place. u [W, B, n_t, N, 2, 2] complex128;
+/// thetas: c * tau per phase index; j: couplings [J_rows, N, N] float64 (atom order); gamma:
+/// damping rates [N] float64 or None.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (x, n, w, b, t, weight, post, start_phase, end_phase, n_sub, u, thetas, j, j_rows, gamma, start, stop))]
 fn forward(
-    py: Python<'_>, x: usize, n: usize, w: usize, b: usize, t: usize, weight: Vec<usize>,
-    post: Vec<usize>, start_phase: usize, end_phase: usize, n_sub: usize, u: usize,
-    thetas: Vec<f64>, j: usize, j_rows: usize, gamma: usize, start: usize, stop: usize,
-) {
-    let d = 1usize << n;
+    py: Python<'_>,
+    mut x: PyReadwriteArrayDyn<'_, C>,
+    n: usize,
+    w: usize,
+    b: usize,
+    t: usize,
+    weight: Vec<usize>,
+    post: Vec<usize>,
+    start_phase: usize,
+    end_phase: usize,
+    n_sub: usize,
+    u: PyReadonlyArrayDyn<'_, C>,
+    thetas: Vec<f64>,
+    j: PyReadonlyArrayDyn<'_, f64>,
+    j_rows: usize,
+    gamma: Option<PyReadonlyArrayDyn<'_, f64>>,
+    start: usize,
+    stop: usize,
+) -> PyResult<()> {
+    let d = 1usize << n.min(30);
+    let sz = Sizes { n, w, b, t };
+    let us = ro(&u, "u", w * b * t * n * 4)?;
+    let js = ro(&j, "j", j_rows * n * n)?;
+    let gs = match &gamma {
+        Some(g) => Some(ro(g, "gamma", n)?),
+        None => None,
+    };
+    let plan = make_plan(
+        &sz,
+        weight,
+        post,
+        start_phase,
+        end_phase,
+        n_sub,
+        us,
+        thetas,
+        js,
+        j_rows,
+        gs,
+    )?;
+    check(
+        start <= stop && stop <= plan.count(),
+        "steps [start, stop) out of range",
+    )?;
+    let xs = rw(&mut x, "x", b * d)?;
+    let kn = kern();
     py.allow_threads(|| {
-        let plan = make_plan(n, w, b, t, weight, post, start_phase, end_phase, n_sub, u, thetas, j, j_rows, gamma);
-        rows(b, d, |r, par| unsafe {
-            let ptr = (x as *mut f64).add(2 * r * d);
-            to_aosoa(ptr, d);
-            run_forward(&plan, St(P(ptr)), r, start, stop, par);
-            from_aosoa(ptr, d);
-        });
+        crate::pooled(|| {
+            let rows_of: Vec<&mut [C]> = xs.chunks_exact_mut(d).collect();
+            let ptrs: Vec<P> = rows_of
+                .into_iter()
+                .map(|r| P(r.as_mut_ptr() as *mut f64))
+                .collect();
+            rows(b, d, |r, par| unsafe {
+                let ptr = ptrs[r].get();
+                to_aosoa(ptr, d);
+                forward_row(kn, &plan, St(P(ptr)), r, start, stop, par);
+                from_aosoa(ptr, d);
+            });
+        })
     });
+    Ok(())
 }
 
-/// The whole reverse sweep on pair [2, B, D] in place; grad_u (0 for none) [W, B, n_t, N, 2, 2].
+/// The whole reverse sweep on pair [2, B, D] in place; grad_u None or [W, B, n_t, N, 2, 2],
+/// written.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (pair, grad_u, n, w, b, t, weight, post, start_phase, end_phase, n_sub, u, thetas, j, j_rows, gamma))]
 fn backward(
-    py: Python<'_>, pair: usize, grad_u: usize, n: usize, w: usize, b: usize, t: usize,
-    weight: Vec<usize>, post: Vec<usize>, start_phase: usize, end_phase: usize, n_sub: usize,
-    u: usize, thetas: Vec<f64>, j: usize, j_rows: usize, gamma: usize,
-) {
-    let d = 1usize << n;
+    py: Python<'_>,
+    mut pair: PyReadwriteArrayDyn<'_, C>,
+    grad_u: Option<PyReadwriteArrayDyn<'_, C>>,
+    n: usize,
+    w: usize,
+    b: usize,
+    t: usize,
+    weight: Vec<usize>,
+    post: Vec<usize>,
+    start_phase: usize,
+    end_phase: usize,
+    n_sub: usize,
+    u: PyReadonlyArrayDyn<'_, C>,
+    thetas: Vec<f64>,
+    j: PyReadonlyArrayDyn<'_, f64>,
+    j_rows: usize,
+    gamma: Option<PyReadonlyArrayDyn<'_, f64>>,
+) -> PyResult<()> {
+    let d = 1usize << n.min(30);
+    let sz = Sizes { n, w, b, t };
+    let us = ro(&u, "u", w * b * t * n * 4)?;
+    let js = ro(&j, "j", j_rows * n * n)?;
+    let gs = match &gamma {
+        Some(g) => Some(ro(g, "gamma", n)?),
+        None => None,
+    };
+    let plan = make_plan(
+        &sz,
+        weight,
+        post,
+        start_phase,
+        end_phase,
+        n_sub,
+        us,
+        thetas,
+        js,
+        j_rows,
+        gs,
+    )?;
+    let ps = rw(&mut pair, "pair", 2 * b * d)?;
+    let mut grad_u = grad_u;
+    let gu = match grad_u.as_mut() {
+        Some(g) => Some(Pc(rw(g, "grad_u", w * b * t * n * 4)?.as_mut_ptr())),
+        None => None,
+    };
+    let kn = kern();
     py.allow_threads(|| {
-        let plan = make_plan(n, w, b, t, weight, post, start_phase, end_phase, n_sub, u, thetas, j, j_rows, gamma);
-        rows(b, d, |r, par| unsafe {
-            let (pb, pl) = ((pair as *mut f64).add(2 * r * d), (pair as *mut f64).add(2 * (b + r) * d));
-            to_aosoa(pb, d);
-            to_aosoa(pl, d);
-            let gu = if grad_u == 0 { None } else { Some(grad_u as *mut C) };
-            run_backward(&plan, St(P(pb)), St(P(pl)), gu, r, par);
-            from_aosoa(pb, d);
-            from_aosoa(pl, d);
-        });
+        crate::pooled(|| {
+            let base = P(ps.as_mut_ptr() as *mut f64);
+            rows(b, d, |r, par| unsafe {
+                let (pb, pl) = (base.get().add(2 * r * d), base.get().add(2 * (b + r) * d));
+                to_aosoa(pb, d);
+                to_aosoa(pl, d);
+                backward_row(kn, &plan, St(P(pb)), St(P(pl)), gu, r, par);
+                from_aosoa(pb, d);
+                from_aosoa(pl, d);
+            });
+        })
     });
+    Ok(())
 }
 
+/// The instruction set the kernels run with: "avx2+fma" or "scalar".
 #[pyfunction]
 fn isa_name() -> &'static str {
     match isa() {
@@ -1100,16 +1567,17 @@ fn isa_name() -> &'static str {
 }
 
 #[pymodule]
-fn cosmiq_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
+fn _rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(forward, m)?)?;
     m.add_function(wrap_pyfunction!(backward, m)?)?;
     m.add_function(wrap_pyfunction!(isa_name, m)?)?;
+    m.add_function(wrap_pyfunction!(set_threads, m)?)?;
     m.add_function(wrap_pyfunction!(blk::blk_forward, m)?)?;
-    m.add_function(wrap_pyfunction!(su::scheme_u, m)?)?;
-    m.add_function(wrap_pyfunction!(dense::dense_forward, m)?)?;
-    m.add_function(wrap_pyfunction!(dm::dm_forward, m)?)?;
-    m.add_function(wrap_pyfunction!(dense::dense_backward, m)?)?;
-    m.add_function(wrap_pyfunction!(su::scheme_u_vjp, m)?)?;
     m.add_function(wrap_pyfunction!(blk::blk_backward, m)?)?;
+    m.add_function(wrap_pyfunction!(su::scheme_u, m)?)?;
+    m.add_function(wrap_pyfunction!(su::scheme_u_vjp, m)?)?;
+    m.add_function(wrap_pyfunction!(dense::dense_forward, m)?)?;
+    m.add_function(wrap_pyfunction!(dense::dense_backward, m)?)?;
+    m.add_function(wrap_pyfunction!(dm::dm_forward, m)?)?;
     Ok(())
 }

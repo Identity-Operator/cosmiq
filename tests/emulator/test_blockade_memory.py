@@ -24,6 +24,7 @@ from cosmiq.emulator import (
     Emulator,
     _memory,
     _provenance,
+    _rust_blockade,
     correlation,
     density,
     probabilities,
@@ -225,7 +226,8 @@ def test_the_summed_terms_bound_a_runs(monkeypatch: pytest.MonkeyPatch) -> None:
         taken.append(out[1] + 1)
         return out
 
-    monkeypatch.setenv("COSMIQ_RUST", "0")  # the torch path's series (the native one has its own)
+    # the torch path's series (the engine's cells have their own)
+    monkeypatch.setattr(_rust_blockade, "available", lambda dtype, device: False)
     monkeypatch.setattr(engine, "series", counting)
     schedule = chain(8)
     Emulator(space="blockade").run(schedule, spec=REF, observables=[density()])
