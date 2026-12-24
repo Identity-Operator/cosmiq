@@ -1587,5 +1587,6 @@ fn _rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dense::dense_eigh, m)?)?;
     m.add_function(wrap_pyfunction!(dense::dense_cell_eigh, m)?)?;
     m.add_function(wrap_pyfunction!(dm::dm_forward, m)?)?;
+    m.add_function(wrap_pyfunction!(dm::dm_backward, m)?)?;
     Ok(())
 }

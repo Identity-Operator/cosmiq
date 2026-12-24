@@ -30,9 +30,13 @@ don't merge).
 included: Richardson on the Hilbert-Schmidt norm ‖rho_c - rho_n‖ of every row (`row_norms` of the
 flattened rho), with the rounding term of 2N atoms. The trace norm is checked in the tests.
 
-**Gradients** (N ≤ `GRADIENT_ATOMS`): plain autograd through the same steps, written out of
-place, each cell under `torch.utils.checkpoint` (its input rho kept, its steps recomputed in the
-backward pass). Ω, φ and Δ (through uᵢ) and ψ₀ (through rho₀ = |ψ₀⟩⟨ψ₀|) are differentiable.
+**Gradients** (N ≤ `GRADIENT_ATOMS`): Ω, φ and Δ (through uᵢ) and ψ₀ (through
+rho₀ = |ψ₀⟩⟨ψ₀|) are differentiable. On `rust` (`_rust_density`), the engine's adjoint: rho kept
+at each cell's start, the cell recomputed from it, and the exact adjoint of each step
+(`gradient_mode` "adjoint"; a second-order gradient takes the torch path). On torch-kron and
+torch-ref, plain autograd through the same steps, written out of place, each cell under
+`torch.utils.checkpoint` (its input rho kept, its steps recomputed in the backward pass;
+"autograd").
 """
 
 import math
@@ -49,7 +53,7 @@ from cosmiq.emulator._hamiltonian import interaction_diagonal, phase_factor
 MAX_ATOMS = 12
 """The most atoms a forward run takes: rho is 268 MB a row at 12 (contracts §A1)."""
 GRADIENT_ATOMS = 10
-"""The most atoms a gradient run takes: rho is 16 MB a row at 10, and autograd keeps one per
+"""The most atoms a gradient run takes: rho is 16 MB a row at 10, and the gradient keeps one per
 cell (contracts §A1)."""
 DTYPE = torch.complex128
 """The only precision: complex64 is untested, so it's refused."""
@@ -77,8 +81,9 @@ def check_options(options: EngineOptions) -> None:
         )
     if options.gradient not in ("auto", "none"):
         why = (
-            "method='density_matrix' differentiates by autograd, checkpointed per cell:"
-            f" gradient={options.gradient!r} is refused; fix: gradient='auto' or 'none'"
+            "method='density_matrix' differentiates by its own adjoint (rust) or by autograd,"
+            f" checkpointed per cell: gradient={options.gradient!r} is refused; fix:"
+            " gradient='auto' or 'none'"
         )
         refuse("DM_OPTIONS", why=why)
 
@@ -122,7 +127,8 @@ def populations(state: torch.Tensor) -> torch.Tensor:
 
 
 def mark(state: torch.Tensor, info: EngineInfo, mode: str = "autograd") -> torch.Tensor:
-    """`state`, unchanged, whose backward pass records `gradient_mode = mode` in `info`."""
+    """`state`, unchanged, whose backward pass records `gradient_mode = mode` in `info`
+    ("autograd" for a second-order one, which takes the torch path whatever `mode` is)."""
     marked: torch.Tensor = _Mark.apply(state, info, mode)  # type: ignore[no-untyped-call,unused-ignore]
     return marked
 
@@ -135,7 +141,7 @@ class _Mark(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx: Any, grad: torch.Tensor) -> tuple[torch.Tensor, None, None]:  # type: ignore[override,unused-ignore]
-        ctx.info.gradient_mode = ctx.mode
+        ctx.info.gradient_mode = "autograd" if torch.is_grad_enabled() else ctx.mode
         return grad, None, None
 
 
@@ -282,8 +288,10 @@ class Density:
             else _split.KronBackend(2 * atoms)
         )
         self.native = backend == "rust"
-        """The `rust` engine runs the forward pass (and builds uᵢ); torch-kron's operands
-        serve the gradient's autograd path."""
+        """The `rust` engine runs the forward pass and the gradient's adjoint (and builds uᵢ);
+        torch-kron's operands serve a second-order gradient's autograd path."""
+        self.gradient_mode = "adjoint" if self.native else "autograd"
+        """What a backward pass through `tracked` runs (`mark`)."""
         self.v = interaction_diagonal(problem.positions, problem.c6)
         """[P, D] float64: V per row of positions."""
         channels = problem.channels
@@ -345,11 +353,21 @@ class Density:
         tau = self.problem.dt / n_sub
         return Channel(self.problem, tau / 2), Channel(self.problem, tau)
 
+    def gradient_note(self, n_sub: int) -> str:
+        """The report's note on the gradient's method."""
+        if self.native:
+            return f"gradient: the engine's adjoint at n_sub {n_sub}, rho kept per cell"
+        return f"gradient: autograd at n_sub {n_sub}, checkpointed per cell"
+
     def run(self, n_sub: int) -> torch.Tensor:
         """rho(T) [B, D²] at n_sub substeps a cell, without autograd."""
         tau = self.problem.dt / n_sub
         with torch.no_grad():
             u = self.u(tau, tracked=False)
+            if self.native:
+                from cosmiq.emulator import _rust_density
+
+                return _rust_density.forward(self, self.initial(), u, n_sub, tau)
             pair = self.channels(n_sub)
             rho = self.initial()
             if self.shared:  # the runner takes rho₀ itself
@@ -371,10 +389,6 @@ class Density:
     ) -> torch.Tensor:
         ends, inner = pair
         backend, atoms = self.backend, self.atoms
-        if self.native:
-            from cosmiq.emulator import _rust
-
-            return _rust.density_forward(self, x, u, half, pair, rows, n_sub)
         runner = backend.runner(x)
         cells = u.shape[1]
         block = _split.block_cells(backend, u.shape[0])
@@ -392,16 +406,27 @@ class Density:
         return runner.state
 
     def tracked(self, n_sub: int) -> torch.Tensor:
-        """rho(T) [B, D²] at n_sub substeps a cell, with autograd: each cell checkpointed."""
+        """rho(T) [B, D²] at n_sub substeps a cell, differentiable: by the engine's adjoint
+        (`rust`), or by autograd with each cell checkpointed (`autograd`)."""
+        tau = self.problem.dt / n_sub
+        u = self.u(tau, tracked=True)
+        rho = self.initial()
+        if self.native:
+            from cosmiq.emulator import _rust_density
+
+            return _rust_density.evolve(self, u, rho, n_sub, tau)
+        return self.autograd(u, rho, n_sub)
+
+    def autograd(self, u: torch.Tensor, rho: torch.Tensor, n_sub: int) -> torch.Tensor:
+        """rho(T) [B, D²] from u [B, n_t, 2N, 2, 2] (`u`) and rho₀ [B, D²] at n_sub substeps a
+        cell, with autograd: each cell checkpointed."""
         # Imported here, not at the top: torch.utils.checkpoint's import pulls in sympy (about
         # 0.6 s on torch 2.5.1), which only a gradient run needs.
         from torch.utils.checkpoint import checkpoint
 
         tau = self.problem.dt / n_sub
-        u = self.u(tau, tracked=True)
         with torch.no_grad():
             pair = self.channels(n_sub)
-        rho = self.initial()
         out = []
         for rows in self._groups():
             with torch.no_grad():

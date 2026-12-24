@@ -1,194 +1,1204 @@
-//! `method="density_matrix"`'s forward run (`_density.Density._forward`), every cell in one
-//! call: rho [R, D²] row-major as a 2N-atom state (ket bits high, bra bits low), per cell
-//! D(τ/2), then per substep P½ · (⊗uᵢ ⊗ ⊗ūᵢ) · P½ and D(τ) (D(τ/2) after the last), then the
-//! cell's losses. D is `Channel.apply_`: a multiplicative table, then each relaxing atom's
-//! transfer gg += w·rr, then the atoms applied one by one (`damp_`).
+//! `method="density_matrix"` on the split engine's kernels (`_rust_density`): the forward run
+//! and its adjoint, every cell in one call each.
+//!
+//! rho [R, D²] row-major is a state of 2N atoms, ket bits high and bra bits low. For the call
+//! it is held with the bits interleaved (bit 2p+1 the ket bit and bit 2p the bra bit of atom
+//! N-1-p, by in-place bit swaps), so that each atom's (ket, bra) pair is two neighbouring bits,
+//! then in the split engine's AoSoA-4 form. On that state, per cell (u constant over it):
+//!
+//! * the rotation layer (⊗uᵢ) ⊗ (⊗ūᵢ) is a 2N-atom split layer, uᵢ = D_l·R(β)·D_r as split
+//!   factors it: R(β) on the low bits in contiguous blocks, on the high bits in tiles;
+//! * the half phase e^{-iτ/2·(V(a) - V(b))} is a quadratic form in the 2N bits, J₂ₙ =
+//!   [[J, 0], [0, -J]], applied chunk by chunk as split's diagonal is (a 2^KQ table and a
+//!   separable factor built per chunk), never as a D²-sized array;
+//! * the channel D(t) = M(t)·T(t): the transfer T, gg += (1 - e^{-Γ₁t})·rr on each relaxing
+//!   atom's pair, first, then the diagonal M, (1, c, c, e) on (gg, gr, rg, rr), a pair table per
+//!   atom that merges with the phase (and D_r) into one diagonal before the rotation. The atoms'
+//!   T and M commute with each other and with D_l, D_r; this order needs no rescaled transfer,
+//!   so nothing underflows before it is read;
+//! * the losses at a cell's end are pair passes, K₀ = |g⟩⟨g|, K₁ = |g⟩⟨r|.
+//!
+//! A cell is T_e, then per substep s: Y_s = M_s·P½·D_r, R(β), X = P½·D_l, then T_i (s < n_sub)
+//! or T_e, M_e and the losses; e = τ/2, i = τ (`_density`'s D(τ/2) ∘ U_Strang ∘ D(τ) ... D(τ/2)).
+//! Without relaxation there is no T, so each X merges with the next Y (Z = P·M(τ)·D_l·D_r), and
+//! across a cell's end too unless a loss comes between: one diagonal and one rotation layer a
+//! substep, split's own structure. Block steps are gathered into one pass over each contiguous
+//! block (a transfer's tiled pairs go first, in tiles), so a substep is one pass up to N = 6 and
+//! two (four with relaxation) above.
+//!
+//! The adjoint keeps rho at each cell's start (the caller's buffer, in the call's layout),
+//! recomputes the cell from it keeping the state after each rotation layer, and runs the steps
+//! back on the cotangent λ: each diagonal's, transfer's and loss's adjoint, and for each rotation
+//! layer split's sweep on (conj(rho), λ) at its output, which undoes R(β) on both and reduces
+//! each gate's cotangent. The reductions are summed block by block in a fixed order, so the
+//! results don't depend on the thread count.
 
 use super::arr::{check, ro, rw};
-use super::{C, cadd, cmul};
+use super::{
+    Acc, C, CB, KQ, ONE, P, PAR_D, Pc, Red, St, V, cadd, cis_neg, cmul, conj, cscale, factor,
+    fold_full, fold_lanes, from_aosoa, lanes2_back, pair_back, sum_into, tile_base, tile_rot,
+    to_aosoa,
+};
 use numpy::{PyReadonlyArrayDyn, PyReadwriteArrayDyn};
 use pyo3::prelude::*;
 use rayon::prelude::*;
+use std::cell::UnsafeCell;
 
-const PAR: usize = 1 << 15;
+/// Bits of a contiguous block (even, so a block holds whole pairs).
+const DK: usize = 12;
+/// Most bits of a tile group (even).
+const DG: usize = 8;
 
-#[derive(Clone, Copy)]
-struct Ptr(*mut C);
-unsafe impl Send for Ptr {}
-unsafe impl Sync for Ptr {}
-impl Ptr {
-    /// The pointer (a method, so a closure captures the Send + Sync wrapper, not the field).
-    #[inline(always)]
-    fn get(self) -> *mut C {
-        self.0
+// ------------------------------------------------------------------ layout
+
+struct Shape {
+    m: usize,
+    k: usize,
+    /// (g0, g1, cb), even g0 and g1: every pair lies in the block or in one group
+    groups: Vec<(usize, usize, usize)>,
+}
+
+fn shape(m: usize) -> Shape {
+    let k = m.min(DK);
+    let mut groups = vec![];
+    let mut g = k;
+    while g < m {
+        let left = m - g;
+        let parts = left.div_ceil(DG);
+        let e = g + 2 * (left / 2).div_ceil(parts);
+        groups.push((g, e, CB.min(g)));
+        g = e;
+    }
+    Shape { m, k, groups }
+}
+
+/// The bit swaps (a < b) that take rho's layout (ket bits high) to the interleaved one; the
+/// reverse order takes it back.
+fn swaps(n: usize) -> Vec<(usize, usize)> {
+    let m = 2 * n;
+    let mut at: Vec<usize> = (0..m).collect(); // at[position] = the original bit there
+    let mut out = vec![];
+    for t in 0..m {
+        let want = if t % 2 == 0 { t / 2 } else { n + t / 2 };
+        let cur = (t..m).find(|&p| at[p] == want).unwrap_or(t);
+        if cur != t {
+            out.push((t, cur));
+            at.swap(t, cur);
+        }
+    }
+    out
+}
+
+unsafe fn bitswap(x: *mut C, m: usize, a: usize, b: usize) {
+    let (ma, mb) = (1usize << a, 1usize << b);
+    for i in 0..1usize << m {
+        if i & ma != 0 && i & mb == 0 {
+            std::ptr::swap(x.add(i), x.add(i ^ ma ^ mb));
+        }
     }
 }
 
-/// y = g x on the pairs of bit q, over x[0..len).
-unsafe fn gate(x: *mut C, len: usize, q: usize, g: [C; 4]) {
-    let s = 1usize << q;
-    let body = move |p: Ptr, base: usize| {
-        for t in 0..s {
-            let (pa, pb) = (p.0.add(base + t), p.0.add(base + t + s));
-            let (a, b) = (*pa, *pb);
-            *pa = cadd(cmul(g[0], a), cmul(g[1], b));
-            *pb = cadd(cmul(g[2], a), cmul(g[3], b));
-        }
-    };
-    let p = Ptr(x);
-    let blocks = len / (2 * s);
-    if len >= PAR && blocks >= 64 {
-        (0..blocks).into_par_iter().for_each(|k| body(p, k * 2 * s));
-    } else if len >= PAR {
-        // few, long blocks: split each block's t range
-        for k in 0..blocks {
-            let base = k * 2 * s;
-            (0..s).into_par_iter().with_min_len(4096).for_each(|t| {
-                let p = p.get();
-                let (pa, pb) = (p.add(base + t), p.add(base + t + s));
-                let (a, b) = (*pa, *pb);
-                *pa = cadd(cmul(g[0], a), cmul(g[1], b));
-                *pb = cadd(cmul(g[2], a), cmul(g[3], b));
-            });
+/// rho's row to the call's layout (`back`: from it), in place, over 2^m amplitudes.
+unsafe fn relayout(x: *mut f64, m: usize, sw: &[(usize, usize)], back: bool) {
+    let d = 1usize << m;
+    if back {
+        from_aosoa(x, d);
+        for &(a, b) in sw.iter().rev() {
+            bitswap(x as *mut C, m, a, b);
         }
     } else {
-        for k in 0..blocks {
-            body(p, k * 2 * s);
+        for &(a, b) in sw {
+            bitswap(x as *mut C, m, a, b);
         }
+        to_aosoa(x, d);
     }
 }
 
-unsafe fn mul_c(x: *mut C, p: *const C, len: usize) {
-    let (xp, pp) = (Ptr(x), Ptr(p as *mut C));
-    let f = move |i: usize| {
-        let (xp, pp) = (xp, pp);
-        *xp.0.add(i) = cmul(*xp.0.add(i), *pp.0.add(i));
-    };
-    if len >= PAR {
-        (0..len).into_par_iter().with_min_len(4096).for_each(f);
-    } else {
-        (0..len).for_each(f);
-    }
+/// Amplitude a's (re, im) in AoSoA-4.
+#[inline(always)]
+unsafe fn amp(x: *mut f64, a: usize) -> (*mut f64, *mut f64) {
+    let p = x.add(8 * (a / 4) + a % 4);
+    (p, p.add(4))
 }
 
-/// One channel D(t), as `Channel.apply_` holds it.
-struct Channel {
-    mask: Option<Vec<f64>>,
-    transfers: Vec<(usize, f64)>,
-    explicit: Vec<(usize, f64, f64)>,
+// ------------------------------------------------------------------ the diagonals
+
+/// One row's couplings by bit of the 2N-atom state (J₂ₙ in the call's layout) and V over the
+/// low kq bits.
+struct Quad {
+    m: usize,
+    kq: usize,
+    jb: Vec<f64>,
+    v: Vec<f64>,
 }
 
-/// (ket bit, bra bit) of atom i among 2N, as rho's index bits.
-fn bits(n: usize, i: usize) -> (usize, usize) {
-    (2 * n - 1 - i, n - 1 - i)
-}
-
-/// The four entries of atom i's (ket, bra) pair: calls f(gg, gr, rg, rr) on every quadruple.
-unsafe fn quads(x: *mut C, n: usize, i: usize, f: impl Fn(*mut C, *mut C, *mut C, *mut C) + Sync) {
-    let (bk, bb) = bits(n, i);
-    let (mk, mb) = (1usize << bk, 1usize << bb);
-    let len = 1usize << (2 * n);
-    let p = Ptr(x);
-    let run = |idx: usize| {
-        let p = p.get();
-        if idx & mk == 0 && idx & mb == 0 {
-            f(
-                p.add(idx),
-                p.add(idx | mb),
-                p.add(idx | mk),
-                p.add(idx | mk | mb),
-            );
-        }
-    };
-    if len >= PAR {
-        (0..len).into_par_iter().with_min_len(4096).for_each(run);
-    } else {
-        (0..len).for_each(run);
-    }
-}
-
-unsafe fn damp(x: *mut C, n: usize, i: usize, keep: f64, coh: f64) {
-    quads(x, n, i, |gg, gr, rg, rr| {
-        let r = *rr;
-        *gg = C {
-            re: (*gg).re + (1.0 - keep) * r.re,
-            im: (*gg).im + (1.0 - keep) * r.im,
-        };
-        *rr = C {
-            re: r.re * keep,
-            im: r.im * keep,
-        };
-        *gr = C {
-            re: (*gr).re * coh,
-            im: (*gr).im * coh,
-        };
-        *rg = C {
-            re: (*rg).re * coh,
-            im: (*rg).im * coh,
-        };
-    });
-}
-
-impl Channel {
-    unsafe fn apply(&self, x: *mut C, n: usize) {
-        let len = 1usize << (2 * n);
-        if let Some(m) = &self.mask {
-            let (xp, mp) = (Ptr(x), m.as_ptr() as usize);
-            let f = move |i: usize| {
-                let xp = xp;
-                let mv = *(mp as *const f64).add(i);
-                let v = *xp.0.add(i);
-                *xp.0.add(i) = C {
-                    re: v.re * mv,
-                    im: v.im * mv,
-                };
-            };
-            if len >= PAR {
-                (0..len).into_par_iter().with_min_len(4096).for_each(f);
-            } else {
-                (0..len).for_each(f);
+impl Quad {
+    fn new(n: usize, j: &[f64]) -> Quad {
+        let m = 2 * n;
+        let kq = m.min(KQ);
+        let mut jb = vec![0.0; m * m];
+        for q in 0..m {
+            for q2 in 0..m {
+                if q != q2 && q % 2 == q2 % 2 {
+                    let (i, i2) = (n - 1 - q / 2, n - 1 - q2 / 2);
+                    let sign = if q % 2 == 1 { 1.0 } else { -1.0 };
+                    jb[q * m + q2] = sign * j[i * n + i2];
+                }
             }
         }
-        for &(i, w) in &self.transfers {
-            quads(x, n, i, |gg, _, _, rr| {
-                let r = *rr;
-                *gg = C {
-                    re: (*gg).re + w * r.re,
-                    im: (*gg).im + w * r.im,
+        let mut v = vec![0.0; 1usize << kq];
+        let mut len = 1;
+        for q in 0..kq {
+            for x in 0..len {
+                let mut f = 0.0;
+                for q2 in 0..q {
+                    if (x >> q2) & 1 == 1 {
+                        f += jb[q * m + q2];
+                    }
+                }
+                v[x + len] = v[x] + f;
+            }
+            len *= 2;
+        }
+        Quad { m, kq, jb, v }
+    }
+
+    /// The table over the low kq bits: e^{-iθV} (with a phase) times the low pairs' channel.
+    fn table(&self, theta: Option<f64>, pairs: Option<&[[f64; 4]]>) -> (Vec<f64>, Vec<f64>) {
+        let size = 1usize << self.kq;
+        let (mut r, mut i) = (vec![0.0; size.max(4)], vec![0.0; size.max(4)]);
+        for x in 0..size {
+            let mut e = theta.map_or(ONE, |th| cis_neg(th, self.v[x]));
+            if let Some(pt) = pairs {
+                let mut s = 1.0;
+                for (p, t) in pt.iter().enumerate().take(self.kq / 2) {
+                    s *= t[(x >> (2 * p)) & 3];
+                }
+                e = cscale(e, s);
+            }
+            r[x] = e.re;
+            i[x] = e.im;
+        }
+        (r, i)
+    }
+}
+
+/// One diagonal: per-bit unit factors, the phase e^{-iθV} or none, the pairs' channel tables
+/// (gg, gr, rg, rr) or none, and its low table.
+struct Dg<'a> {
+    f: &'a [[C; 2]],
+    theta: Option<f64>,
+    pairs: Option<&'a [[f64; 4]]>,
+    q: &'a (Vec<f64>, Vec<f64>),
+    qd: &'a Quad,
+}
+
+thread_local! {
+    /// `diag_chunk`'s per-chunk table, one per thread (only `diag_chunk` touches it).
+    static SEP: UnsafeCell<(Vec<f64>, Vec<f64>)> = const { UnsafeCell::new((Vec::new(), Vec::new())) };
+}
+
+/// The chunk with high bits h: sep[x_lo] so that diag(x) = sep[x_lo] · Q[x_lo] (split's
+/// `chunk_table`, with the high pairs' channel in the scalar, and the doubling on vectors).
+#[inline(always)]
+unsafe fn chunk_table<T: V>(dg: &Dg, h: usize, sep: &mut (Vec<f64>, Vec<f64>)) {
+    let qd = dg.qd;
+    let (m, kq) = (qd.m, qd.kq);
+    let size = 1usize << kq;
+    sep.0.resize(size.max(4), 0.0);
+    sep.1.resize(size.max(4), 0.0);
+    let mut scalar = ONE;
+    let mut vhi = 0.0;
+    for q in kq..m {
+        let bit = (h >> (q - kq)) & 1;
+        scalar = cmul(scalar, dg.f[q][bit]);
+        if bit == 1 && dg.theta.is_some() {
+            for q2 in kq..q {
+                if (h >> (q2 - kq)) & 1 == 1 {
+                    vhi += qd.jb[q * m + q2];
+                }
+            }
+        }
+    }
+    if let Some(th) = dg.theta {
+        scalar = cmul(scalar, cis_neg(th, vhi));
+    }
+    if let Some(pt) = dg.pairs {
+        let mut s = 1.0;
+        for p in kq / 2..m / 2 {
+            s *= pt[p][(h >> (2 * p - kq)) & 3];
+        }
+        scalar = cscale(scalar, s);
+    }
+    let mut ratio = [ONE; KQ];
+    for q in 0..kq {
+        let mut f1 = dg.f[q][1];
+        if let Some(th) = dg.theta {
+            let mut w = 0.0;
+            for q2 in kq..m {
+                if (h >> (q2 - kq)) & 1 == 1 {
+                    w += qd.jb[q * m + q2];
+                }
+            }
+            f1 = cmul(f1, cis_neg(th, w));
+        }
+        let f0 = dg.f[q][0];
+        scalar = cmul(scalar, f0);
+        ratio[q] = cmul(f1, conj(f0));
+    }
+    let (sr, si) = (sep.0.as_mut_ptr(), sep.1.as_mut_ptr());
+    *sr = scalar.re;
+    *si = scalar.im;
+    let mut len = 1;
+    for r in ratio.iter().take(kq) {
+        if len < 4 {
+            for x in 0..len {
+                let c = cmul(
+                    C {
+                        re: *sr.add(x),
+                        im: *si.add(x),
+                    },
+                    *r,
+                );
+                *sr.add(x + len) = c.re;
+                *si.add(x + len) = c.im;
+            }
+        } else {
+            let (rr, ri) = (T::splat(r.re), T::splat(r.im));
+            let mut x = 0;
+            while x < len {
+                let (ar, ai) = (T::ld(sr.add(x)), T::ld(si.add(x)));
+                ri.fnma(ai, rr.mul(ar)).st(sr.add(x + len));
+                ri.fma(ar, rr.mul(ai)).st(si.add(x + len));
+                x += 4;
+            }
+        }
+        len *= 2;
+    }
+}
+
+/// Over the chunk [off, off + 2^kq): x *= diag (x *= conj(diag) with `cj`); with `pair`, also
+/// l *= conj(diag).
+#[inline(always)]
+unsafe fn diag_chunk<T: V>(x: St, pair: Option<St>, cj: bool, dg: &Dg, off: usize) {
+    let len = 1usize << dg.qd.kq;
+    // By pointer, so the vector work stays in the leaf (not in a closure for `LocalKey::with`).
+    let sep = &mut *SEP.with(|cell| cell.get());
+    chunk_table::<T>(dg, off >> dg.qd.kq, sep);
+    let (sr, si) = (sep.0.as_ptr(), sep.1.as_ptr());
+    let (qr, qi) = (dg.q.0.as_ptr(), dg.q.1.as_ptr());
+    let mut t = 0;
+    while t < len {
+        let (ar, ai) = (T::ld(sr.add(t)), T::ld(si.add(t)));
+        let (pr, pi) = (T::ld(qr.add(t)), T::ld(qi.add(t)));
+        let er = pi.fnma(ai, pr.mul(ar));
+        let ei = pi.fma(ar, pr.mul(ai));
+        let o = off + t;
+        let (xr, xi) = x.ld::<T>(o);
+        if cj {
+            x.st(o, (ei.fma(xi, er.mul(xr)), ei.fnma(xr, er.mul(xi))));
+        } else {
+            x.st(o, (ei.fnma(xi, er.mul(xr)), ei.fma(xr, er.mul(xi))));
+        }
+        if let Some(l) = pair {
+            let (yr, yi) = l.ld::<T>(o);
+            l.st(o, (ei.fma(yi, er.mul(yr)), ei.fnma(yr, er.mul(yi))));
+        }
+        t += 4;
+    }
+}
+
+#[inline(always)]
+unsafe fn diag_run<T: V>(x: St, pair: Option<St>, cj: bool, dg: &Dg, off: usize, len: usize) {
+    let c = 1usize << dg.qd.kq;
+    let mut o = off;
+    while o < off + len {
+        diag_chunk::<T>(x, pair, cj, dg, o);
+        o += c;
+    }
+}
+
+// ------------------------------------------------------------------ the pair passes
+
+/// dst += w·src on one vector pair, re and im.
+#[inline(always)]
+unsafe fn axpy<T: V>(x: St, dst: usize, src: usize, w: T) {
+    let (dr, di) = x.ld::<T>(dst);
+    let (sr, si) = x.ld::<T>(src);
+    x.st(dst, (w.fma(sr, dr), w.fma(si, di)));
+}
+
+/// The transfers of the block's pairs (p < k/2): gg += w_p·rr, or the adjoint rr += w_p·gg.
+#[inline(always)]
+unsafe fn trans_block<T: V>(x: St, off: usize, k: usize, w: &[f64], adj: bool) {
+    let len = 1usize << k;
+    for p in 0..(k / 2).min(w.len()) {
+        let wp = w[p];
+        if wp == 0.0 {
+            continue;
+        }
+        if p == 0 {
+            // in-vector: lanes (gg, gr, rg, rr); sw2 then sw1 puts lane 3 on lane 0 and back
+            let wv = if adj {
+                T::arr([0.0, 0.0, 0.0, wp])
+            } else {
+                T::arr([wp, 0.0, 0.0, 0.0])
+            };
+            let mut t = 0;
+            while t < len {
+                let o = off + t;
+                let (xr, xi) = x.ld::<T>(o);
+                x.st(o, (wv.fma(xr.sw2().sw1(), xr), wv.fma(xi.sw2().sw1(), xi)));
+                t += 4;
+            }
+            continue;
+        }
+        let s = 1usize << (2 * p);
+        let wv = T::splat(wp);
+        let mut base = off;
+        while base < off + len {
+            let mut t = 0;
+            while t < s {
+                let (g, r) = (base + t, base + t + 3 * s);
+                if adj {
+                    axpy(x, r, g, wv)
+                } else {
+                    axpy(x, g, r, wv)
                 };
+                t += 4;
+            }
+            base += 4 * s;
+        }
+    }
+}
+
+/// The transfers of a tile group's pairs, on its rows.
+#[inline(always)]
+unsafe fn trans_tile<T: V>(x: St, base: usize, g: (usize, usize, usize), w: &[f64], adj: bool) {
+    let (g0, g1, cb) = g;
+    let c = 1usize << cb;
+    let rows = 1usize << (g1 - g0);
+    for p in g0 / 2..g1 / 2 {
+        let wp = w.get(p).copied().unwrap_or(0.0);
+        if wp == 0.0 {
+            continue;
+        }
+        let wv = T::splat(wp);
+        let rs = 1usize << (2 * p - g0);
+        let mut r = 0;
+        while r < rows {
+            for rr in r..r + rs {
+                let (og, or) = (base + (rr << g0), base + ((rr + 3 * rs) << g0));
+                let mut t = 0;
+                while t < c {
+                    if adj {
+                        axpy(x, or + t, og + t, wv)
+                    } else {
+                        axpy(x, og + t, or + t, wv)
+                    };
+                    t += 4;
+                }
+            }
+            r += 4 * rs;
+        }
+    }
+}
+
+/// The loss channel on pair p: gg += rr, the rest of the pair 0; the adjoint rr = gg, gr and
+/// rg 0. Scalar (a loss is once per atom and row at most).
+unsafe fn lose(x: *mut f64, m: usize, p: usize, adj: bool) {
+    let (bb, bk) = (1usize << (2 * p), 1usize << (2 * p + 1));
+    for e in 0..1usize << m {
+        if e & (bb | bk) != 0 {
+            continue;
+        }
+        let (gg, gr, rg, rr) = (
+            amp(x, e),
+            amp(x, e | bb),
+            amp(x, e | bk),
+            amp(x, e | bb | bk),
+        );
+        if adj {
+            (*rr.0, *rr.1) = (*gg.0, *gg.1);
+        } else {
+            (*gg.0, *gg.1) = (*gg.0 + *rr.0, *gg.1 + *rr.1);
+            (*rr.0, *rr.1) = (0.0, 0.0);
+        }
+        (*gr.0, *gr.1, *rg.0, *rg.1) = (0.0, 0.0, 0.0, 0.0);
+    }
+}
+
+// ------------------------------------------------------------------ work units, per ISA
+
+/// A block's steps, in order.
+#[derive(Clone, Copy)]
+enum Op<'a> {
+    /// transfers (weights by pair), adjoint or not
+    T(&'a [f64], bool),
+    /// a diagonal, conjugated or not
+    D(&'a Dg<'a>, bool),
+    /// R(β) on the block's bits
+    R(&'a [(f64, f64)]),
+}
+
+/// A tile's steps.
+#[derive(Clone, Copy)]
+enum TOp<'a> {
+    T(&'a [f64], bool),
+    R(&'a [(f64, f64)]),
+}
+
+#[inline(always)]
+unsafe fn blk_ops<T: V>(x: St, ops: &[Op], off: usize, k: usize) {
+    for op in ops {
+        match *op {
+            Op::T(w, adj) => trans_block::<T>(x, off, k, w, adj),
+            Op::D(dg, cj) => diag_run::<T>(x, None, cj, dg, off, 1 << k),
+            Op::R(rot) => super::block_rot::<T>(x, off, k, rot),
+        }
+    }
+}
+
+#[inline(always)]
+unsafe fn tile_ops<T: V>(x: St, ops: &[TOp], base: usize, g: (usize, usize, usize)) {
+    for op in ops {
+        match *op {
+            TOp::T(w, adj) => trans_tile::<T>(x, base, g, w, adj),
+            TOp::R(rot) => tile_rot::<T>(x, base, g, rot),
+        }
+    }
+}
+
+/// One block backward: a unitary diagonal undone on (conj(rho), λ) if given, then R(β) on the
+/// low bits with the reductions (split's `block_back`).
+#[inline(always)]
+unsafe fn blk_back<T: V>(
+    b: St,
+    l: St,
+    off: usize,
+    k: usize,
+    m: usize,
+    rot: &[(f64, f64)],
+    dg: Option<&Dg>,
+    acc: Option<&mut [Acc]>,
+) {
+    let len = 1usize << k;
+    if let Some(dg) = dg {
+        diag_run::<T>(b, Some(l), false, dg, off, len);
+    }
+    let want = acc.is_some();
+    let (s0, s1) = lanes2_back::<T>(b, l, off, len, rot[0], rot[1], want);
+    let mut acc = acc;
+    if let Some(a) = acc.as_deref_mut() {
+        fold_lanes(&s0, 0, &mut a[m - 1]);
+        fold_lanes(&s1, 1, &mut a[m - 2]);
+    }
+    for q in 2..k {
+        let st = 1usize << q;
+        let (c, s) = (T::splat(rot[q].0), T::splat(rot[q].1));
+        let mut red = Red::<T>::zero();
+        let mut base = off;
+        while base < off + len {
+            let mut t = 0;
+            while t < st {
+                let r = if want { Some(&mut red) } else { None };
+                pair_back(b, l, base + t, base + t + st, c, s, r);
+                t += 4;
+            }
+            base += 2 * st;
+        }
+        if let Some(a) = acc.as_deref_mut() {
+            fold_full(&red, &mut a[m - 1 - q]);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Kern {
+    blk: unsafe fn(St, &[Op], usize, usize),
+    tile: unsafe fn(St, &[TOp], usize, (usize, usize, usize)),
+    back_blk:
+        unsafe fn(St, St, usize, usize, usize, &[(f64, f64)], Option<&Dg>, Option<&mut [Acc]>),
+    back_tile:
+        unsafe fn(St, St, usize, (usize, usize, usize), usize, &[(f64, f64)], Option<&mut [Acc]>),
+}
+
+/// The leaves, compiled per instruction set as split's `kern_table!` (the generic kernels
+/// above are `#[inline(always)]`, so they become the leaf's own code).
+macro_rules! dm_table {
+    ($modname:ident, $t:ty $(, $feat:literal)?) => {
+        mod $modname {
+            use super::{Acc, Dg, Kern, Op, St, TOp};
+            $(#[target_feature(enable = $feat)])?
+            unsafe fn blk(x: St, ops: &[Op], off: usize, k: usize) {
+                super::blk_ops::<$t>(x, ops, off, k)
+            }
+            $(#[target_feature(enable = $feat)])?
+            unsafe fn tile(x: St, ops: &[TOp], base: usize, g: (usize, usize, usize)) {
+                super::tile_ops::<$t>(x, ops, base, g)
+            }
+            $(#[target_feature(enable = $feat)])?
+            unsafe fn back_blk(b: St, l: St, off: usize, k: usize, m: usize, rot: &[(f64, f64)], dg: Option<&Dg>, acc: Option<&mut [Acc]>) {
+                super::blk_back::<$t>(b, l, off, k, m, rot, dg, acc)
+            }
+            $(#[target_feature(enable = $feat)])?
+            unsafe fn back_tile(b: St, l: St, base: usize, g: (usize, usize, usize), m: usize, rot: &[(f64, f64)], acc: Option<&mut [Acc]>) {
+                crate::tile_back::<$t>(b, l, base, g, m, rot, acc)
+            }
+            pub(super) const KERN: Kern = Kern { blk, tile, back_blk, back_tile };
+        }
+    };
+}
+dm_table!(d_scalar, crate::S4);
+#[cfg(target_arch = "x86_64")]
+dm_table!(d_avx2, crate::avx::A4, "avx2,fma");
+
+fn kern() -> &'static Kern {
+    match crate::isa() {
+        #[cfg(target_arch = "x86_64")]
+        crate::Isa::Avx2 => &d_avx2::KERN,
+        crate::Isa::Scalar => &d_scalar::KERN,
+    }
+}
+
+// ------------------------------------------------------------------ passes
+
+unsafe fn blocks(kn: &Kern, x: St, sh: &Shape, ops: &[Op], par: bool) {
+    let nb = (1usize << sh.m) >> sh.k;
+    let f = |i: usize| unsafe { (kn.blk)(x, ops, i << sh.k, sh.k) };
+    if par && nb > 1 {
+        (0..nb).into_par_iter().for_each(f);
+    } else {
+        (0..nb).for_each(f);
+    }
+}
+
+unsafe fn tiles(kn: &Kern, x: St, sh: &Shape, ops: &[TOp], par: bool) {
+    for &g in &sh.groups {
+        let (g0, g1, cb) = g;
+        let count = (1usize << sh.m) >> (g1 - g0) >> cb;
+        let f = |i: usize| unsafe { (kn.tile)(x, ops, tile_base(i, g0, g1, cb), g) };
+        if par {
+            (0..count).into_par_iter().for_each(f);
+        } else {
+            (0..count).for_each(f);
+        }
+    }
+}
+
+/// One rotation layer backward on (conj(rho), λ) at R(β)'s output, with the reductions: each
+/// block's and tile's sums are kept apart and added in index order, so the result is the same
+/// whether the blocks run on threads or not.
+unsafe fn layer_back(
+    kn: &Kern,
+    b: St,
+    l: St,
+    sh: &Shape,
+    rot: &[(f64, f64)],
+    acc: Option<&mut [Acc]>,
+    par: bool,
+) {
+    let (m, k) = (sh.m, sh.k);
+    let d = 1usize << m;
+    let want = acc.is_some();
+    let fresh = || vec![[C::default(); 4]; if want { m } else { 0 }];
+    let blk = |i: usize| {
+        let mut a = fresh();
+        let r = if want { Some(a.as_mut_slice()) } else { None };
+        unsafe { (kn.back_blk)(b, l, i << k, k, m, rot, None, r) };
+        a
+    };
+    let nb = d >> k;
+    let parts: Vec<Vec<Acc>> = if par && nb > 1 {
+        (0..nb).into_par_iter().map(blk).collect()
+    } else {
+        (0..nb).map(blk).collect()
+    };
+    let mut sums = fresh();
+    sum_into(&mut sums, &parts);
+    for &g in &sh.groups {
+        let tile = |i: usize| {
+            let mut a = fresh();
+            let r = if want { Some(a.as_mut_slice()) } else { None };
+            unsafe { (kn.back_tile)(b, l, tile_base(i, g.0, g.1, g.2), g, m, rot, r) };
+            a
+        };
+        let count = d >> (g.1 - g.0) >> g.2;
+        let parts: Vec<Vec<Acc>> = if par {
+            (0..count).into_par_iter().map(tile).collect()
+        } else {
+            (0..count).map(tile).collect()
+        };
+        sum_into(&mut sums, &parts);
+    }
+    if let Some(acc) = acc {
+        sum_into(acc, &[sums]);
+    }
+}
+
+// ------------------------------------------------------------------ cells
+
+/// What doesn't depend on the row: the channels' pair tables and transfer weights at τ/2
+/// (e: the cell's ends) and τ (i: between substeps), and θ = τ/2.
+struct Chan {
+    theta: f64,
+    pe: Option<Vec<[f64; 4]>>,
+    pi: Option<Vec<[f64; 4]>>,
+    we: Option<Vec<f64>>,
+    wi: Option<Vec<f64>>,
+}
+
+fn chan(n: usize, tau: f64, relax: &[f64], dephase: &[f64]) -> Chan {
+    let any = relax.iter().chain(dephase).any(|&r| r > 0.0);
+    let relaxes = relax.iter().any(|&r| r > 0.0);
+    let at = |t: f64| -> (Option<Vec<[f64; 4]>>, Option<Vec<f64>>) {
+        let pairs = (0..n)
+            .map(|p| {
+                let i = n - 1 - p;
+                let e = (-relax[i] * t).exp();
+                let c = (-(relax[i] / 2.0 + dephase[i]) * t).exp();
+                [1.0, c, c, e]
+            })
+            .collect();
+        let w = (0..n).map(|p| -(-relax[n - 1 - p] * t).exp_m1()).collect();
+        (any.then_some(pairs), if relaxes { Some(w) } else { None })
+    };
+    let (pe, we) = at(tau / 2.0);
+    let (pi, wi) = at(tau);
+    Chan {
+        theta: 0.5 * tau,
+        pe,
+        pi,
+        we,
+        wi,
+    }
+}
+
+/// The diagonals' kinds (`Ctx::q`'s index): Y at a cell's start (P½ M(τ/2)), Y between
+/// substeps (P½ M(τ)), X (P½), M at a cell's end (M(τ/2)), and Z, an X and the next Y merged
+/// when no transfer comes between them (P M(τ); across a cell's end, M(τ/2)² = M(τ)).
+const YE: usize = 0;
+const YI: usize = 1;
+const XK: usize = 2;
+const ME: usize = 3;
+const ZK: usize = 4;
+
+impl Chan {
+    /// A kind's phase angle and pair tables.
+    fn spec(&self, kind: usize) -> (Option<f64>, Option<&[[f64; 4]]>) {
+        match kind {
+            YE => (Some(self.theta), self.pe.as_deref()),
+            YI => (Some(self.theta), self.pi.as_deref()),
+            XK => (Some(self.theta), None),
+            ME => (None, self.pe.as_deref()),
+            _ => (Some(2.0 * self.theta), self.pi.as_deref()),
+        }
+    }
+
+    /// The kinds a run uses: with transfers, every one but Z; without, Y_e and Z.
+    fn kinds(&self) -> [bool; 5] {
+        if self.we.is_some() {
+            [true, true, true, self.pe.is_some(), false]
+        } else {
+            [true, false, false, false, true]
+        }
+    }
+}
+
+/// One positions row's tables: its couplings and the diagonals' low tables (empty when unused).
+struct Ctx {
+    qd: Quad,
+    q: [(Vec<f64>, Vec<f64>); 5],
+}
+
+fn ctx(n: usize, j: &[f64], ch: &Chan) -> Ctx {
+    let qd = Quad::new(n, j);
+    let used = ch.kinds();
+    let q = std::array::from_fn(|kind| {
+        if used[kind] {
+            let (th, pairs) = ch.spec(kind);
+            qd.table(th, pairs)
+        } else {
+            (vec![], vec![])
+        }
+    });
+    Ctx { qd, q }
+}
+
+/// u's index (in [2N]: uᵢ, then ūᵢ) of the gate on bit q.
+fn gate_of(n: usize, q: usize) -> usize {
+    let a = 2 * n - 1 - q;
+    if a.is_multiple_of(2) {
+        a / 2
+    } else {
+        n + a / 2
+    }
+}
+
+/// A cell's gates by bit: R(β)'s (c, s); D_r's, D_l's and their products' factors (`carry`:
+/// the previous cell's D_l times this one's D_r).
+struct Cell {
+    rot: Vec<(f64, f64)>,
+    fr: Vec<[C; 2]>,
+    fl: Vec<[C; 2]>,
+    flfr: Vec<[C; 2]>,
+    carry: Vec<[C; 2]>,
+}
+
+fn sides(n: usize, u: &[C]) -> (Vec<(f64, f64)>, Vec<[C; 2]>, Vec<[C; 2]>) {
+    let (mut rot, mut fr, mut fl) = (vec![], vec![], vec![]);
+    for q in 0..2 * n {
+        let e = &u[4 * gate_of(n, q)..4 * gate_of(n, q) + 4];
+        let f = factor([e[0], e[1], e[2], e[3]]);
+        rot.push((f.c, f.s));
+        fr.push([ONE, f.r1]);
+        fl.push(f.l);
+    }
+    (rot, fr, fl)
+}
+
+fn times(a: &[[C; 2]], b: &[[C; 2]]) -> Vec<[C; 2]> {
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| [cmul(x[0], y[0]), cmul(x[1], y[1])])
+        .collect()
+}
+
+/// Cell c of a row's u [cells, 2N, 2, 2].
+fn cell(n: usize, u: &[C], c: usize) -> Cell {
+    let w = 8 * n;
+    let (rot, fr, fl) = sides(n, &u[c * w..(c + 1) * w]);
+    let carry = if c > 0 {
+        times(&sides(n, &u[(c - 1) * w..c * w]).2, &fr)
+    } else {
+        fr.clone()
+    };
+    Cell {
+        flfr: times(&fl, &fr),
+        rot,
+        fr,
+        fl,
+        carry,
+    }
+}
+
+/// A diagonal's per-bit factors.
+#[derive(Clone, Copy)]
+enum F {
+    Ones,
+    Fr,
+    Fl,
+    FlFr,
+    Carry,
+}
+
+/// A cell's steps, in order.
+#[derive(Clone, Copy)]
+enum Ev {
+    /// a diagonal: its kind and factors
+    D(usize, F),
+    /// the transfers, between substeps (τ) or not (τ/2)
+    T(bool),
+    /// the rotation layer R(β)
+    R,
+    /// the loss on a pair
+    L(usize),
+}
+
+/// Everything a row's cells read.
+struct Run<'a> {
+    kn: &'a Kern,
+    sh: Shape,
+    n: usize,
+    n_sub: usize,
+    ch: &'a Chan,
+    ones: Vec<[C; 2]>,
+}
+
+impl Run<'_> {
+    /// Cell c's steps for a row with these losses (`_density.Density._cell`'s order, with D's
+    /// transfer before its diagonal and adjacent diagonals merged).
+    fn events(&self, c: usize, cells: usize, lost: Option<&[i64]>) -> Vec<Ev> {
+        let gone = |cell: usize| lost.is_some_and(|l| l.contains(&(cell as i64)));
+        let mut ev = vec![];
+        if self.ch.we.is_some() {
+            for s in 0..self.n_sub {
+                ev.extend([Ev::T(s > 0), Ev::D(if s == 0 { YE } else { YI }, F::Fr)]);
+                ev.extend([Ev::R, Ev::D(XK, F::Fl)]);
+            }
+            ev.push(Ev::T(false));
+            if self.ch.pe.is_some() {
+                ev.push(Ev::D(ME, F::Ones));
+            }
+        } else {
+            // X·M(τ/2) at a cell's end waits for the next cell's Y, unless a loss comes first
+            let carried = c > 0 && !gone(c - 1);
+            ev.push(if carried {
+                Ev::D(ZK, F::Carry)
+            } else {
+                Ev::D(YE, F::Fr)
             });
+            ev.push(Ev::R);
+            for _ in 1..self.n_sub {
+                ev.extend([Ev::D(ZK, F::FlFr), Ev::R]);
+            }
+            if c + 1 == cells || gone(c) {
+                ev.push(Ev::D(YE, F::Fl));
+            }
         }
-        for &(i, keep, coh) in &self.explicit {
-            damp(x, n, i, keep, coh);
+        if let Some(l) = lost {
+            for i in 0..self.n {
+                if l[i] == c as i64 {
+                    ev.push(Ev::L(self.n - 1 - i));
+                }
+            }
+        }
+        ev
+    }
+
+    fn dg<'b>(&'b self, cx: &'b Ctx, cl: &'b Cell, kind: usize, f: F) -> Dg<'b> {
+        let (theta, pairs) = self.ch.spec(kind);
+        let f = match f {
+            F::Ones => &self.ones,
+            F::Fr => &cl.fr,
+            F::Fl => &cl.fl,
+            F::FlFr => &cl.flfr,
+            F::Carry => &cl.carry,
+        };
+        Dg {
+            f,
+            theta,
+            pairs,
+            q: &cx.q[kind],
+            qd: &cx.qd,
+        }
+    }
+
+    fn weights(&self, inner: bool) -> &[f64] {
+        let w = if inner { &self.ch.wi } else { &self.ch.we };
+        w.as_deref().unwrap_or(&[])
+    }
+
+    /// The steps forward on x, in place: block steps gathered into one pass until a rotation,
+    /// a transfer (whose tiled pairs go first) or a loss; `on_r(k)` after the k-th rotation.
+    unsafe fn exec(
+        &self,
+        cx: &Ctx,
+        cl: &Cell,
+        evs: &[Ev],
+        x: *mut f64,
+        par: bool,
+        on_r: &mut dyn FnMut(usize),
+    ) {
+        let (kn, sh) = (self.kn, &self.sh);
+        let (st, tiled) = (St(P(x)), !sh.groups.is_empty());
+        let dgs: Vec<Option<Dg>> = evs
+            .iter()
+            .map(|e| match *e {
+                Ev::D(kind, f) => Some(self.dg(cx, cl, kind, f)),
+                _ => None,
+            })
+            .collect();
+        let mut ops: Vec<Op> = Vec::with_capacity(8);
+        let mut rots = 0;
+        for (e, dg) in evs.iter().zip(&dgs) {
+            match *e {
+                Ev::D(..) => {
+                    if let Some(dg) = dg {
+                        ops.push(Op::D(dg, false));
+                    }
+                }
+                Ev::T(inner) => {
+                    let w = self.weights(inner);
+                    if tiled {
+                        flush_ops(kn, st, sh, &mut ops, par);
+                        tiles(kn, st, sh, &[TOp::T(w, false)], par);
+                    }
+                    ops.push(Op::T(w, false));
+                }
+                Ev::R => {
+                    ops.push(Op::R(&cl.rot));
+                    flush_ops(kn, st, sh, &mut ops, par);
+                    if tiled {
+                        tiles(kn, st, sh, &[TOp::R(&cl.rot)], par);
+                    }
+                    on_r(rots);
+                    rots += 1;
+                }
+                Ev::L(p) => {
+                    flush_ops(kn, st, sh, &mut ops, par);
+                    lose(x, sh.m, p, false);
+                }
+            }
+        }
+        flush_ops(kn, st, sh, &mut ops, par);
+    }
+
+    /// The steps' adjoint on λ, in reverse: each rotation's from `state(k)`, conj(rho) at the
+    /// k-th rotation's output, with its reductions into `acc`.
+    unsafe fn exec_back(
+        &self,
+        cx: &Ctx,
+        cl: &Cell,
+        evs: &[Ev],
+        lam: *mut f64,
+        state: &mut dyn FnMut(usize) -> *mut f64,
+        mut acc: Option<&mut [Acc]>,
+        par: bool,
+    ) {
+        let (kn, sh) = (self.kn, &self.sh);
+        let (l, tiled) = (St(P(lam)), !sh.groups.is_empty());
+        let dgs: Vec<Option<Dg>> = evs
+            .iter()
+            .map(|e| match *e {
+                Ev::D(kind, f) => Some(self.dg(cx, cl, kind, f)),
+                _ => None,
+            })
+            .collect();
+        let mut ops: Vec<Op> = Vec::with_capacity(8);
+        let mut rots = evs.iter().filter(|e| matches!(e, Ev::R)).count();
+        for (e, dg) in evs.iter().zip(&dgs).rev() {
+            match *e {
+                Ev::D(..) => {
+                    if let Some(dg) = dg {
+                        ops.push(Op::D(dg, true));
+                    }
+                }
+                Ev::T(inner) => {
+                    let w = self.weights(inner);
+                    flush_ops(kn, l, sh, &mut ops, par);
+                    if tiled {
+                        tiles(kn, l, sh, &[TOp::T(w, true)], par);
+                    }
+                    ops.push(Op::T(w, true));
+                }
+                Ev::R => {
+                    flush_ops(kn, l, sh, &mut ops, par);
+                    rots -= 1;
+                    let b = St(P(state(rots)));
+                    layer_back(kn, b, l, sh, &cl.rot, acc.as_deref_mut(), par);
+                }
+                Ev::L(p) => {
+                    flush_ops(kn, l, sh, &mut ops, par);
+                    lose(lam, sh.m, p, true);
+                }
+            }
+        }
+        flush_ops(kn, l, sh, &mut ops, par);
+    }
+
+    /// One row forward through every cell, in place; `keep`: each cell's input, in the call's
+    /// layout (pointer and stride).
+    unsafe fn forward_row(
+        &self,
+        cx: &Ctx,
+        x: *mut f64,
+        u: &[C],
+        cells: usize,
+        lost: Option<&[i64]>,
+        keep: Option<(*mut C, usize)>,
+        par: bool,
+    ) {
+        let (m, d) = (self.sh.m, 1usize << self.sh.m);
+        let sw = swaps(self.n);
+        relayout(x, m, &sw, false);
+        for c in 0..cells {
+            if let Some((k, stride)) = keep {
+                std::ptr::copy_nonoverlapping(x as *const C, k.add(c * stride), d);
+            }
+            let cl = cell(self.n, u, c);
+            let evs = self.events(c, cells, lost);
+            self.exec(cx, &cl, &evs, x, par, &mut |_| {});
+        }
+        relayout(x, m, &sw, true);
+    }
+
+    /// One row's adjoint: λ (the cotangent of rho(T)) becomes rho₀'s, in place; the row's
+    /// grad_u ([cells, 2N, 2, 2], `gu`) is written. Each cell is recomputed from its kept input,
+    /// keeping the state after each rotation (the last in the work buffer).
+    unsafe fn backward_row(
+        &self,
+        cx: &Ctx,
+        lam: *mut f64,
+        u: &[C],
+        cells: usize,
+        lost: Option<&[i64]>,
+        keep: (*const C, usize),
+        gu: Option<*mut C>,
+        par: bool,
+    ) {
+        let (n, n_sub, m) = (self.n, self.n_sub, self.sh.m);
+        let d = 1usize << m;
+        let sw = swaps(n);
+        relayout(lam, m, &sw, false);
+        let mut work = vec![0.0f64; 2 * d];
+        let mut store = vec![0.0f64; 2 * d * (n_sub - 1)];
+        let (x, sp) = (work.as_mut_ptr(), store.as_mut_ptr());
+        let mut acc = vec![[C::default(); 4]; m];
+        for c in (0..cells).rev() {
+            std::ptr::copy_nonoverlapping(keep.0.add(c * keep.1), x as *mut C, d);
+            let cl = cell(n, u, c);
+            let evs = self.events(c, cells, lost);
+            let last = evs.iter().rposition(|e| matches!(e, Ev::R)).unwrap_or(0);
+            self.exec(cx, &cl, &evs[..=last], x, par, &mut |k| {
+                if k + 1 < n_sub {
+                    std::ptr::copy_nonoverlapping(x, sp.add(2 * d * k), 2 * d);
+                }
+            });
+            let mut state = |k: usize| {
+                if k + 1 < n_sub {
+                    std::ptr::copy_nonoverlapping(sp.add(2 * d * k), x, 2 * d);
+                }
+                for grp in 0..d / 4 {
+                    for e in 4..8 {
+                        *x.add(8 * grp + e) = -*x.add(8 * grp + e);
+                    }
+                }
+                x
+            };
+            let a = if gu.is_some() {
+                Some(acc.as_mut_slice())
+            } else {
+                None
+            };
+            self.exec_back(cx, &cl, &evs, lam, &mut state, a, par);
+            if let Some(gu) = gu {
+                flush(
+                    &mut acc,
+                    &u[c * 8 * n..(c + 1) * 8 * n],
+                    gu.add(c * 8 * n),
+                    n,
+                );
+            }
+        }
+        relayout(lam, m, &sw, true);
+    }
+}
+
+/// The gathered block steps as one pass, then none.
+unsafe fn flush_ops(kn: &Kern, x: St, sh: &Shape, ops: &mut Vec<Op>, par: bool) {
+    if !ops.is_empty() {
+        blocks(kn, x, sh, ops, par);
+        ops.clear();
+    }
+}
+
+/// grad_u of one cell from its reductions (split's `flush`): G = D_l G' D_l^H, grad = G u.
+unsafe fn flush(acc: &mut [Acc], u: &[C], out: *mut C, n: usize) {
+    for gidx in 0..2 * n {
+        let a = if gidx < n {
+            2 * gidx
+        } else {
+            2 * (gidx - n) + 1
+        };
+        let gp = acc[a];
+        let m = &u[4 * gidx..4 * gidx + 4];
+        let l = factor([m[0], m[1], m[2], m[3]]).l;
+        let g = [
+            gp[0],
+            cmul(cmul(l[0], conj(l[1])), gp[1]),
+            cmul(cmul(l[1], conj(l[0])), gp[2]),
+            gp[3],
+        ];
+        let o = out.add(4 * gidx);
+        *o = cadd(cmul(g[0], m[0]), cmul(g[1], m[2]));
+        *o.add(1) = cadd(cmul(g[0], m[1]), cmul(g[1], m[3]));
+        *o.add(2) = cadd(cmul(g[2], m[0]), cmul(g[3], m[2]));
+        *o.add(3) = cadd(cmul(g[2], m[1]), cmul(g[3], m[3]));
+        acc[a] = [C::default(); 4];
+    }
+}
+
+// ------------------------------------------------------------------ python
+
+/// The checked inputs both calls share.
+struct Inputs<'a> {
+    cells: usize,
+    u: &'a [C],
+    j: &'a [f64],
+    j_rows: usize,
+    lost: Option<&'a [i64]>,
+    ch: Chan,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn inputs<'a>(
+    rows: usize,
+    n: usize,
+    u: &'a PyReadonlyArrayDyn<'_, C>,
+    cells: usize,
+    n_sub: usize,
+    tau: f64,
+    j: &'a PyReadonlyArrayDyn<'_, f64>,
+    j_rows: usize,
+    relax: &PyReadonlyArrayDyn<'_, f64>,
+    dephase: &PyReadonlyArrayDyn<'_, f64>,
+    loss: &'a Option<PyReadonlyArrayDyn<'_, i64>>,
+) -> PyResult<Inputs<'a>> {
+    check((1..=12).contains(&n), "n must be 1..=12")?;
+    check(rows >= 1 && n_sub >= 1, "rows and n_sub must be at least 1")?;
+    check(
+        tau.is_finite() && tau > 0.0,
+        "tau must be positive and finite",
+    )?;
+    check(
+        j_rows == 1 || j_rows == rows,
+        "couplings: one row, or one per row",
+    )?;
+    let us = ro(u, "u", rows * cells * 2 * n * 4)?;
+    let js = ro(j, "j", j_rows * n * n)?;
+    check(js.iter().all(|v| v.is_finite()), "couplings must be finite")?;
+    let rs = ro(relax, "relax", n)?;
+    let ds = ro(dephase, "dephase", n)?;
+    check(
+        rs.iter().chain(ds).all(|&r| r.is_finite() && r >= 0.0),
+        "rates must be finite and >= 0",
+    )?;
+    let lost = match loss {
+        Some(l) => Some(ro(l, "loss", rows * n)?),
+        None => None,
+    };
+    Ok(Inputs {
+        cells,
+        u: us,
+        j: js,
+        j_rows,
+        lost,
+        ch: chan(n, tau, rs, ds),
+    })
+}
+
+/// p + offset (a function of the whole wrapper, so a closure captures the Send + Sync `Pc`,
+/// not its pointer field).
+#[inline(always)]
+unsafe fn at(p: Pc, offset: usize) -> *mut C {
+    p.0.add(offset)
+}
+
+/// Rows on threads at once up to 2^16 entries (N = 8), each row's passes on threads from PAR_D
+/// entries when rows alone don't fill the pool. Results don't depend on either choice (the
+/// forward has no sums; the adjoint's are taken block by block in a fixed order), only speed and
+/// memory do: an adjoint row holds its n_sub states, so only as many rows run at once as there
+/// are threads, or rows.
+fn rows_of<F: Fn(usize, bool) + Sync>(b: usize, d: usize, row: F) {
+    let by_rows = b > 1 && d <= 1 << 16;
+    let inner = d >= PAR_D && (!by_rows || b < rayon::current_num_threads());
+    if by_rows {
+        (0..b).into_par_iter().for_each(|r| row(r, inner));
+    } else {
+        for r in 0..b {
+            row(r, inner);
         }
     }
 }
 
-fn channel(
-    mask: Option<&[f64]>,
-    transfers: Vec<(usize, f64)>,
-    explicit: Vec<(usize, f64, f64)>,
-) -> Channel {
-    Channel {
-        mask: mask.map(|m| m.to_vec()),
-        transfers,
-        explicit,
-    }
-}
-
-type ChannelArgs<'py> = (
-    Option<PyReadonlyArrayDyn<'py, f64>>,
-    Vec<(usize, f64)>,
-    Vec<(usize, f64, f64)>,
-);
-
-/// rho [R, D²] in place through every cell. u: [R, n_t, 2N, 2, 2] (uᵢ then ūᵢ); half: the
-/// half phases [P, D²] (row r takes P == 1 ? 0 : r); ends and inner: D(τ/2) and D(τ) as
-/// (mask [D²] or None, transfers, explicit); loss: [R, N] int64 (the cell after which atom i
-/// is lost, or anything out of range), or None.
+/// rho [R, D²] (complex128, ket bits high) in place through every cell. u: [R, cells, 2N, 2, 2]
+/// (uᵢ, then ūᵢ); tau: a substep; j: couplings [J_rows, N, N] (atom order); relax, dephase: Γ₁
+/// and Γ_φ [N]; loss: [R, N] int64 (the cell after which atom i is lost; any other value: not
+/// lost), or None; keep: [cells, R, D²], written with each cell's input (the adjoint's), or None.
 #[allow(clippy::too_many_arguments)]
 #[pyfunction]
-#[pyo3(signature = (rho, rows, n, u, cells, n_sub, half, half_rows, ends, inner, loss))]
+#[pyo3(signature = (rho, rows, n, u, cells, n_sub, tau, j, j_rows, relax, dephase, loss, keep))]
 pub(crate) fn dm_forward(
     py: Python<'_>,
     mut rho: PyReadwriteArrayDyn<'_, C>,
@@ -197,80 +1207,120 @@ pub(crate) fn dm_forward(
     u: PyReadonlyArrayDyn<'_, C>,
     cells: usize,
     n_sub: usize,
-    half: PyReadonlyArrayDyn<'_, C>,
-    half_rows: usize,
-    ends: ChannelArgs<'_>,
-    inner: ChannelArgs<'_>,
+    tau: f64,
+    j: PyReadonlyArrayDyn<'_, f64>,
+    j_rows: usize,
+    relax: PyReadonlyArrayDyn<'_, f64>,
+    dephase: PyReadonlyArrayDyn<'_, f64>,
     loss: Option<PyReadonlyArrayDyn<'_, i64>>,
+    keep: Option<PyReadwriteArrayDyn<'_, C>>,
 ) -> PyResult<()> {
-    check((1..=12).contains(&n), "n must be 1..=12")?;
-    check(
-        half_rows == 1 || half_rows == rows,
-        "half phases: one row, or one per row",
+    let inp = inputs(
+        rows, n, &u, cells, n_sub, tau, &j, j_rows, &relax, &dephase, &loss,
     )?;
-    let len = 1usize << (2 * n);
-    let atoms2 = 2 * n;
-    let xs = rw(&mut rho, "rho", rows * len)?;
-    let us = ro(&u, "u", rows * cells * atoms2 * 4)?;
-    let hs = ro(&half, "half", half_rows * len)?;
-    let mut parts = Vec::new();
-    for (name, c) in [("ends", &ends), ("inner", &inner)] {
-        let mask = match &c.0 {
-            Some(m) => Some(ro(m, name, len)?),
-            None => None,
-        };
-        check(
-            c.1.iter().all(|&(i, _)| i < n) && c.2.iter().all(|&(i, _, _)| i < n),
-            "a channel's atom is out of range",
-        )?;
-        parts.push(channel(mask, c.1.clone(), c.2.clone()));
-    }
-    let inner_ch = parts.pop().unwrap();
-    let ends_ch = parts.pop().unwrap();
-    let ls = match &loss {
-        Some(l) => Some(ro(l, "loss", rows * n)?),
+    let d = 1usize << (2 * n);
+    let xs = rw(&mut rho, "rho", rows * d)?;
+    let mut keep = keep;
+    let kp = match keep.as_mut() {
+        Some(k) => Some(Pc(rw(k, "keep", cells * rows * d)?.as_mut_ptr())),
         None => None,
     };
-    let x0 = Ptr(xs.as_mut_ptr());
+    let x0 = Pc(xs.as_mut_ptr());
+    let kn = kern();
     py.allow_threads(|| {
         crate::pooled(|| {
-            let row = |r: usize| unsafe {
-                let x = x0.get().add(r * len);
-                let h = hs[if half_rows == 1 { 0 } else { r * len }..].as_ptr();
-                for c in 0..cells {
-                    let ub =
-                        &us[((r * cells + c) * atoms2) * 4..((r * cells + c + 1) * atoms2) * 4];
-                    let gates: Vec<[C; 4]> = ub
-                        .chunks_exact(4)
-                        .map(|g| [g[0], g[1], g[2], g[3]])
-                        .collect();
-                    ends_ch.apply(x, n);
-                    for s in 0..n_sub {
-                        mul_c(x, h, len);
-                        for (j, g) in gates.iter().enumerate() {
-                            gate(x, len, atoms2 - 1 - j, *g);
-                        }
-                        mul_c(x, h, len);
-                        if s + 1 < n_sub {
-                            inner_ch.apply(x, n)
-                        } else {
-                            ends_ch.apply(x, n)
-                        }
-                    }
-                    if let Some(l) = ls {
-                        for i in 0..n {
-                            if l[r * n + i] == c as i64 {
-                                damp(x, n, i, 0.0, 0.0);
-                            }
-                        }
-                    }
-                }
+            let run = Run {
+                kn,
+                sh: shape(2 * n),
+                n,
+                n_sub,
+                ch: &inp.ch,
+                ones: vec![[ONE, ONE]; 2 * n],
             };
-            if len >= PAR || rows == 1 {
-                (0..rows).for_each(row);
-            } else {
-                (0..rows).into_par_iter().for_each(row);
-            }
+            let shared = (inp.j_rows == 1).then(|| ctx(n, inp.j, &inp.ch));
+            rows_of(rows, d, |r, par| unsafe {
+                let own;
+                let cx = match &shared {
+                    Some(c) => c,
+                    None => {
+                        own = ctx(n, &inp.j[r * n * n..(r + 1) * n * n], &inp.ch);
+                        &own
+                    }
+                };
+                let ur = &inp.u[r * cells * 8 * n..(r + 1) * cells * 8 * n];
+                let lost = inp.lost.map(|l| &l[r * n..(r + 1) * n]);
+                let k = kp.map(|k| (at(k, r * d), rows * d));
+                let x = at(x0, r * d) as *mut f64;
+                run.forward_row(cx, x, ur, inp.cells, lost, k, par);
+            });
+        })
+    });
+    Ok(())
+}
+
+/// The adjoint of `dm_forward` on lam [R, D²] in place: in, the cotangent of rho(T); out,
+/// rho₀'s. keep: the forward's [cells, R, D²]; grad_u: [R, cells, 2N, 2, 2] (u's cotangent,
+/// written), or None. The other arguments are the forward's.
+#[allow(clippy::too_many_arguments)]
+#[pyfunction]
+#[pyo3(signature = (lam, grad_u, rows, n, u, cells, n_sub, tau, j, j_rows, relax, dephase, loss, keep))]
+pub(crate) fn dm_backward(
+    py: Python<'_>,
+    mut lam: PyReadwriteArrayDyn<'_, C>,
+    grad_u: Option<PyReadwriteArrayDyn<'_, C>>,
+    rows: usize,
+    n: usize,
+    u: PyReadonlyArrayDyn<'_, C>,
+    cells: usize,
+    n_sub: usize,
+    tau: f64,
+    j: PyReadonlyArrayDyn<'_, f64>,
+    j_rows: usize,
+    relax: PyReadonlyArrayDyn<'_, f64>,
+    dephase: PyReadonlyArrayDyn<'_, f64>,
+    loss: Option<PyReadonlyArrayDyn<'_, i64>>,
+    keep: PyReadonlyArrayDyn<'_, C>,
+) -> PyResult<()> {
+    let inp = inputs(
+        rows, n, &u, cells, n_sub, tau, &j, j_rows, &relax, &dephase, &loss,
+    )?;
+    let d = 1usize << (2 * n);
+    let ls = rw(&mut lam, "lam", rows * d)?;
+    let ks = ro(&keep, "keep", cells * rows * d)?;
+    let mut grad_u = grad_u;
+    let gp = match grad_u.as_mut() {
+        Some(g) => Some(Pc(rw(g, "grad_u", rows * cells * 8 * n)?.as_mut_ptr())),
+        None => None,
+    };
+    let (l0, k0) = (Pc(ls.as_mut_ptr()), Pc(ks.as_ptr() as *mut C));
+    let kn = kern();
+    py.allow_threads(|| {
+        crate::pooled(|| {
+            let run = Run {
+                kn,
+                sh: shape(2 * n),
+                n,
+                n_sub,
+                ch: &inp.ch,
+                ones: vec![[ONE, ONE]; 2 * n],
+            };
+            let shared = (inp.j_rows == 1).then(|| ctx(n, inp.j, &inp.ch));
+            rows_of(rows, d, |r, par| unsafe {
+                let own;
+                let cx = match &shared {
+                    Some(c) => c,
+                    None => {
+                        own = ctx(n, &inp.j[r * n * n..(r + 1) * n * n], &inp.ch);
+                        &own
+                    }
+                };
+                let ur = &inp.u[r * cells * 8 * n..(r + 1) * cells * 8 * n];
+                let lost = inp.lost.map(|l| &l[r * n..(r + 1) * n]);
+                let k = (at(k0, r * d) as *const C, rows * d);
+                let g = gp.map(|g| at(g, r * cells * 8 * n));
+                let x = at(l0, r * d) as *mut f64;
+                run.backward_row(cx, x, ur, inp.cells, lost, k, g, par);
+            });
         })
     });
     Ok(())

@@ -363,8 +363,9 @@ class EngineInfo:
     certificate: float | None = None
     """‖ψ₀^rebuilt - ψ₀‖₂ from the adjoint's backward sweep."""
     gradient_mode: str | None = None
-    """"adjoint" or "checkpoint" ("autograd" for `density_matrix`, "trajectory" for its replay),
-    once a backward pass has run."""
+    """"adjoint" or "checkpoint" ("trajectory" for its replay; for `density_matrix`, "adjoint" on
+    the rust backend and "autograd" on torch's, or for a second-order gradient), once a backward
+    pass has run."""
     order: int | None = None
     """The split order (2 for Strang, 4 for the fourth-order scheme), None otherwise."""
     probes: tuple[Probe, ...] = ()

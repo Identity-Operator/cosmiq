@@ -1,0 +1,131 @@
+"""`method="density_matrix"` on the `rust` engine (`cosmiq._rs.dm_forward` / `dm_backward`):
+rho's evolution and its adjoint, every cell in one native call each.
+
+The same model and step order as `_density.Density`'s torch path, so results agree with
+`torch-kron` to rounding. The engine takes the interaction as V's couplings J_ij and the
+channels as their rates, never a D²-sized phase or channel array, and works on rho in place.
+Rows with their own positions run in the same call.
+
+The gradient is the engine's adjoint: rho at each cell's start is kept (one [D²] row a cell), the
+cell is recomputed from it, and the cotangent runs back through the exact adjoint of each step,
+the rotation layers by split's reversible sweep. It returns u's cotangent (then Ω's, φ's and Δ's
+through `_rust.TrackedU`) and rho₀'s (then ψ₀'s through rho₀ = |ψ₀⟩⟨ψ₀|). A second-order
+gradient (create_graph) takes the torch path instead, checkpointed per cell.
+"""
+
+from typing import TYPE_CHECKING, Any
+
+import torch
+
+from cosmiq import _rs
+from cosmiq.emulator._hamiltonian import couplings
+from cosmiq.emulator._rust import opt, threads, view
+
+if TYPE_CHECKING:
+    from cosmiq.emulator._density import Density
+
+C128, F64, I64 = torch.complex128, torch.float64, torch.int64
+
+Args = tuple[int, Any, int, int, float, Any, int, Any, Any, Any]
+"""The engine's arguments after rho's row count and before `keep`."""
+
+
+def _args(
+    density: "Density", u: torch.Tensor, n_sub: int, tau: float
+) -> tuple[Args, tuple[torch.Tensor | None, ...]]:
+    """The engine's arguments after rho's row count (n, u, cells, n_sub, tau, J and its rows,
+    the rates, the losses), and the tensors they view, which the caller keeps alive."""
+    p = density.problem
+    atoms = density.atoms
+    channels = p.channels
+    zeros = torch.zeros(atoms, dtype=F64)
+    relax = zeros if channels is None else channels.relaxation.detach().to(F64).cpu()
+    dephase = zeros if channels is None else channels.dephasing.detach().to(F64).cpu()
+    j = couplings(p.positions, p.c6).to(F64).contiguous()
+    loss = None if density.loss_cell is None else density.loss_cell.to(I64).contiguous()
+    return (
+        atoms,
+        view(u),
+        int(u.shape[1]),
+        n_sub,
+        tau,
+        view(j),
+        int(j.shape[0]),
+        view(relax.contiguous()),
+        view(dephase.contiguous()),
+        opt(loss),
+    ), (j, relax, dephase, loss)
+
+
+def _u(u: torch.Tensor) -> torch.Tensor:
+    return u.detach().to(C128).resolve_conj().contiguous()
+
+
+def forward(
+    density: "Density", rho: torch.Tensor, u: torch.Tensor, n_sub: int, tau: float
+) -> torch.Tensor:
+    """rho(T) [B, D²] from rho₀ [B, D²] (`Density.run`, natively, without autograd): u is
+    [B, n_t, 2N, 2, 2] (uᵢ, then ūᵢ)."""
+    x = rho.detach().to(C128).clone().contiguous()
+    uc = _u(u)
+    args, alive = _args(density, uc, n_sub, tau)
+    threads()
+    _rs.dm_forward(view(x), int(x.shape[0]), *args, None)
+    del alive
+    return x
+
+
+def evolve(
+    density: "Density", u: torch.Tensor, rho: torch.Tensor, n_sub: int, tau: float
+) -> torch.Tensor:
+    """rho(T) [B, D²] with the engine's adjoint as its backward (`Density.tracked`)."""
+    out: torch.Tensor = _Evolve.apply(u, rho, density, n_sub, tau)  # type: ignore[no-untyped-call,unused-ignore]
+    return out
+
+
+class _Evolve(torch.autograd.Function):
+    @staticmethod
+    def forward(  # type: ignore[override,unused-ignore]
+        ctx: Any,
+        u: torch.Tensor,
+        rho: torch.Tensor,
+        density: "Density",
+        n_sub: int,
+        tau: float,
+    ) -> torch.Tensor:
+        x = rho.detach().to(C128).clone().contiguous()
+        uc = _u(u)
+        rows, cells = int(x.shape[0]), int(uc.shape[1])
+        # `Density.tracked` calls this only when u or rho is tracked: a backward may follow,
+        # so each cell's input row is kept for it
+        keep = torch.empty(cells, rows, x.shape[1], dtype=C128)
+        args, alive = _args(density, uc, n_sub, tau)
+        threads()
+        _rs.dm_forward(view(x), rows, *args, view(keep))
+        del alive
+        ctx.density, ctx.n_sub, ctx.tau = density, n_sub, tau
+        ctx.save_for_backward(u, rho, keep)
+        return x
+
+    @staticmethod
+    def backward(  # type: ignore[override,unused-ignore]
+        ctx: Any, grad: torch.Tensor
+    ) -> tuple[torch.Tensor | None, torch.Tensor | None, None, None, None]:
+        u, rho, keep = ctx.saved_tensors
+        density, n_sub, tau = ctx.density, ctx.n_sub, ctx.tau
+        need = ctx.needs_input_grad[:2]
+        if torch.is_grad_enabled():  # create_graph: torch's checkpointed path, differentiable again
+            with torch.enable_grad():
+                out = density.autograd(u, rho, n_sub)
+                wanted = [t for t, n in zip((u, rho), need, strict=True) if n]
+                grads = iter(torch.autograd.grad(out, wanted, grad, create_graph=True))
+            first, second = (next(grads) if n else None for n in need)
+            return first, second, None, None, None
+        uc = _u(u)
+        lam = grad.detach().to(C128).resolve_conj().clone().contiguous()
+        grad_u = torch.empty_like(uc) if need[0] else None
+        args, alive = _args(density, uc, n_sub, tau)
+        threads()
+        _rs.dm_backward(view(lam), opt(grad_u), int(lam.shape[0]), *args, view(keep))
+        del alive
+        return grad_u, (lam if need[1] else None), None, None, None
