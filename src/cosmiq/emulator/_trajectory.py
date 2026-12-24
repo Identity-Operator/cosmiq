@@ -36,7 +36,6 @@ from collections.abc import Callable
 from typing import Any, cast
 
 import torch
-from torch.autograd.function import once_differentiable
 
 from cosmiq._errors import STRICT, Accepted, FormatError, Gate, refuse
 from cosmiq.emulator import _density, _kron, _split
@@ -161,8 +160,10 @@ class _Cell(torch.autograd.Function):
     """One replayed cell, checkpointed: (x, Λ, log p) = `_Replay.cell` run without a graph, and
     run again with one from the same inputs in the backward pass, whose vector-Jacobian
     product it returns (`torch.utils.checkpoint`'s recomputation, without its per-tensor
-    hooks). Differentiable once, as split's adjoint and uᵢ's closed form are: a second-order
-    gradient through it is refused, not silently wrong."""
+    hooks). Under a second-order gradient (create_graph) the backward's vector-Jacobian product
+    is built with a graph, from the cotangents as `grad_outputs`, so a second order runs where
+    the cell is twice differentiable (through ψ₀; uᵢ's closed form is differentiable once), as
+    it did under `torch.utils.checkpoint`."""
 
     @staticmethod
     def forward(  # type: ignore[override,unused-ignore]
@@ -178,14 +179,29 @@ class _Cell(torch.autograd.Function):
         return replayed.cell(x, u, lam, cell)
 
     @staticmethod
-    @once_differentiable  # type: ignore[untyped-decorator,unused-ignore]
     def backward(  # type: ignore[override,unused-ignore]
         ctx: Any, *grads: torch.Tensor
     ) -> tuple[torch.Tensor | None, ...]:
         saved = ctx.saved_tensors
         inputs = [t for t in saved if t.requires_grad]
+        second = torch.is_grad_enabled()  # autograd enables it in a backward under create_graph
         with torch.enable_grad():  # type: ignore[no-untyped-call,unused-ignore]
             outs = ctx.replayed.cell(*saved, ctx.cell)
+            if second:
+                # The cotangents as grad_outputs: the sum below would differentiate through
+                # them too, and their graph reaches back through this cell's own node, which
+                # re-enters the earlier cells' backward one inside another.
+                pairs = [(o, g) for o, g in zip(outs, grads, strict=True) if o.requires_grad]
+                found = list(
+                    torch.autograd.grad(
+                        [o for o, _ in pairs],
+                        inputs,
+                        grad_outputs=[g for _, g in pairs],
+                        allow_unused=True,
+                        create_graph=True,
+                    )
+                )
+                return _Cell._placed(found, saved)
             # Re Σ conj(g)·o has g for o's cotangent, as in `_split._Rebuilt` (no grad_outputs:
             # their first call imports sympy). Some input needs grad, or this backward wouldn't
             # run, and the cell's state depends on x and u, so its output needs grad too.
@@ -197,6 +213,14 @@ class _Cell(torch.autograd.Function):
                 ]
             ).sum()
         found = list(torch.autograd.grad(loss, inputs, allow_unused=True))
+        return _Cell._placed(found, saved)
+
+    @staticmethod
+    def _placed(
+        found: list[torch.Tensor], saved: tuple[torch.Tensor, ...]
+    ) -> tuple[torch.Tensor | None, ...]:
+        """The gradients of the inputs that need one, in the inputs' places (None elsewhere),
+        then None for `replayed` and `cell`."""
         found.reverse()
         out = [found.pop() if t.requires_grad else None for t in saved]
         return *out, None, None
