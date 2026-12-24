@@ -3,12 +3,14 @@ torch path (backend="torch-kron"), the reference: the forward rho(T) within 1e-1
 the gradients (Ω, φ, Δ and ψ₀, through a loss that reads every entry of rho) within 1e-10
 relative to the largest entry. These thresholds were set before the first run (rust step 1,
 phase B brief). Covered: no channel, T1 alone, dephasing alone, both, losses; shared and per-row
-positions; batch 2; N = 1 to 6, and 7 to 11 for the engine's tiled path; bitwise equality at 1
-and 4 threads; the portable kernels against the CPU's; the refusals at the boundary. The dense
-Lindblad reference checks the same engine in `test_density.py` (backend "auto" is rust)."""
+positions; batch 2; N = 1 to 6, and 7 to 11 for the engine's tiled path (12 opted in); bitwise
+equality at 1 and 4 threads; the portable kernels against the CPU's; the refusals at the
+boundary. The dense Lindblad reference checks the same engine in `test_density.py` (backend
+"auto" is rust)."""
 
 import dataclasses
 import math
+import os
 from collections.abc import Callable
 from typing import Any
 
@@ -18,7 +20,7 @@ import torch
 
 from cosmiq import _rs
 from cosmiq.devices import get
-from cosmiq.emulator import _density, _engine
+from cosmiq.emulator import _density, _engine, _rust_density
 from cosmiq.emulator._contracts import Channels, EngineOptions, Problem
 
 F64, C128, I64 = torch.float64, torch.complex128, torch.int64
@@ -86,15 +88,24 @@ def forward(p: Problem, backend: str, n_sub: int = 2) -> torch.Tensor:
     return evolution.state
 
 
-def gradients(p: Problem, backend: str, n_sub: int = 2) -> list[torch.Tensor]:
-    """The cotangents of Ω, φ, Δ and ψ₀ of Re Σ W·rho(T), W random: every entry of rho counts."""
+def gradients(
+    p: Problem,
+    backend: str,
+    n_sub: int = 2,
+    options: EngineOptions | None = None,
+    runs: list[Any] | None = None,
+) -> list[torch.Tensor]:
+    """The cotangents of Ω, φ, Δ and ψ₀ of Re Σ W·rho(T), W random: every entry of rho counts.
+    `options` in place of `fixed(backend, n_sub)`; `runs` gets the evolution."""
     assert p.initial is not None
     inputs = [t.detach().clone().requires_grad_(True) for t in (p.omega, p.phase, p.detuning)]
     inputs.append(p.initial.detach().clone().requires_grad_(True))
     q = dataclasses.replace(
         p, omega=inputs[0], phase=inputs[1], detuning=inputs[2], initial=inputs[3]
     )
-    evolution = _engine.evolve(q, fixed(backend, n_sub))
+    evolution = _engine.evolve(q, options or fixed(backend, n_sub))
+    if runs is not None:
+        runs.append(evolution)
     w = torch.randn(evolution.state.shape, generator=torch.Generator().manual_seed(9), dtype=C128)
     (evolution.state * w).real.sum().backward()  # type: ignore[no-untyped-call]
     expected = "adjoint" if backend == "auto" else "autograd"
@@ -130,6 +141,19 @@ def test_forward_matches_torch_on_tiles(atoms: int, kind: str) -> None:
     assert error <= FORWARD, error
 
 
+@pytest.mark.skipif(
+    os.environ.get("COSMIQ_EXIT_M") != "1",
+    reason="density_matrix at N = 12 (rho is 256 MiB a row, torch-kron's path several times"
+    " that): opt in with COSMIQ_EXIT_M=1, which the gate box sets",
+)
+def test_forward_matches_torch_at_twelve_atoms() -> None:
+    """`MAX_ATOMS` (12): one row, one cell, n_sub 1, both channels: two tile groups of the
+    24-bit state, against torch-kron within FORWARD."""
+    p = problem(12, 1, "both", batch=1, seed=12)
+    error = float((forward(p, "auto", 1) - forward(p, "torch-kron", 1)).abs().max())
+    assert error <= FORWARD, error
+
+
 def test_mixed_rates_match_torch() -> None:
     """Atoms with no channel, only relaxation, only dephasing and both, side by side."""
     p = problem(4, 3, "none", seed=12)
@@ -138,6 +162,21 @@ def test_mixed_rates_match_torch() -> None:
     p = dataclasses.replace(p, channels=Channels(relax, dephase))
     error = float((forward(p, "auto") - forward(p, "torch-kron")).abs().max())
     assert error <= FORWARD, error
+    worst = relative(gradients(p, "auto"), gradients(p, "torch-kron"))
+    assert worst <= GRADIENT, worst
+
+
+@pytest.mark.parametrize("relax", [33.0, 40.0])
+def test_strong_channels_either_side_of_the_reversal_bound(relax: float) -> None:
+    """The adjoint runs rho back over a cell while its inverse channels grow no entry by more
+    than 16 (`GROWTH` in dm.rs), and recomputes the cell above that. N = 2, dt 0.02, n_sub 2,
+    Γ₁ per atom 33 (a growth of e^{4·33·0.02} ≈ 14: run back) and 40 (≈ 25: recomputed): the
+    gradient within GRADIENT of torch's either way."""
+    p = problem(2, 3, "none", seed=13)
+    assert not _rust_density.recomputes(p)
+    rates = Channels(torch.full((2,), relax, dtype=F64), torch.zeros(2, dtype=F64))
+    p = dataclasses.replace(p, channels=rates)
+    assert _rust_density.recomputes(p) == (relax > 33.0)
     worst = relative(gradients(p, "auto"), gradients(p, "torch-kron"))
     assert worst <= GRADIENT, worst
 
@@ -241,6 +280,51 @@ def test_scalar_kernels_match(monkeypatch: pytest.MonkeyPatch) -> None:
         assert relative(g1, g0) <= GRADIENT
 
 
+def test_gradient_run_reuses_its_last_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Under error control, a gradient run's probes keep the adjoint's checkpoints, and when the
+    chosen n_sub is the last probe's, that probe is the run (no forward of its own): rho(T) and
+    every gradient bitwise those of a run with that n_sub given, which runs its own forward."""
+    p = problem(3, 3, "loss", seed=6)
+    calls: list[int] = []
+    real = _rs.dm_forward
+
+    def counted(*args: Any) -> None:
+        calls.append(int(args[5]))  # n_sub
+        real(*args)
+
+    monkeypatch.setattr(_rs, "dm_forward", counted)
+    auto = EngineOptions(method="density_matrix", backend="auto")
+    runs: list[Any] = []
+    controlled = gradients(p, "auto", options=auto, runs=runs)
+    probes = [probe.n for probe in runs[0].info.probes]
+    assert probes[-1] == runs[0].info.n_sub
+    assert calls == probes
+    calls.clear()
+    given = gradients(p, "auto", probes[-1], runs=runs)
+    assert calls == [probes[-1]]
+    for a, b in zip([*controlled, runs[0].state], [*given, runs[1].state], strict=True):
+        assert torch.equal(a, b)
+
+
+def test_tracked_after_a_probe_at_another_n_sub() -> None:
+    """A probe kept at another n_sub than the run's: the run makes its own forward (in the
+    probe's buffer), the same bits as without the probe."""
+    p = problem(2, 2, "both", seed=3)
+    omega = p.omega.detach().clone().requires_grad_(True)
+    q = dataclasses.replace(p, omega=omega)
+    probed = _density.Density(q, "rust", grad=True)
+    probed.run(3)
+    assert probed.kept is not None
+    assert probed.kept[0] == 3
+    got = probed.tracked(2)
+    assert probed.kept is None
+    want = _density.Density(q, "rust").tracked(2)
+    assert torch.equal(got, want)
+    (g,) = torch.autograd.grad(got.real.sum(), [omega])
+    (h,) = torch.autograd.grad(want.real.sum(), [omega])
+    assert torch.equal(g, h)
+
+
 def test_no_loss_rows_lose_nothing() -> None:
     """Losses of -1 everywhere are no losses (the Problem refuses other values outside the
     cells; the engine takes any value but a cell's index as none)."""
@@ -279,7 +363,7 @@ def _call(**over: Any) -> None:
         "relax": np.full(n, 0.5),
         "dephase": np.zeros(n),
         "loss": np.full(rows * n, -1, dtype=np.int64),
-        "keep": np.zeros(cells * rows * d, dtype=np.complex128),
+        "keep": np.zeros((cells + 1) * rows * d, dtype=np.complex128),
     }
     args.update(over)
     _rs.dm_forward(**args)
@@ -323,7 +407,7 @@ def test_backward_boundary() -> None:
     u[..., 0, 0] = u[..., 1, 1] = 1.0
     rest = (rows, n, u.reshape(-1), cells, 1, 0.01, np.zeros(1), 1, np.zeros(1), np.zeros(1), None)
     lam = np.ones(4, dtype=np.complex128)
-    keep = np.zeros(4, dtype=np.complex128)
+    keep = np.zeros(8, dtype=np.complex128)  # (cells + 1) rows of D²
     grad_u = np.zeros(8, dtype=np.complex128)
     _rs.dm_backward(lam, grad_u, *rest, keep)
     with pytest.raises(ValueError, match="lam has"):
@@ -331,4 +415,4 @@ def test_backward_boundary() -> None:
     with pytest.raises(ValueError, match="grad_u has"):
         _rs.dm_backward(lam, grad_u[:7], *rest, keep)
     with pytest.raises(ValueError, match="keep has"):
-        _rs.dm_backward(lam, grad_u, *rest, keep[:3])
+        _rs.dm_backward(lam, grad_u, *rest, keep[:4])

@@ -152,7 +152,7 @@ def evolve(
             info = _info("dense", _rust.NAME if native else None, C128, start, device, notes)
             return _noted(Evolution(state, info), note)
         if options.method == "dense":
-            _fits(problem, "dense", "", torch.complex128, grad, budget.limit)
+            _fits(problem, "dense", _dense_backend(problem, options), C128, grad, budget.limit)
             if dtype != torch.complex128:
                 notes.append("dense always runs in complex128")
             native = _rust_dense.chosen(problem, options.backend)
@@ -193,8 +193,15 @@ def _routed(
         and options.backend == "auto"
         and options.precision != "single"
         and options.n_sub is None
-        and _need(problem, "dense", "", torch.complex128, grad) <= limit
+        and _need(problem, "dense", _dense_backend(problem, options), torch.complex128, grad)
+        <= limit
     )
+
+
+def _dense_backend(problem: Problem, options: EngineOptions) -> str:
+    """The memory model's backend for `dense`: "rust" when the engine runs it (its own count,
+    `_memory.native_dense`), else torch's."""
+    return _rust.NAME if _rust_dense.chosen(problem, options.backend) else ""
 
 
 def repeat(options: EngineOptions, info: EngineInfo) -> EngineOptions:
@@ -253,6 +260,8 @@ def memory_estimate(
     elif method == "auto":
         method = "split"
     backend = "torch-ref" if options.backend == "torch-ref" else "torch-kron"
+    if method == "density_matrix" and _rust.chosen(options.backend, device, torch.complex128):
+        backend = _rust.NAME  # the engine's own count (`_memory.native_density`)
     schemes = (_split.STRANG, _split.FOURTH)
     if requires_grad and options.gradient == "trajectory":
         # The record pass (a forward) and then its replay under autograd: the larger.
@@ -325,7 +334,7 @@ def _evolve_density(
         notes.append("precision auto: complex128 (density_matrix runs in complex128 only)")
     _reset_peak(device)
     _fits(problem, "density_matrix", name, C128, grad, budget.limit)
-    density = _density.Density(problem, name)
+    density = _density.Density(problem, name, grad=grad)
     error, seconds, runs, re_estimated = None, 0.0, [], False
     if options.n_sub is not None:
         n_sub = options.n_sub
@@ -947,6 +956,9 @@ def _need(
     scheme: _split.Scheme = _split.STRANG,
     n_sub: int | None = None,
 ) -> int:
+    from cosmiq.emulator import _rust_density
+
+    native = method == "density_matrix" and backend == _rust.NAME
     return _memory.estimate(
         problem.n_atoms,
         problem.batch_size,
@@ -959,6 +971,7 @@ def _need(
         n_steps=n_sub,
         phase_arrays=len(scheme.phase_weights),
         rotation_weights=len(scheme.rotation_weights),
+        recompute=not native or _rust_density.recomputes(problem),
     )
 
 

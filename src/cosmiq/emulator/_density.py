@@ -32,16 +32,17 @@ flattened rho), with the rounding term of 2N atoms. The trace norm is checked in
 
 **Gradients** (N ≤ `GRADIENT_ATOMS`): Ω, φ and Δ (through uᵢ) and ψ₀ (through
 rho₀ = |ψ₀⟩⟨ψ₀|) are differentiable. On `rust` (`_rust_density`), the engine's adjoint: rho kept
-at each cell's start, the cell recomputed from it, and the exact adjoint of each step
-(`gradient_mode` "adjoint"; a second-order gradient takes the torch path). On torch-kron and
-torch-ref, plain autograd through the same steps, written out of place, each cell under
-`torch.utils.checkpoint` (its input rho kept, its steps recomputed in the backward pass;
-"autograd").
+at each cell's start and rho(T), rho run back over each cell beside the exact adjoint of each
+step (`gradient_mode` "adjoint"; a second-order gradient takes the torch path); the error
+control's probes keep those checkpoints, so the run at the chosen n_sub isn't repeated. On
+torch-kron and torch-ref, plain autograd through the same steps, written out of place, each
+cell under `torch.utils.checkpoint` (its input rho kept, its steps recomputed in the backward
+pass; "autograd").
 """
 
 import math
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import torch
 
@@ -49,6 +50,9 @@ from cosmiq._errors import STRICT, Accepted, FormatError, Gate, refuse
 from cosmiq.emulator import _kron, _split
 from cosmiq.emulator._contracts import EngineInfo, EngineOptions, Problem
 from cosmiq.emulator._hamiltonian import interaction_diagonal, phase_factor
+
+if TYPE_CHECKING:
+    from cosmiq.emulator._rust_density import Kept
 
 MAX_ATOMS = 12
 """The most atoms a forward run takes: rho is 268 MB a row at 12 (contracts §A1)."""
@@ -279,7 +283,7 @@ class Density:
     """One problem's rho evolution at any n_sub: forward in place (`run`), or with autograd
     (`tracked`)."""
 
-    def __init__(self, problem: Problem, backend: str) -> None:
+    def __init__(self, problem: Problem, backend: str, *, grad: bool = False) -> None:
         self.problem = problem
         self.atoms = atoms = problem.n_atoms
         self.backend: _split.Backend = (
@@ -292,6 +296,12 @@ class Density:
         torch-kron's operands serve a second-order gradient's autograd path."""
         self.gradient_mode = "adjoint" if self.native else "autograd"
         """What a backward pass through `tracked` runs (`mark`)."""
+        self.keeps = grad and self.native
+        """A gradient run on `rust`: each `run` (an error-control probe) keeps the adjoint's
+        checkpoints, in one buffer, so that `tracked` at the last probe's n_sub reuses that run
+        instead of repeating it."""
+        self.kept: Kept | None = None
+        """The last probe's (n_sub, rho(T), checkpoints), when `keeps`."""
         self.v = interaction_diagonal(problem.positions, problem.c6)
         """[P, D] float64: V per row of positions."""
         channels = problem.channels
@@ -367,6 +377,12 @@ class Density:
             if self.native:
                 from cosmiq.emulator import _rust_density
 
+                if self.keeps:
+                    keep = None if self.kept is None else self.kept[2]
+                    self.kept = None  # the last probe's rho(T), before this one's
+                    kept = _rust_density.forward_kept(self, self.initial(), u, n_sub, tau, keep)
+                    self.kept = kept
+                    return kept[1]
                 return _rust_density.forward(self, self.initial(), u, n_sub, tau)
             pair = self.channels(n_sub)
             rho = self.initial()
@@ -414,7 +430,8 @@ class Density:
         if self.native:
             from cosmiq.emulator import _rust_density
 
-            return _rust_density.evolve(self, u, rho, n_sub, tau)
+            kept, self.kept = self.kept, None
+            return _rust_density.evolve(self, u, rho, n_sub, tau, kept)
         return self.autograd(u, rho, n_sub)
 
     def autograd(self, u: torch.Tensor, rho: torch.Tensor, n_sub: int) -> torch.Tensor:

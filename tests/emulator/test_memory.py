@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+from typing import Any
 
 import pytest
 import torch
@@ -576,6 +577,7 @@ DENSE_PROBE = r"""
 import gc, json, os, sys, tempfile
 import torch
 from torch.profiler import ProfilerActivity, profile
+from cosmiq import _rs
 from cosmiq.emulator import _dense, _engine, _memory
 from cosmiq.emulator._contracts import EngineOptions, Problem
 
@@ -615,8 +617,11 @@ def run(p):
 run(problem(2, 3, 1, True))
 gc.collect()
 p = problem(cfg["atoms"], cfg["cells"], cfg["batch"], cfg["shared"])
+_rs.heap_reset()
+heap0 = _rs.heap()[0]
 with profile(activities=[ProfilerActivity.CPU], profile_memory=True) as prof:
     evolution = run(p)
+heap = _rs.heap()[1] - heap0
 with tempfile.TemporaryDirectory() as folder:
     path = os.path.join(folder, "trace.json")
     prof.export_chrome_trace(path)
@@ -627,11 +632,15 @@ live = top = 0
 for record in records:
     live += record["args"]["Bytes"]
     top = max(top, live)
-need = _engine._need(p, "dense", "", torch.complex128, grad)
+backend = "rust" if evolution.info.backend == "rust" else ""
+need = _engine._need(p, "dense", backend, torch.complex128, grad)
 print(json.dumps({
-    "measured": top,
+    "tensors": top,
+    "heap": heap,
+    "measured": top + heap,
     "estimate": need - _memory.OVERHEAD,
     "method": evolution.info.method,
+    "backend": evolution.info.backend,
     "chunk": _dense.chunk_cells(cfg["atoms"], cfg["batch"], grad),
     "torch": torch.__version__,
 }))
@@ -661,7 +670,16 @@ DENSE_PEAKS = [
     dense_config(atoms=8, batch=1, cells=70),
     dense_config(atoms=8, batch=1, cells=10, grad=True),
     dense_config(atoms=8, batch=2, cells=12, grad=True, chunk=4 * 3 * 2 * (16 << 16)),
+    # rust step 2: the engine's own count at N = 6 (its MAX_ATOMS), one chunk and several
+    dense_config(atoms=6, batch=1, cells=40),
+    dense_config(atoms=6, batch=2, cells=40, grad=True),
+    dense_config(atoms=6, batch=4, cells=200, grad=True, shared=False),
+    dense_config(atoms=5, batch=8, cells=300),
 ]
+NATIVE_DENSE_MARGIN = 3.0
+"""On rust at N = 5 and 6, dense's estimate is at most this many times the measured peak (set
+before the first run, rust step 2): its chunk buffers count `_rust_dense.cell_bytes`, the QL
+rotations' typical count."""
 DENSE_PEAKS_N10 = [  # one cell is 16 MiB: four cells a chunk, one with a gradient
     dense_config(atoms=10, batch=1, cells=5, dt=0.001),
     dense_config(atoms=10, batch=1, cells=2, dt=0.001, grad=True),
@@ -694,6 +712,9 @@ def dense_peaks(configs: list[dict[str, object]]) -> None:
     for cfg, result in zip(configs, results, strict=True):
         assert result["method"] == "dense", (cfg, result)
         assert result["measured"] <= result["estimate"], (cfg, result)
+        assert (result["backend"] == "rust") == (cfg["atoms"] <= 6), (cfg, result)  # type: ignore[operator]
+        if cfg["atoms"] in (5, 6):
+            assert result["estimate"] <= NATIVE_DENSE_MARGIN * result["measured"], (cfg, result)
 
 
 def test_the_dense_estimate_bounds_the_measured_peak() -> None:
@@ -707,3 +728,238 @@ def test_the_dense_estimate_bounds_the_measured_peak() -> None:
 )
 def test_the_dense_estimate_bounds_the_measured_peak_at_ten_atoms() -> None:
     dense_peaks(DENSE_PEAKS_N10)
+
+
+# --- rust step 2: density_matrix's measured peak on rust and on torch-kron ---------------------
+
+# As PROBE, in a fresh interpreter: the profiler's tensor peak over the run and its backward,
+# plus the engine's own heap at its peak (`_rs.heap`, the crate's counting allocator), against
+# the run's own estimate (`_engine._need` at its n_sub). Their sum bounds the run's combined
+# peak from above.
+DM_PROBE = r"""
+import gc, json, os, sys, tempfile
+import torch
+from torch.profiler import ProfilerActivity, profile
+from cosmiq import _rs
+from cosmiq.emulator import _engine, _memory
+from cosmiq.emulator._contracts import Channels, EngineOptions, Problem
+
+cfg = json.loads(sys.argv[1])
+torch.set_num_threads(cfg["threads"])
+F64 = torch.float64
+grad = cfg["grad"]
+
+
+def problem(atoms, cells, batch, shared, loss):
+    g = torch.Generator().manual_seed(0)
+    rows = 1 if shared else batch
+    grid = torch.stack([7.0 * torch.arange(atoms, dtype=F64), torch.zeros(atoms, dtype=F64)], 1)
+    lost = None
+    if loss:
+        lost = torch.full((batch, atoms), -1, dtype=torch.int64)
+        lost[:, 0] = cells // 2
+    rates = torch.full((atoms,), cfg["relax"], dtype=F64), torch.full((atoms,), 0.3, dtype=F64)
+    return Problem(
+        dt=0.01,
+        omega=(10 * torch.rand(batch, cells, atoms, generator=g, dtype=F64)).requires_grad_(grad),
+        phase=torch.zeros(batch, cells, dtype=F64),
+        detuning=10 * torch.rand(batch, cells, atoms, generator=g, dtype=F64) - 5,
+        positions=grid[None] + 0.05 * torch.randn(rows, atoms, 2, generator=g, dtype=F64),
+        c6=5420158.53,
+        channels=Channels(*rates, lost),
+    )
+
+
+options = EngineOptions(method="density_matrix", backend=cfg["backend"])
+
+
+def run(p):
+    evolution = _engine.evolve(p, options)
+    loss = (evolution.state.abs() ** 2 * torch.arange(evolution.state.shape[1])).sum()
+    if grad:
+        loss.backward()
+    return evolution
+
+
+run(problem(2, 3, 1, True, False))
+gc.collect()
+p = problem(cfg["atoms"], cfg["cells"], cfg["batch"], cfg["shared"], cfg["loss"])
+_rs.heap_reset()
+heap0 = _rs.heap()[0]
+with profile(activities=[ProfilerActivity.CPU], profile_memory=True) as prof:
+    evolution = run(p)
+heap = _rs.heap()[1] - heap0
+with tempfile.TemporaryDirectory() as folder:
+    path = os.path.join(folder, "trace.json")
+    prof.export_chrome_trace(path)
+    with open(path) as f:
+        events = json.load(f)["traceEvents"]
+records = sorted((e for e in events if e.get("name") == "[memory]"), key=lambda e: e["ts"])
+live = top = 0
+for record in records:
+    live += record["args"]["Bytes"]
+    top = max(top, live)
+info = evolution.info
+need = _engine._need(p, "density_matrix", info.backend, torch.complex128, grad, n_sub=info.n_sub)
+front = _engine.memory_estimate(
+    cfg["atoms"],
+    cfg["batch"],
+    shared_positions=cfg["shared"],
+    requires_grad=grad,
+    options=options,
+    device=torch.device("cpu"),
+    n_cells=cfg["cells"],
+)
+print(json.dumps({
+    "tensors": top,
+    "heap": heap,
+    "measured": top + heap,
+    "estimate": need - _memory.OVERHEAD,
+    "front": front - _memory.OVERHEAD,
+    "backend": info.backend,
+    "n_sub": info.n_sub,
+    "torch": torch.__version__,
+}))
+"""
+
+NATIVE_MARGIN = 2.0
+"""On rust, from N = 8 (where rho's rows outweigh the fixed terms), the estimate is at most this
+many times the measured peak: set before the first run (rust step 2), so that chunking gains
+from it while it counts a recomputed cell's states for every row running, loss or not."""
+
+
+def dm_config(**kw: object) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "atoms": 8,
+        "batch": 2,
+        "cells": 3,
+        "shared": True,
+        "grad": True,
+        "loss": True,
+        "backend": "auto",
+        "threads": 1,
+        "relax": 0.5,
+    }
+    return {**base, **kw}
+
+
+DM_PEAKS = [
+    dm_config(atoms=4, batch=1, cells=6, grad=False, loss=False),
+    dm_config(atoms=4, batch=3, cells=6),
+    dm_config(atoms=6, batch=2, cells=4, loss=False, shared=False),
+    dm_config(),
+    dm_config(batch=1, grad=False),
+    dm_config(loss=False),
+    dm_config(batch=3, threads=4),
+    dm_config(atoms=9, batch=1, cells=2),  # rows one at a time (D² > 2^16), passes on threads
+    dm_config(relax=40.0),  # channels too strong to run back: every cell recomputed
+    dm_config(atoms=4, batch=3, cells=6, backend="torch-kron"),
+    dm_config(atoms=6, batch=2, cells=4, backend="torch-kron", loss=False),
+    dm_config(atoms=4, batch=1, cells=6, backend="torch-kron", grad=False),
+]
+
+
+def dm_peaks(configs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    results: list[dict[str, Any]] = []
+    for first in range(0, len(configs), PARALLEL):
+        procs = [
+            subprocess.Popen(  # noqa: S603 (our own interpreter and code)
+                [sys.executable, "-c", DM_PROBE, json.dumps(cfg)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env={**os.environ, "OMP_NUM_THREADS": str(cfg["threads"])},
+            )
+            for cfg in configs[first : first + PARALLEL]
+        ]
+        for proc in procs:
+            out, err = proc.communicate(timeout=1800)
+            assert proc.returncode == 0, err
+            results.append(json.loads(out.strip().splitlines()[-1]))
+    path = os.environ.get("COSMIQ_DM_PEAKS_OUT")
+    if path:  # the box run's evidence, unrounded
+        with open(path, "a", encoding="utf-8") as sink:
+            for cfg, result in zip(configs, results, strict=True):
+                sink.write(json.dumps({"probe": "density_matrix", "cfg": cfg, **result}) + "\n")
+    return results
+
+
+def test_the_density_estimates_bound_the_measured_peak() -> None:
+    """Each run's estimate bounds its measured peak (tensors and the engine's heap), on rust at
+    N = 4 to 9, batch 1 to 3, with and without a gradient and losses, at 1 and 4 threads, with
+    cells run back or recomputed, and on torch-kron; on rust from N = 8 within `NATIVE_MARGIN`
+    of it."""
+    for cfg, result in zip(DM_PEAKS, dm_peaks(DM_PEAKS), strict=True):
+        assert result["backend"] == ("rust" if cfg["backend"] == "auto" else cfg["backend"])
+        assert result["measured"] <= result["estimate"], (cfg, result)
+        if result["backend"] == "rust" and cfg["atoms"] >= 8:
+            assert result["estimate"] <= NATIVE_MARGIN * result["measured"], (cfg, result)
+
+
+def test_the_engine_counts_its_heap() -> None:
+    """`_rs.heap`: what the crate holds now and its peak since `heap_reset`, which an adjoint
+    call's work state (one rho row, 16·D² bytes) raises."""
+    import numpy as np
+
+    from cosmiq import _rs
+
+    _rs.heap_reset()
+    now, peak = _rs.heap()
+    assert peak == now
+    n = 2
+    d = 1 << (2 * n)
+    u = np.zeros((1, 1, 2 * n, 2, 2), dtype=np.complex128)
+    u[..., 0, 0] = u[..., 1, 1] = 1.0
+    zeros = np.zeros(n)
+    lam = np.ones(d, dtype=np.complex128)
+    keep = np.zeros(2 * d, dtype=np.complex128)
+    rest = (1, n, u.reshape(-1), 1, 1, 0.01, np.zeros(n * n), 1, zeros, zeros, None, keep)
+    _rs.dm_backward(lam, None, *rest)
+    assert _rs.heap()[1] - now >= 16 * d
+
+
+@pytest.mark.parametrize("recompute", [False, True])
+def test_the_native_density_terms(recompute: bool) -> None:
+    """`_memory.native_density` with a gradient: the checkpoints and `NATIVE_ARRAYS` rows, the
+    engine's tables, and per row running its work state (and a recomputed cell's n_sub - 1
+    states) and one layer's sums; rows run two at once at N = 8 (B = 2, 4 threads), one at a
+    time at N = 9 (D² > 2^16)."""
+    m, table = 16 << 16, 16 << 10
+    sums = 64 * 16 * ((1 << 8) + (1 << 4) + 1)
+    per_cell = 10 * 2 * 16 * _memory.U_BYTES[1] + 10 * 2 * 8 * _memory.INPUT_BYTES[1]
+    piece = _memory.PIECE_BYTES[1] * 2 * 8 * 10
+    work = (3 if recompute else 1) * m
+    heap = (5 * 2 + 4) * table + 2 * (work + sums)
+    want = 11 * 2 * m + _memory.NATIVE_ARRAYS[1] * 2 * m + heap + per_cell + piece
+    got = _memory.native_density(
+        8, 2, requires_grad=True, n_cells=10, n_sub=3, threads=4, recompute=recompute
+    )
+    assert got == want
+    nine = _memory.native_density(
+        9, 2, requires_grad=True, n_cells=10, n_sub=3, threads=4, recompute=recompute
+    )
+    m9, sums9 = 16 << 18, 64 * 18 * ((1 << 10) + (1 << 6) + 1)
+    heap9 = (5 + 4) * table + (3 if recompute else 1) * m9 + sums9
+    per_cell9 = 10 * 2 * 18 * _memory.U_BYTES[1] + 10 * 2 * 9 * _memory.INPUT_BYTES[1]
+    piece9 = _memory.PIECE_BYTES[1] * 2 * 9 * 10
+    assert nine == 11 * 2 * m9 + _memory.NATIVE_ARRAYS[1] * 2 * m9 + heap9 + per_cell9 + piece9
+
+
+@pytest.mark.parametrize("grad", [False, True])
+def test_the_native_dense_terms(grad: bool) -> None:
+    """`_memory.native_dense`: three states, with a gradient every cell's input and two more;
+    a chunk's buffers; a row's work and a growing rotation vector per thread. At N = 6, B = 2,
+    40 cells, 4 threads."""
+    from cosmiq.emulator import _rust_dense
+
+    size, state = 64, 2 * 64 * 16
+    cells = min(40, _rust_dense.chunk_cells(6, 2))
+    eig = 76 * size * size + 32 * size + _memory.DENSE_PIECE_BYTES
+    back = eig + 16 * size * size + 96 * size + 16 * 13 * size if grad else eig
+    work = 32 * size * size + 112 * size if grad else 16 * size
+    kept = 42 * state if grad else 0
+    want = 3 * state + kept + cells * 2 * back + 4 * (work + 32 * size * size)
+    assert _memory.native_dense(6, 2, grad, 40, threads=4) == want
+    assert _memory.native_dense(6, 2, grad, None, threads=4) >= _memory.native_dense(
+        6, 2, grad, 1, threads=4
+    )

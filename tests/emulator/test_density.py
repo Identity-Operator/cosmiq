@@ -789,13 +789,21 @@ def test_the_density_term() -> None:
         options=options(precision="auto"),
         device=torch.device("cpu"),
     )
-    assert front == _memory.OVERHEAD + forward + piece
-    # The budget refuses: forward, and a gradient run's own n_sub.
+    # backend="auto" on the CPU is rust: the engine's own count (rust step 2), below torch's
+    native = _memory.native_density(4, 2, requires_grad=False)
+    threads = torch.get_num_threads()
+    tables = (5 * min(2, threads) + threads) * (16 << 8)
+    assert native == 2 * _memory.NATIVE_ARRAYS[0] * m + tables + piece
+    assert front == _memory.OVERHEAD + native < _memory.OVERHEAD + forward + piece
+    # The budget refuses: forward, and a gradient run's own n_sub (torch-kron's), and on rust.
     with pytest.raises(MemoryError, match="density_matrix"):
         _engine.evolve(problem(4, 2), options(max_memory=1 << 20))
     leaf = problem(4, 2)
     leaf = dataclasses.replace(leaf, omega=leaf.omega.clone().requires_grad_(True))
     budget = _engine._need(leaf, "density_matrix", "torch-kron", C128, True) + 1
+    with pytest.raises(MemoryError):
+        _engine.evolve(leaf, options(max_memory=budget, n_sub=40, order=2, backend="torch-kron"))
+    budget = _engine._need(leaf, "density_matrix", "rust", C128, True) - 1
     with pytest.raises(MemoryError):
         _engine.evolve(leaf, options(max_memory=budget, n_sub=40, order=2))
 

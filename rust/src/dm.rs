@@ -26,12 +26,16 @@
 //! block (a transfer's tiled pairs go first, in tiles), so a substep is one pass up to N = 6 and
 //! two (four with relaxation) above.
 //!
-//! The adjoint keeps rho at each cell's start (the caller's buffer, in the call's layout),
-//! recomputes the cell from it keeping the state after each rotation layer, and runs the steps
-//! back on the cotangent λ: each diagonal's, transfer's and loss's adjoint, and for each rotation
+//! The adjoint keeps rho at each cell's end, before the cell's losses (the caller's buffer, in
+//! the call's layout), and runs each cell's steps back on the cotangent λ from there: the
+//! losses' adjoint first, then each diagonal's and transfer's adjoint, and for each rotation
 //! layer split's sweep on (conj(rho), λ) at its output, which undoes R(β) on both and reduces
-//! each gate's cotangent. The reductions are summed block by block in a fixed order, so the
-//! results don't depend on the thread count.
+//! each gate's cotangent. conj(rho) is run back beside λ, over one cell only (each cell's end is
+//! kept): each diagonal and transfer undone on it in λ's pass, R(β) by the sweep. When a cell's
+//! inverse channels could grow rounding by more than `GROWTH`, the forward keeps each cell's
+//! input instead, and the adjoint recomputes the cell from it, keeping the state after each
+//! rotation layer. The reductions are summed block by block in a fixed order, so the results
+//! don't depend on the thread count.
 
 use super::arr::{check, ro, rw};
 use super::{
@@ -48,6 +52,10 @@ use std::cell::UnsafeCell;
 const DK: usize = 12;
 /// Most bits of a tile group (even).
 const DG: usize = 8;
+/// The most a cell's inverse channels may scale a state's entries (`Chan::rev`): up to this, the
+/// adjoint runs conj(rho) back from the cell's end (rounding grows by at most this factor, over
+/// one cell); above it, the cell is recomputed from its start.
+const GROWTH: f64 = 16.0;
 
 // ------------------------------------------------------------------ layout
 
@@ -277,8 +285,9 @@ unsafe fn chunk_table<T: V>(dg: &Dg, h: usize, sep: &mut (Vec<f64>, Vec<f64>)) {
     }
 }
 
-/// Over the chunk [off, off + 2^kq): x *= diag (x *= conj(diag) with `cj`); with `pair`, also
-/// l *= conj(diag).
+/// Over the chunk [off, off + 2^kq): x *= diag (x *= conj(diag) with `cj`); with `pair` (and
+/// not `cj`), x *= diag/|diag|² instead (x *= diag when the diagonal has no channel, which is
+/// unitary) and l *= conj(diag): the diagonal undone on conj(rho) and its adjoint on λ.
 #[inline(always)]
 unsafe fn diag_chunk<T: V>(x: St, pair: Option<St>, cj: bool, dg: &Dg, off: usize) {
     let len = 1usize << dg.qd.kq;
@@ -295,14 +304,20 @@ unsafe fn diag_chunk<T: V>(x: St, pair: Option<St>, cj: bool, dg: &Dg, off: usiz
         let ei = pi.fma(ar, pr.mul(ai));
         let o = off + t;
         let (xr, xi) = x.ld::<T>(o);
-        if cj {
-            x.st(o, (ei.fma(xi, er.mul(xr)), ei.fnma(xr, er.mul(xi))));
-        } else {
-            x.st(o, (ei.fnma(xi, er.mul(xr)), ei.fma(xr, er.mul(xi))));
-        }
         if let Some(l) = pair {
             let (yr, yi) = l.ld::<T>(o);
             l.st(o, (ei.fma(yi, er.mul(yr)), ei.fnma(yr, er.mul(yi))));
+            let (gr, gi) = if dg.pairs.is_some() {
+                let s = ei.fma(ei, er.mul(er));
+                (er.div(s), ei.div(s))
+            } else {
+                (er, ei)
+            };
+            x.st(o, (gi.fnma(xi, gr.mul(xr)), gi.fma(xr, gr.mul(xi))));
+        } else if cj {
+            x.st(o, (ei.fma(xi, er.mul(xr)), ei.fnma(xr, er.mul(xi))));
+        } else {
+            x.st(o, (ei.fnma(xi, er.mul(xr)), ei.fma(xr, er.mul(xi))));
         }
         t += 4;
     }
@@ -439,6 +454,13 @@ enum Op<'a> {
     D(&'a Dg<'a>, bool),
     /// R(β) on the block's bits
     R(&'a [(f64, f64)]),
+    /// a diagonal, conjugated or not, on the other state given
+    DL(&'a Dg<'a>, bool, St),
+    /// a diagonal undone on this state, conj(rho), and its adjoint on the other, λ
+    /// (`diag_chunk`'s pair)
+    DP(&'a Dg<'a>, St),
+    /// transfers, adjoint or not, on the other state given
+    TL(&'a [f64], bool, St),
 }
 
 /// A tile's steps.
@@ -446,6 +468,7 @@ enum Op<'a> {
 enum TOp<'a> {
     T(&'a [f64], bool),
     R(&'a [(f64, f64)]),
+    TL(&'a [f64], bool, St),
 }
 
 #[inline(always)]
@@ -455,6 +478,9 @@ unsafe fn blk_ops<T: V>(x: St, ops: &[Op], off: usize, k: usize) {
             Op::T(w, adj) => trans_block::<T>(x, off, k, w, adj),
             Op::D(dg, cj) => diag_run::<T>(x, None, cj, dg, off, 1 << k),
             Op::R(rot) => super::block_rot::<T>(x, off, k, rot),
+            Op::DL(dg, cj, y) => diag_run::<T>(y, None, cj, dg, off, 1 << k),
+            Op::DP(dg, y) => diag_run::<T>(x, Some(y), false, dg, off, 1 << k),
+            Op::TL(w, adj, y) => trans_block::<T>(y, off, k, w, adj),
         }
     }
 }
@@ -465,12 +491,13 @@ unsafe fn tile_ops<T: V>(x: St, ops: &[TOp], base: usize, g: (usize, usize, usiz
         match *op {
             TOp::T(w, adj) => trans_tile::<T>(x, base, g, w, adj),
             TOp::R(rot) => tile_rot::<T>(x, base, g, rot),
+            TOp::TL(w, adj, y) => trans_tile::<T>(y, base, g, w, adj),
         }
     }
 }
 
-/// One block backward: a unitary diagonal undone on (conj(rho), λ) if given, then R(β) on the
-/// low bits with the reductions (split's `block_back`).
+/// One block backward: the block steps `pre` on (conj(rho), λ) (b's, and λ's through `Op::DL`
+/// and `Op::TL`), then R(β) on the low bits with the reductions (split's `block_back`).
 #[inline(always)]
 unsafe fn blk_back<T: V>(
     b: St,
@@ -479,13 +506,11 @@ unsafe fn blk_back<T: V>(
     k: usize,
     m: usize,
     rot: &[(f64, f64)],
-    dg: Option<&Dg>,
+    pre: &[Op],
     acc: Option<&mut [Acc]>,
 ) {
     let len = 1usize << k;
-    if let Some(dg) = dg {
-        diag_run::<T>(b, Some(l), false, dg, off, len);
-    }
+    blk_ops::<T>(b, pre, off, k);
     let want = acc.is_some();
     let (s0, s1) = lanes2_back::<T>(b, l, off, len, rot[0], rot[1], want);
     let mut acc = acc;
@@ -517,8 +542,7 @@ unsafe fn blk_back<T: V>(
 struct Kern {
     blk: unsafe fn(St, &[Op], usize, usize),
     tile: unsafe fn(St, &[TOp], usize, (usize, usize, usize)),
-    back_blk:
-        unsafe fn(St, St, usize, usize, usize, &[(f64, f64)], Option<&Dg>, Option<&mut [Acc]>),
+    back_blk: unsafe fn(St, St, usize, usize, usize, &[(f64, f64)], &[Op], Option<&mut [Acc]>),
     back_tile:
         unsafe fn(St, St, usize, (usize, usize, usize), usize, &[(f64, f64)], Option<&mut [Acc]>),
 }
@@ -528,7 +552,7 @@ struct Kern {
 macro_rules! dm_table {
     ($modname:ident, $t:ty $(, $feat:literal)?) => {
         mod $modname {
-            use super::{Acc, Dg, Kern, Op, St, TOp};
+            use super::{Acc, Kern, Op, St, TOp};
             $(#[target_feature(enable = $feat)])?
             unsafe fn blk(x: St, ops: &[Op], off: usize, k: usize) {
                 super::blk_ops::<$t>(x, ops, off, k)
@@ -538,8 +562,8 @@ macro_rules! dm_table {
                 super::tile_ops::<$t>(x, ops, base, g)
             }
             $(#[target_feature(enable = $feat)])?
-            unsafe fn back_blk(b: St, l: St, off: usize, k: usize, m: usize, rot: &[(f64, f64)], dg: Option<&Dg>, acc: Option<&mut [Acc]>) {
-                super::blk_back::<$t>(b, l, off, k, m, rot, dg, acc)
+            unsafe fn back_blk(b: St, l: St, off: usize, k: usize, m: usize, rot: &[(f64, f64)], pre: &[Op], acc: Option<&mut [Acc]>) {
+                super::blk_back::<$t>(b, l, off, k, m, rot, pre, acc)
             }
             $(#[target_feature(enable = $feat)])?
             unsafe fn back_tile(b: St, l: St, base: usize, g: (usize, usize, usize), m: usize, rot: &[(f64, f64)], acc: Option<&mut [Acc]>) {
@@ -586,26 +610,33 @@ unsafe fn tiles(kn: &Kern, x: St, sh: &Shape, ops: &[TOp], par: bool) {
     }
 }
 
-/// One rotation layer backward on (conj(rho), λ) at R(β)'s output, with the reductions: each
-/// block's and tile's sums are kept apart and added in index order, so the result is the same
-/// whether the blocks run on threads or not.
+/// One rotation layer backward on (conj(rho), λ) at R(β)'s output, with the reductions, after
+/// the block steps `pre` (`blk_back`): each block's and tile's sums are kept apart and added in
+/// index order, so the result is the same whether the blocks run on threads or not.
+#[allow(clippy::too_many_arguments)]
 unsafe fn layer_back(
     kn: &Kern,
     b: St,
     l: St,
     sh: &Shape,
     rot: &[(f64, f64)],
+    pre: &[Op],
     acc: Option<&mut [Acc]>,
     par: bool,
 ) {
     let (m, k) = (sh.m, sh.k);
     let d = 1usize << m;
     let want = acc.is_some();
+    if d == 1 << k {
+        // one block, no tiles: its sums straight into acc (the same with threads or without)
+        (kn.back_blk)(b, l, 0, k, m, rot, pre, acc);
+        return;
+    }
     let fresh = || vec![[C::default(); 4]; if want { m } else { 0 }];
     let blk = |i: usize| {
         let mut a = fresh();
         let r = if want { Some(a.as_mut_slice()) } else { None };
-        unsafe { (kn.back_blk)(b, l, i << k, k, m, rot, None, r) };
+        unsafe { (kn.back_blk)(b, l, i << k, k, m, rot, pre, r) };
         a
     };
     let nb = d >> k;
@@ -640,15 +671,23 @@ unsafe fn layer_back(
 
 /// What doesn't depend on the row: the channels' pair tables and transfer weights at τ/2
 /// (e: the cell's ends) and τ (i: between substeps), and θ = τ/2.
+///
+/// For running conj(rho) back (`rev`): the transfers' negated weights (T⁻¹: gg -= w·rr).
 struct Chan {
     theta: f64,
     pe: Option<Vec<[f64; 4]>>,
     pi: Option<Vec<[f64; 4]>>,
     we: Option<Vec<f64>>,
     wi: Option<Vec<f64>>,
+    we_neg: Option<Vec<f64>>,
+    wi_neg: Option<Vec<f64>>,
+    /// True when a cell's inverse channels scale no entry by more than `GROWTH`: over a cell
+    /// (n_sub·τ of channel time), Π_i e^{(Γ₁ + max(Γ₁, Γ₁/2 + Γ_φ))·n_sub·τ} (the diagonals'
+    /// 1/e and 1/c, and the transfers' 1 + w ≤ e^{Γ₁t})
+    rev: bool,
 }
 
-fn chan(n: usize, tau: f64, relax: &[f64], dephase: &[f64]) -> Chan {
+fn chan(n: usize, n_sub: usize, tau: f64, relax: &[f64], dephase: &[f64]) -> Chan {
     let any = relax.iter().chain(dephase).any(|&r| r > 0.0);
     let relaxes = relax.iter().any(|&r| r > 0.0);
     let at = |t: f64| -> (Option<Vec<[f64; 4]>>, Option<Vec<f64>>) {
@@ -665,8 +704,17 @@ fn chan(n: usize, tau: f64, relax: &[f64], dephase: &[f64]) -> Chan {
     };
     let (pe, we) = at(tau / 2.0);
     let (pi, wi) = at(tau);
+    let neg = |w: &Option<Vec<f64>>| w.as_ref().map(|v| v.iter().map(|x| -x).collect());
+    let rate: f64 = relax
+        .iter()
+        .zip(dephase)
+        .map(|(&r, &f)| r + r.max(r / 2.0 + f))
+        .sum();
     Chan {
         theta: 0.5 * tau,
+        we_neg: neg(&we),
+        wi_neg: neg(&wi),
+        rev: (rate * n_sub as f64 * tau).exp() <= GROWTH,
         pe,
         pi,
         we,
@@ -879,6 +927,15 @@ impl Run<'_> {
         w.as_deref().unwrap_or(&[])
     }
 
+    fn weights_neg(&self, inner: bool) -> &[f64] {
+        let w = if inner {
+            &self.ch.wi_neg
+        } else {
+            &self.ch.we_neg
+        };
+        w.as_deref().unwrap_or(&[])
+    }
+
     /// The steps forward on x, in place: block steps gathered into one pass until a rotation,
     /// a transfer (whose tiled pairs go first) or a loss; `on_r(k)` after the k-th rotation.
     unsafe fn exec(
@@ -976,7 +1033,7 @@ impl Run<'_> {
                     flush_ops(kn, l, sh, &mut ops, par);
                     rots -= 1;
                     let b = St(P(state(rots)));
-                    layer_back(kn, b, l, sh, &cl.rot, acc.as_deref_mut(), par);
+                    layer_back(kn, b, l, sh, &cl.rot, &[], acc.as_deref_mut(), par);
                 }
                 Ev::L(p) => {
                     flush_ops(kn, l, sh, &mut ops, par);
@@ -987,8 +1044,76 @@ impl Run<'_> {
         flush_ops(kn, l, sh, &mut ops, par);
     }
 
-    /// One row forward through every cell, in place; `keep`: each cell's input, in the call's
-    /// layout (pointer and stride).
+    /// The steps' adjoint on λ, in reverse, with conj(rho) (`b`, at the steps' end) run back
+    /// with it: each diagonal and transfer undone on b in λ's pass, each rotation's sweep on
+    /// (b, λ) with its reductions into `acc` (fused with the block steps before it). b's steps
+    /// before the cell's first rotation are skipped (it isn't read again). No losses (the caller
+    /// takes their adjoint first).
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn exec_rev(
+        &self,
+        cx: &Ctx,
+        cl: &Cell,
+        evs: &[Ev],
+        b: *mut f64,
+        lam: *mut f64,
+        mut acc: Option<&mut [Acc]>,
+        par: bool,
+    ) {
+        let (kn, sh) = (self.kn, &self.sh);
+        let (bs, l, tiled) = (St(P(b)), St(P(lam)), !sh.groups.is_empty());
+        let dgs: Vec<Option<Dg>> = evs
+            .iter()
+            .map(|e| match *e {
+                Ev::D(kind, f) => Some(self.dg(cx, cl, kind, f)),
+                _ => None,
+            })
+            .collect();
+        let mut ops: Vec<Op> = Vec::with_capacity(8);
+        let mut rots = evs.iter().filter(|e| matches!(e, Ev::R)).count();
+        for (e, dg) in evs.iter().zip(&dgs).rev() {
+            match *e {
+                Ev::D(..) => {
+                    if let Some(dg) = dg {
+                        ops.push(if rots > 0 {
+                            Op::DP(dg, l)
+                        } else {
+                            Op::DL(dg, true, l)
+                        });
+                    }
+                }
+                Ev::T(inner) => {
+                    let (w, wn) = (self.weights(inner), self.weights_neg(inner));
+                    flush_ops(kn, bs, sh, &mut ops, par);
+                    if tiled {
+                        let both = [TOp::T(wn, false), TOp::TL(w, true, l)];
+                        tiles(
+                            kn,
+                            bs,
+                            sh,
+                            if rots > 0 { &both[..] } else { &both[1..] },
+                            par,
+                        );
+                    }
+                    if rots > 0 {
+                        ops.push(Op::T(wn, false));
+                    }
+                    ops.push(Op::TL(w, true, l));
+                }
+                Ev::R => {
+                    rots -= 1;
+                    layer_back(kn, bs, l, sh, &cl.rot, &ops, acc.as_deref_mut(), par);
+                    ops.clear();
+                }
+                Ev::L(_) => unreachable!("a cell's losses are taken before it"),
+            }
+        }
+        flush_ops(kn, bs, sh, &mut ops, par);
+    }
+
+    /// One row forward through every cell, in place; `keep` (pointer and stride, in the call's
+    /// layout): with `Chan::rev`, slot c + 1 gets cell c's end before its losses (slot 0 isn't
+    /// written), else slot c gets cell c's input.
     unsafe fn forward_row(
         &self,
         cx: &Ctx,
@@ -1002,20 +1127,33 @@ impl Run<'_> {
         let (m, d) = (self.sh.m, 1usize << self.sh.m);
         let sw = swaps(self.n);
         relayout(x, m, &sw, false);
+        let rev = self.ch.rev;
         for c in 0..cells {
-            if let Some((k, stride)) = keep {
-                std::ptr::copy_nonoverlapping(x as *const C, k.add(c * stride), d);
-            }
             let cl = cell(self.n, u, c);
             let evs = self.events(c, cells, lost);
-            self.exec(cx, &cl, &evs, x, par, &mut |_| {});
+            let Some((k, stride)) = keep else {
+                self.exec(cx, &cl, &evs, x, par, &mut |_| {});
+                continue;
+            };
+            if rev {
+                // the cell's end before its losses, where its adjoint starts
+                let at = losses_at(&evs);
+                self.exec(cx, &cl, &evs[..at], x, par, &mut |_| {});
+                std::ptr::copy_nonoverlapping(x as *const C, k.add((c + 1) * stride), d);
+                self.exec(cx, &cl, &evs[at..], x, par, &mut |_| {});
+            } else {
+                std::ptr::copy_nonoverlapping(x as *const C, k.add(c * stride), d);
+                self.exec(cx, &cl, &evs, x, par, &mut |_| {});
+            }
         }
         relayout(x, m, &sw, true);
     }
 
     /// One row's adjoint: λ (the cotangent of rho(T)) becomes rho₀'s, in place; the row's
-    /// grad_u ([cells, 2N, 2, 2], `gu`) is written. Each cell is recomputed from its kept input,
-    /// keeping the state after each rotation (the last in the work buffer).
+    /// grad_u ([cells, 2N, 2, 2], `gu`) is written. With `Chan::rev`, each cell's losses'
+    /// adjoint, then the cell run back from its kept end with conj(rho) (`exec_rev`); else
+    /// every cell recomputed from its kept input, keeping the state after each rotation (the
+    /// last in the work buffer).
     unsafe fn backward_row(
         &self,
         cx: &Ctx,
@@ -1032,36 +1170,31 @@ impl Run<'_> {
         let sw = swaps(n);
         relayout(lam, m, &sw, false);
         let mut work = vec![0.0f64; 2 * d];
-        let mut store = vec![0.0f64; 2 * d * (n_sub - 1)];
-        let (x, sp) = (work.as_mut_ptr(), store.as_mut_ptr());
+        let mut store: Vec<f64> = vec![];
+        let x = work.as_mut_ptr();
         let mut acc = vec![[C::default(); 4]; m];
         for c in (0..cells).rev() {
-            std::ptr::copy_nonoverlapping(keep.0.add(c * keep.1), x as *mut C, d);
             let cl = cell(n, u, c);
             let evs = self.events(c, cells, lost);
-            let last = evs.iter().rposition(|e| matches!(e, Ev::R)).unwrap_or(0);
-            self.exec(cx, &cl, &evs[..=last], x, par, &mut |k| {
-                if k + 1 < n_sub {
-                    std::ptr::copy_nonoverlapping(x, sp.add(2 * d * k), 2 * d);
-                }
-            });
-            let mut state = |k: usize| {
-                if k + 1 < n_sub {
-                    std::ptr::copy_nonoverlapping(sp.add(2 * d * k), x, 2 * d);
-                }
-                for grp in 0..d / 4 {
-                    for e in 4..8 {
-                        *x.add(8 * grp + e) = -*x.add(8 * grp + e);
-                    }
-                }
-                x
-            };
             let a = if gu.is_some() {
                 Some(acc.as_mut_slice())
             } else {
                 None
             };
-            self.exec_back(cx, &cl, &evs, lam, &mut state, a, par);
+            if self.ch.rev {
+                let at = losses_at(&evs);
+                for e in evs[at..].iter().rev() {
+                    if let Ev::L(p) = *e {
+                        lose(lam, m, p, true);
+                    }
+                }
+                std::ptr::copy_nonoverlapping(keep.0.add((c + 1) * keep.1), x as *mut C, d);
+                negate_im(x, d);
+                self.exec_rev(cx, &cl, &evs[..at], x, lam, a, par);
+            } else {
+                store.resize(2 * d * (n_sub - 1), 0.0);
+                self.recompute_back(cx, &cl, &evs, x, store.as_mut_ptr(), lam, keep, c, a, par);
+            }
             if let Some(gu) = gu {
                 flush(
                     &mut acc,
@@ -1072,6 +1205,56 @@ impl Run<'_> {
             }
         }
         relayout(lam, m, &sw, true);
+    }
+
+    /// Cell c's adjoint on λ by recomputing it from its kept input into `x`, keeping the state
+    /// after each rotation (in `sp`, the last in `x`).
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn recompute_back(
+        &self,
+        cx: &Ctx,
+        cl: &Cell,
+        evs: &[Ev],
+        x: *mut f64,
+        sp: *mut f64,
+        lam: *mut f64,
+        keep: (*const C, usize),
+        c: usize,
+        a: Option<&mut [Acc]>,
+        par: bool,
+    ) {
+        let (n_sub, d) = (self.n_sub, 1usize << self.sh.m);
+        std::ptr::copy_nonoverlapping(keep.0.add(c * keep.1), x as *mut C, d);
+        let last = evs.iter().rposition(|e| matches!(e, Ev::R)).unwrap_or(0);
+        self.exec(cx, cl, &evs[..=last], x, par, &mut |k| {
+            if k + 1 < n_sub {
+                std::ptr::copy_nonoverlapping(x, sp.add(2 * d * k), 2 * d);
+            }
+        });
+        let mut state = |k: usize| {
+            if k + 1 < n_sub {
+                std::ptr::copy_nonoverlapping(sp.add(2 * d * k), x, 2 * d);
+            }
+            negate_im(x, d);
+            x
+        };
+        self.exec_back(cx, cl, evs, lam, &mut state, a, par);
+    }
+}
+
+/// Where a cell's losses start (they end it), or its length.
+fn losses_at(evs: &[Ev]) -> usize {
+    evs.iter()
+        .position(|e| matches!(e, Ev::L(_)))
+        .unwrap_or(evs.len())
+}
+
+/// x = conj(x) over d amplitudes in AoSoA-4.
+unsafe fn negate_im(x: *mut f64, d: usize) {
+    for grp in 0..d / 4 {
+        for e in 4..8 {
+            *x.add(8 * grp + e) = -*x.add(8 * grp + e);
+        }
     }
 }
 
@@ -1164,7 +1347,7 @@ fn inputs<'a>(
         j: js,
         j_rows,
         lost,
-        ch: chan(n, tau, rs, ds),
+        ch: chan(n, n_sub, tau, rs, ds),
     })
 }
 
@@ -1178,8 +1361,8 @@ unsafe fn at(p: Pc, offset: usize) -> *mut C {
 /// Rows on threads at once up to 2^16 entries (N = 8), each row's passes on threads from PAR_D
 /// entries when rows alone don't fill the pool. Results don't depend on either choice (the
 /// forward has no sums; the adjoint's are taken block by block in a fixed order), only speed and
-/// memory do: an adjoint row holds its n_sub states, so only as many rows run at once as there
-/// are threads, or rows.
+/// memory do: an adjoint row holds a work state (and its n_sub - 1 states when it recomputes a
+/// cell), so only as many rows run at once as there are threads, or rows.
 fn rows_of<F: Fn(usize, bool) + Sync>(b: usize, d: usize, row: F) {
     let by_rows = b > 1 && d <= 1 << 16;
     let inner = d >= PAR_D && (!by_rows || b < rayon::current_num_threads());
@@ -1195,7 +1378,8 @@ fn rows_of<F: Fn(usize, bool) + Sync>(b: usize, d: usize, row: F) {
 /// rho [R, D²] (complex128, ket bits high) in place through every cell. u: [R, cells, 2N, 2, 2]
 /// (uᵢ, then ūᵢ); tau: a substep; j: couplings [J_rows, N, N] (atom order); relax, dephase: Γ₁
 /// and Γ_φ [N]; loss: [R, N] int64 (the cell after which atom i is lost; any other value: not
-/// lost), or None; keep: [cells, R, D²], written with each cell's input (the adjoint's), or None.
+/// lost), or None; keep: [cells + 1, R, D²], the adjoint's checkpoints (`Run::forward_row`), or
+/// None.
 #[allow(clippy::too_many_arguments)]
 #[pyfunction]
 #[pyo3(signature = (rho, rows, n, u, cells, n_sub, tau, j, j_rows, relax, dephase, loss, keep))]
@@ -1222,7 +1406,7 @@ pub(crate) fn dm_forward(
     let xs = rw(&mut rho, "rho", rows * d)?;
     let mut keep = keep;
     let kp = match keep.as_mut() {
-        Some(k) => Some(Pc(rw(k, "keep", cells * rows * d)?.as_mut_ptr())),
+        Some(k) => Some(Pc(rw(k, "keep", (cells + 1) * rows * d)?.as_mut_ptr())),
         None => None,
     };
     let x0 = Pc(xs.as_mut_ptr());
@@ -1259,7 +1443,7 @@ pub(crate) fn dm_forward(
 }
 
 /// The adjoint of `dm_forward` on lam [R, D²] in place: in, the cotangent of rho(T); out,
-/// rho₀'s. keep: the forward's [cells, R, D²]; grad_u: [R, cells, 2N, 2, 2] (u's cotangent,
+/// rho₀'s. keep: the forward's [cells + 1, R, D²]; grad_u: [R, cells, 2N, 2, 2] (u's cotangent,
 /// written), or None. The other arguments are the forward's.
 #[allow(clippy::too_many_arguments)]
 #[pyfunction]
@@ -1286,7 +1470,7 @@ pub(crate) fn dm_backward(
     )?;
     let d = 1usize << (2 * n);
     let ls = rw(&mut lam, "lam", rows * d)?;
-    let ks = ro(&keep, "keep", cells * rows * d)?;
+    let ks = ro(&keep, "keep", (cells + 1) * rows * d)?;
     let mut grad_u = grad_u;
     let gp = match grad_u.as_mut() {
         Some(g) => Some(Pc(rw(g, "grad_u", rows * cells * 8 * n)?.as_mut_ptr())),

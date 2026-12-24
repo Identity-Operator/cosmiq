@@ -365,7 +365,9 @@ def test_only_the_cpu_routes() -> None:
 
 def test_dense_that_does_not_fit_max_memory_keeps_split() -> None:
     p = chain(4, 200, batch=4)
-    dense = _engine._need(p, "dense", "", torch.complex128, False)
+    native = _engine._dense_backend(p, EngineOptions())
+    # routing counts the need of the engine that would run it (native on the CPU)
+    dense = _engine._need(p, "dense", native, torch.complex128, False)
     split = _engine._need(p, "split", "torch-kron", torch.complex128, False, _split.FOURTH)
     assert split < dense
     assert evolve(p, EngineOptions(max_memory=dense)).info.method == "dense"
