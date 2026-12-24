@@ -325,7 +325,7 @@ def _evolve_density(
         notes.append("precision auto: complex128 (density_matrix runs in complex128 only)")
     _reset_peak(device)
     _fits(problem, "density_matrix", name, C128, grad, budget.limit)
-    density = _density.Density(problem, name)
+    density = _density.Density(problem, name, grad=grad)
     error, seconds, runs, re_estimated = None, 0.0, [], False
     if options.n_sub is not None:
         n_sub = options.n_sub

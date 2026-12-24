@@ -63,25 +63,67 @@ def _u(u: torch.Tensor) -> torch.Tensor:
     return u.detach().to(C128).resolve_conj().contiguous()
 
 
+def _run(
+    density: "Density",
+    rho: torch.Tensor,
+    u: torch.Tensor,
+    n_sub: int,
+    tau: float,
+    keep: torch.Tensor | None,
+) -> torch.Tensor:
+    """rho(T) [B, D²] from rho₀ [B, D²] by one engine call; `keep` ([cells + 1, B, D²] or None)
+    is written with each cell's input and rho(T) for the adjoint."""
+    x = rho.detach().to(C128).clone().contiguous()
+    args, alive = _args(density, _u(u), n_sub, tau)
+    threads()
+    _rs.dm_forward(view(x), int(x.shape[0]), *args, opt(keep))
+    del alive
+    return x
+
+
+def _keep(rho: torch.Tensor, u: torch.Tensor) -> torch.Tensor:
+    """The adjoint's checkpoints for rho [B, D²] and u [B, n_t, ...]: [n_t + 1, B, D²]."""
+    return torch.empty(int(u.shape[1]) + 1, rho.shape[0], rho.shape[1], dtype=C128)
+
+
 def forward(
     density: "Density", rho: torch.Tensor, u: torch.Tensor, n_sub: int, tau: float
 ) -> torch.Tensor:
     """rho(T) [B, D²] from rho₀ [B, D²] (`Density.run`, natively, without autograd): u is
     [B, n_t, 2N, 2, 2] (uᵢ, then ūᵢ)."""
-    x = rho.detach().to(C128).clone().contiguous()
-    uc = _u(u)
-    args, alive = _args(density, uc, n_sub, tau)
-    threads()
-    _rs.dm_forward(view(x), int(x.shape[0]), *args, None)
-    del alive
-    return x
+    return _run(density, rho, u, n_sub, tau, None)
+
+
+Kept = tuple[int, torch.Tensor, torch.Tensor]
+"""A forward run's (n_sub, rho(T), its checkpoints), for `evolve` to reuse."""
+
+
+def forward_kept(
+    density: "Density",
+    rho: torch.Tensor,
+    u: torch.Tensor,
+    n_sub: int,
+    tau: float,
+    keep: torch.Tensor | None,
+) -> Kept:
+    """`forward`, keeping the adjoint's checkpoints (in `keep` when given, a previous run's
+    buffer, else a new one): a gradient run's error-control probe (`Density.run`)."""
+    keep = _keep(rho, u) if keep is None else keep
+    return n_sub, _run(density, rho, u, n_sub, tau, keep), keep
 
 
 def evolve(
-    density: "Density", u: torch.Tensor, rho: torch.Tensor, n_sub: int, tau: float
+    density: "Density",
+    u: torch.Tensor,
+    rho: torch.Tensor,
+    n_sub: int,
+    tau: float,
+    kept: Kept | None = None,
 ) -> torch.Tensor:
-    """rho(T) [B, D²] with the engine's adjoint as its backward (`Density.tracked`)."""
-    out: torch.Tensor = _Evolve.apply(u, rho, density, n_sub, tau)  # type: ignore[no-untyped-call,unused-ignore]
+    """rho(T) [B, D²] with the engine's adjoint as its backward (`Density.tracked`). `kept`: a
+    probe's run (`forward_kept`); at this n_sub its rho(T) and checkpoints are this run's
+    (the same inputs, so the same bits), otherwise its buffer is reused."""
+    out: torch.Tensor = _Evolve.apply(u, rho, density, n_sub, tau, kept)  # type: ignore[no-untyped-call,unused-ignore]
     return out
 
 
@@ -94,17 +136,15 @@ class _Evolve(torch.autograd.Function):
         density: "Density",
         n_sub: int,
         tau: float,
+        kept: Kept | None,
     ) -> torch.Tensor:
-        x = rho.detach().to(C128).clone().contiguous()
-        uc = _u(u)
-        rows, cells = int(x.shape[0]), int(uc.shape[1])
         # `Density.tracked` calls this only when u or rho is tracked: a backward may follow,
         # so each cell's input row, and rho(T), are kept for it
-        keep = torch.empty(cells + 1, rows, x.shape[1], dtype=C128)
-        args, alive = _args(density, uc, n_sub, tau)
-        threads()
-        _rs.dm_forward(view(x), rows, *args, view(keep))
-        del alive
+        if kept is not None and kept[0] == n_sub:
+            _, x, keep = kept
+        else:
+            keep = _keep(rho, u) if kept is None else kept[2]
+            x = _run(density, rho, u, n_sub, tau, keep)
         ctx.density, ctx.n_sub, ctx.tau = density, n_sub, tau
         ctx.save_for_backward(u, rho, keep)
         return x
@@ -112,7 +152,7 @@ class _Evolve(torch.autograd.Function):
     @staticmethod
     def backward(  # type: ignore[override,unused-ignore]
         ctx: Any, grad: torch.Tensor
-    ) -> tuple[torch.Tensor | None, torch.Tensor | None, None, None, None]:
+    ) -> tuple[torch.Tensor | None, torch.Tensor | None, None, None, None, None]:
         u, rho, keep = ctx.saved_tensors
         density, n_sub, tau = ctx.density, ctx.n_sub, ctx.tau
         need = ctx.needs_input_grad[:2]
@@ -122,7 +162,7 @@ class _Evolve(torch.autograd.Function):
                 wanted = [t for t, n in zip((u, rho), need, strict=True) if n]
                 grads = iter(torch.autograd.grad(out, wanted, grad, create_graph=True))
             first, second = (next(grads) if n else None for n in need)
-            return first, second, None, None, None
+            return first, second, None, None, None, None
         uc = _u(u)
         lam = grad.detach().to(C128).resolve_conj().clone().contiguous()
         grad_u = torch.empty_like(uc) if need[0] else None
@@ -130,4 +170,4 @@ class _Evolve(torch.autograd.Function):
         threads()
         _rs.dm_backward(view(lam), opt(grad_u), int(lam.shape[0]), *args, view(keep))
         del alive
-        return grad_u, (lam if need[1] else None), None, None, None
+        return grad_u, (lam if need[1] else None), None, None, None, None

@@ -86,15 +86,24 @@ def forward(p: Problem, backend: str, n_sub: int = 2) -> torch.Tensor:
     return evolution.state
 
 
-def gradients(p: Problem, backend: str, n_sub: int = 2) -> list[torch.Tensor]:
-    """The cotangents of Ω, φ, Δ and ψ₀ of Re Σ W·rho(T), W random: every entry of rho counts."""
+def gradients(
+    p: Problem,
+    backend: str,
+    n_sub: int = 2,
+    options: EngineOptions | None = None,
+    runs: list[Any] | None = None,
+) -> list[torch.Tensor]:
+    """The cotangents of Ω, φ, Δ and ψ₀ of Re Σ W·rho(T), W random: every entry of rho counts.
+    `options` in place of `fixed(backend, n_sub)`; `runs` gets the evolution."""
     assert p.initial is not None
     inputs = [t.detach().clone().requires_grad_(True) for t in (p.omega, p.phase, p.detuning)]
     inputs.append(p.initial.detach().clone().requires_grad_(True))
     q = dataclasses.replace(
         p, omega=inputs[0], phase=inputs[1], detuning=inputs[2], initial=inputs[3]
     )
-    evolution = _engine.evolve(q, fixed(backend, n_sub))
+    evolution = _engine.evolve(q, options or fixed(backend, n_sub))
+    if runs is not None:
+        runs.append(evolution)
     w = torch.randn(evolution.state.shape, generator=torch.Generator().manual_seed(9), dtype=C128)
     (evolution.state * w).real.sum().backward()  # type: ignore[no-untyped-call]
     expected = "adjoint" if backend == "auto" else "autograd"
@@ -252,6 +261,51 @@ def test_scalar_kernels_match(monkeypatch: pytest.MonkeyPatch) -> None:
         (x1, g1), (x0, g0) = runs
         assert float((x1 - x0).abs().max()) <= FORWARD
         assert relative(g1, g0) <= GRADIENT
+
+
+def test_gradient_run_reuses_its_last_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Under error control, a gradient run's probes keep the adjoint's checkpoints, and when the
+    chosen n_sub is the last probe's, that probe is the run (no forward of its own): rho(T) and
+    every gradient bitwise those of a run with that n_sub given, which runs its own forward."""
+    p = problem(3, 3, "loss", seed=6)
+    calls: list[int] = []
+    real = _rs.dm_forward
+
+    def counted(*args: Any) -> None:
+        calls.append(int(args[5]))  # n_sub
+        real(*args)
+
+    monkeypatch.setattr(_rs, "dm_forward", counted)
+    auto = EngineOptions(method="density_matrix", backend="auto")
+    runs: list[Any] = []
+    controlled = gradients(p, "auto", options=auto, runs=runs)
+    probes = [probe.n for probe in runs[0].info.probes]
+    assert probes[-1] == runs[0].info.n_sub
+    assert calls == probes
+    calls.clear()
+    given = gradients(p, "auto", probes[-1], runs=runs)
+    assert calls == [probes[-1]]
+    for a, b in zip([*controlled, runs[0].state], [*given, runs[1].state], strict=True):
+        assert torch.equal(a, b)
+
+
+def test_tracked_after_a_probe_at_another_n_sub() -> None:
+    """A probe kept at another n_sub than the run's: the run makes its own forward (in the
+    probe's buffer), the same bits as without the probe."""
+    p = problem(2, 2, "both", seed=3)
+    omega = p.omega.detach().clone().requires_grad_(True)
+    q = dataclasses.replace(p, omega=omega)
+    probed = _density.Density(q, "rust", grad=True)
+    probed.run(3)
+    assert probed.kept is not None
+    assert probed.kept[0] == 3
+    got = probed.tracked(2)
+    assert probed.kept is None
+    want = _density.Density(q, "rust").tracked(2)
+    assert torch.equal(got, want)
+    (g,) = torch.autograd.grad(got.real.sum(), [omega])
+    (h,) = torch.autograd.grad(want.real.sum(), [omega])
+    assert torch.equal(g, h)
 
 
 def test_no_loss_rows_lose_nothing() -> None:
