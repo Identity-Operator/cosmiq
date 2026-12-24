@@ -378,6 +378,42 @@ def test_gradcheck_of_the_replay(backend: str) -> None:
     assert gradcheck(f, inputs, eps=1e-6, atol=1e-6)
 
 
+def test_the_replays_checkpoint_against_plain_autograd(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`_Cell` (each cell run without a graph, recomputed in the backward pass) against the
+    same cells under plain autograd: the gradient in Ω's scale and in ψ₀'s angle a
+    (ψ₀ = cos a|gg⟩ + sin a|rr⟩) within 1e-12; a second-order gradient raises (torch's
+    RuntimeError: the cells' saved inputs are already freed when its backward reaches them,
+    before once_differentiable's own message could be raised)."""
+    problem, _ = recorded(rows=4, cells=10)
+    options = EngineOptions(gradient="trajectory", backend="torch-kron", n_sub=1, order=2)
+    info = _engine.evolve(problem, options).info
+    base = problem.omega.detach()
+    weights = torch.arange(4, dtype=F64)
+
+    def gradient(create_graph: bool = False) -> torch.Tensor:
+        scale = torch.tensor(1.0, dtype=F64, requires_grad=True)
+        a = torch.tensor(0.4, dtype=F64, requires_grad=True)
+        initial = torch.zeros(4, 4, dtype=torch.complex128)
+        initial = initial + torch.stack([torch.cos(a), 0 * a, 0 * a, torch.sin(a)])
+        p = dataclasses.replace(problem, omega=base * scale, initial=initial)
+        state, score = _trajectory.replay(p, info)
+        loss = ((state.real**2 + state.imag**2) @ weights).sum() + (score**2).sum()
+        first = torch.stack(torch.autograd.grad(loss, (scale, a), create_graph=create_graph))
+        if create_graph:
+            torch.autograd.grad(first[1], a)
+        return first
+
+    checkpointed = gradient()
+    with pytest.raises(RuntimeError, match=r"once_differentiable|a second time"):
+        gradient(create_graph=True)
+    monkeypatch.setattr(
+        _trajectory._Cell, "apply", lambda x, u, lam, replayed, cell: replayed.cell(x, u, lam, cell)
+    )
+    plain = gradient()
+    torch.testing.assert_close(checkpointed, plain, rtol=0, atol=1e-12)
+    assert float(checkpointed.abs().min()) > 0
+
+
 def test_the_estimator() -> None:
     """Its value is O; its gradient is ∇O + (O - b)·∇log p with b the leave-one-out mean."""
     theta = torch.tensor(0.7, dtype=F64, requires_grad=True)
