@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    ``method="dense"`` gave a gradient of 0 with respect to Ω at any cell where Ω is exactly 0,
+    instead of its value. An amplitude that starts at 0 now gets its gradient, so an optimiser
+    can move it. The values of every run are unchanged.
