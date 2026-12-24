@@ -381,8 +381,9 @@ def test_gradcheck_of_the_replay(backend: str) -> None:
 def test_the_replays_checkpoint_against_plain_autograd(monkeypatch: pytest.MonkeyPatch) -> None:
     """`_Cell` (each cell run without a graph, recomputed in the backward pass) against the
     same cells under plain autograd: the gradient in Ω's scale and in ψ₀'s angle a
-    (ψ₀ = cos a|gg⟩ + sin a|rr⟩), and the second order in a (through ψ₀, as
-    torch.utils.checkpoint allowed), within 1e-12."""
+    (ψ₀ = cos a|gg⟩ + sin a|rr⟩) within 1e-12; a second-order gradient raises (torch's
+    RuntimeError: the cells' saved inputs are already freed when its backward reaches them,
+    before once_differentiable's own message could be raised)."""
     problem, _ = recorded(rows=4, cells=10)
     options = EngineOptions(gradient="trajectory", backend="torch-kron", n_sub=1, order=2)
     info = _engine.evolve(problem, options).info
@@ -399,19 +400,18 @@ def test_the_replays_checkpoint_against_plain_autograd(monkeypatch: pytest.Monke
         loss = ((state.real**2 + state.imag**2) @ weights).sum() + (score**2).sum()
         first = torch.stack(torch.autograd.grad(loss, (scale, a), create_graph=create_graph))
         if create_graph:
-            (second,) = torch.autograd.grad(first[1], a)
-            return torch.cat([first.detach(), second[None]])
+            torch.autograd.grad(first[1], a)
         return first
 
     checkpointed = gradient()
-    checkpointed_second = gradient(create_graph=True)
+    with pytest.raises(RuntimeError, match=r"once_differentiable|a second time"):
+        gradient(create_graph=True)
     monkeypatch.setattr(
         _trajectory._Cell, "apply", lambda x, u, lam, replayed, cell: replayed.cell(x, u, lam, cell)
     )
     plain = gradient()
     torch.testing.assert_close(checkpointed, plain, rtol=0, atol=1e-12)
-    torch.testing.assert_close(checkpointed_second, gradient(create_graph=True), rtol=0, atol=1e-12)
-    assert float(checkpointed_second.abs().min()) > 0
+    assert float(checkpointed.abs().min()) > 0
 
 
 def test_the_estimator() -> None:

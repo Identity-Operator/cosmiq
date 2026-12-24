@@ -36,6 +36,7 @@ from collections.abc import Callable
 from typing import Any, cast
 
 import torch
+from torch.autograd.function import once_differentiable
 
 from cosmiq._errors import STRICT, Accepted, FormatError, Gate, refuse
 from cosmiq.emulator import _density, _kron, _split
@@ -160,10 +161,8 @@ class _Cell(torch.autograd.Function):
     """One replayed cell, checkpointed: (x, Λ, log p) = `_Replay.cell` run without a graph, and
     run again with one from the same inputs in the backward pass, whose vector-Jacobian
     product it returns (`torch.utils.checkpoint`'s recomputation, without its per-tensor
-    hooks). Under a second-order gradient (create_graph) its backward builds the recompute's
-    vector-Jacobian product with a graph, as `torch.utils.checkpoint` did, so a second order
-    runs where the cell itself is twice differentiable (through ψ₀; uᵢ's closed form is
-    differentiable once)."""
+    hooks). Differentiable once, as split's adjoint and uᵢ's closed form are: a second-order
+    gradient through it is refused, not silently wrong."""
 
     @staticmethod
     def forward(  # type: ignore[override,unused-ignore]
@@ -179,12 +178,12 @@ class _Cell(torch.autograd.Function):
         return replayed.cell(x, u, lam, cell)
 
     @staticmethod
+    @once_differentiable  # type: ignore[untyped-decorator,unused-ignore]
     def backward(  # type: ignore[override,unused-ignore]
         ctx: Any, *grads: torch.Tensor
     ) -> tuple[torch.Tensor | None, ...]:
         saved = ctx.saved_tensors
         inputs = [t for t in saved if t.requires_grad]
-        second = torch.is_grad_enabled()  # autograd enables it in a backward under create_graph
         with torch.enable_grad():  # type: ignore[no-untyped-call,unused-ignore]
             outs = ctx.replayed.cell(*saved, ctx.cell)
             # Re Σ conj(g)·o has g for o's cotangent, as in `_split._Rebuilt` (no grad_outputs:
@@ -197,11 +196,7 @@ class _Cell(torch.autograd.Function):
                     if o.requires_grad
                 ]
             ).sum()
-            found = list(
-                torch.autograd.grad(
-                    loss, inputs, allow_unused=True, create_graph=second
-                )
-            )
+        found = list(torch.autograd.grad(loss, inputs, allow_unused=True))
         found.reverse()
         out = [found.pop() if t.requires_grad else None for t in saved]
         return *out, None, None
