@@ -3,12 +3,14 @@ torch path (backend="torch-kron"), the reference: the forward rho(T) within 1e-1
 the gradients (Ω, φ, Δ and ψ₀, through a loss that reads every entry of rho) within 1e-10
 relative to the largest entry. These thresholds were set before the first run (rust step 1,
 phase B brief). Covered: no channel, T1 alone, dephasing alone, both, losses; shared and per-row
-positions; batch 2; N = 1 to 6, and 7 to 11 for the engine's tiled path; bitwise equality at 1
-and 4 threads; the portable kernels against the CPU's; the refusals at the boundary. The dense
-Lindblad reference checks the same engine in `test_density.py` (backend "auto" is rust)."""
+positions; batch 2; N = 1 to 6, and 7 to 11 for the engine's tiled path (12 opted in); bitwise
+equality at 1 and 4 threads; the portable kernels against the CPU's; the refusals at the
+boundary. The dense Lindblad reference checks the same engine in `test_density.py` (backend
+"auto" is rust)."""
 
 import dataclasses
 import math
+import os
 from collections.abc import Callable
 from typing import Any
 
@@ -136,6 +138,19 @@ def test_forward_matches_torch_on_tiles(atoms: int, kind: str) -> None:
     p = problem(atoms, 2 if atoms < 11 else 1, kind, shared=atoms % 2 == 0, seed=atoms)
     n_sub = 2 if atoms < 11 else 1
     error = float((forward(p, "auto", n_sub) - forward(p, "torch-kron", n_sub)).abs().max())
+    assert error <= FORWARD, error
+
+
+@pytest.mark.skipif(
+    os.environ.get("COSMIQ_EXIT_M") != "1",
+    reason="density_matrix at N = 12 (rho is 256 MiB a row, torch-kron's path several times"
+    " that): opt in with COSMIQ_EXIT_M=1, which the gate box sets",
+)
+def test_forward_matches_torch_at_twelve_atoms() -> None:
+    """`MAX_ATOMS` (12): one row, one cell, n_sub 1, both channels: two tile groups of the
+    24-bit state, against torch-kron within FORWARD."""
+    p = problem(12, 1, "both", batch=1, seed=12)
+    error = float((forward(p, "auto", 1) - forward(p, "torch-kron", 1)).abs().max())
     assert error <= FORWARD, error
 
 
