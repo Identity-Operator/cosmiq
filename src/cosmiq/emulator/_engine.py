@@ -374,7 +374,7 @@ def _evolve_density(
         del choice  # a gradient run's probe, before its run of its own
     if grad:
         _fits(problem, "density_matrix", name, C128, grad, budget.limit, n_sub=n_sub)
-        notes.append(f"gradient: autograd at n_sub {n_sub}, checkpointed per cell")
+        notes.append(density.gradient_note(n_sub))
         state = density.tracked(n_sub)
     elif state is None:
         state = density.run(n_sub)
@@ -383,7 +383,7 @@ def _evolve_density(
     info.error_estimate, info.re_estimated, info.estimate_seconds = error, re_estimated, seconds
     info.probes = tuple(runs)
     if grad:
-        state = _density.mark(state, info)
+        state = _density.mark(state, info, density.gradient_mode)
     info.wall_seconds, info.peak_memory = time.perf_counter() - start, _peak(device)
     return Evolution(state, info)
 

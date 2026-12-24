@@ -204,49 +204,6 @@ class TrackedU(torch.autograd.Function):
         return g_om, g_ph, g_de, None
 
 
-def _channel(c: Any) -> tuple[Any, list[tuple[int, float]], list[tuple[int, float, float]]]:
-    mask = None if c.mask is None else view(c.mask.to(torch.float64).contiguous())
-    return (
-        mask,
-        [(int(i), float(w)) for i, w in c.transfers],
-        [(int(i), float(k), float(h)) for i, k, h in c.explicit],
-    )
-
-
-def density_forward(
-    density: Any,
-    x: torch.Tensor,
-    u: torch.Tensor,
-    half: torch.Tensor,
-    pair: Any,
-    rows: slice,
-    n_sub: int,
-) -> torch.Tensor:
-    """`_density.Density._forward`, natively: rho [R, D²] through every cell, in place."""
-    ends, inner = pair
-    x = x.contiguous()
-    u = u.to(torch.complex128).resolve_conj().contiguous()
-    half = half.to(torch.complex128).contiguous()
-    loss = None
-    if density.loss_cell is not None:
-        loss = density.loss_cell[rows].to(torch.int64).contiguous()
-    threads()
-    _rs.dm_forward(
-        view(x),
-        int(x.shape[0]),
-        density.atoms,
-        view(u),
-        int(u.shape[1]),
-        n_sub,
-        view(half),
-        int(half.shape[0]),
-        _channel(ends),
-        _channel(inner),
-        opt(loss),
-    )
-    return x
-
-
 def forward_cell(steps: "Steps", x: torch.Tensor, cell: int) -> None:
     """`Steps.cell` natively, on x [B, D] (contiguous) in place: the cell's steps as a run of
     one cell, its first phase before them and its last after."""

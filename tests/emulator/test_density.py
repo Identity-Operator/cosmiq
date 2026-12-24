@@ -1,8 +1,9 @@
 """`method="density_matrix"` (Stage 6a, contracts §A1): the surface and its refusals; rho against
 the dense Lindblad reference (exit A4.1) and against |ψ⟩⟨ψ| from `split` (A4.2); the channels,
-the losses, the classical rows and the readout; error control and memory; gradients by
-autograd (A4.4). The trajectories comparison (A4.3) is a separate benchmark script, too
-heavy for the gate; its small case is `test_density_matches_5a_trajectories_at_n3`."""
+the losses, the classical rows and the readout; error control and memory; gradients (A4.4), by
+the engine's adjoint on `rust` (backend "auto") and by autograd on torch-kron and torch-ref. The
+trajectories comparison (A4.3) is a separate benchmark script, too heavy for the gate; its small
+case is `test_density_matches_5a_trajectories_at_n3`."""
 
 import dataclasses
 import json
@@ -704,7 +705,8 @@ def test_chunks_and_repeat() -> None:
         result = emulator.run(prog(), noise=model, observables=[density()], trajectories=4, seed=2)
         torch.autograd.backward(result.expectations["density"].sum())
         grads.append(torch.stack([p.grad for p in prog.parameters()]))  # type: ignore[misc]
-        assert result.report.gradient_mode == "autograd"
+        # "adjoint" since rust step 1: backend "auto" differentiates by the engine's adjoint
+        assert result.report.gradient_mode == "adjoint"
         assert result.report.checkpointed == (memory is not None)
     assert torch.allclose(grads[0], grads[1], atol=1e-13, rtol=0)
 
@@ -967,7 +969,7 @@ def exit_m(cfg: dict[str, Any], result: dict[str, Any]) -> None:
 # --- gradients: exit A4.4 -------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("backend", ["torch-kron", "torch-ref"])
+@pytest.mark.parametrize("backend", ["auto", "torch-kron", "torch-ref"])
 def test_gradcheck(backend: str) -> None:
     """Exit A4.4: torch's gradcheck in double, through every input autograd reaches (Ω, φ, Δ
     and ψ₀), with T2, a loss in each row and per-row positions."""
@@ -1023,10 +1025,11 @@ def test_gradcheck_at_six_atoms() -> None:
     assert gradcheck(f, inputs, eps=1e-6, atol=1e-8)
 
 
-def test_the_gradient_records_autograd_and_matches_finite_differences_with_ramps() -> None:
+def test_the_gradient_records_its_mode_and_matches_finite_differences_with_ramps() -> None:
     """Through the front end under noise="hardware" (T2, a loss, the ramp filter, which keeps
     Ω's graph here): the error-controlled run's gradient against central differences, and the
-    report's gradient_mode after backward. vjp runs too."""
+    report's gradient_mode after backward ("adjoint": backend "auto" is rust, whose gradient is
+    the engine's adjoint since rust step 1). vjp runs too."""
     ramps = {k: v.value for k, v in REF.calibration.values.items() if k.startswith("ramp.")}
     model = NoiseModel({**T2, **ramps, "loss.sequence_probability": 0.3}, hardware=True)
 
@@ -1037,7 +1040,7 @@ def test_the_gradient_records_autograd_and_matches_finite_differences_with_ramps
     )
     assert result.report.gradient_mode is None
     torch.autograd.backward(result.expectations["density"].sum())
-    assert result.report.gradient_mode == "autograd"
+    assert result.report.gradient_mode == "adjoint"
     n_sub = result.report.n_sub
     fixed = Emulator(method="density_matrix")
     fixed.options = dataclasses.replace(fixed.options, n_sub=n_sub, order=2)

@@ -10,7 +10,6 @@ import numpy.typing as npt
 _C = npt.NDArray[np.complex128]
 _F = npt.NDArray[np.float64]
 _I = npt.NDArray[np.int64]
-_Channel = tuple[_F | None, list[tuple[int, float]], list[tuple[int, float, float]]]
 
 def isa_name() -> str: ...
 def set_threads(k: int) -> None: ...
@@ -97,11 +96,29 @@ def dm_forward(
     u: _C,
     cells: int,
     n_sub: int,
-    half: _C,
-    half_rows: int,
-    ends: _Channel,
-    inner: _Channel,
+    tau: float,
+    j: _F,
+    j_rows: int,
+    relax: _F,
+    dephase: _F,
     loss: _I | None,
+    keep: _C | None,
+) -> None: ...
+def dm_backward(
+    lam: _C,
+    grad_u: _C | None,
+    rows: int,
+    n: int,
+    u: _C,
+    cells: int,
+    n_sub: int,
+    tau: float,
+    j: _F,
+    j_rows: int,
+    relax: _F,
+    dephase: _F,
+    loss: _I | None,
+    keep: _C,
 ) -> None: ...
 def blk_forward(
     n: int,
