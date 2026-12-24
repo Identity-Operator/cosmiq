@@ -577,6 +577,7 @@ DENSE_PROBE = r"""
 import gc, json, os, sys, tempfile
 import torch
 from torch.profiler import ProfilerActivity, profile
+from cosmiq import _rs
 from cosmiq.emulator import _dense, _engine, _memory
 from cosmiq.emulator._contracts import EngineOptions, Problem
 
@@ -616,8 +617,11 @@ def run(p):
 run(problem(2, 3, 1, True))
 gc.collect()
 p = problem(cfg["atoms"], cfg["cells"], cfg["batch"], cfg["shared"])
+_rs.heap_reset()
+heap0 = _rs.heap()[0]
 with profile(activities=[ProfilerActivity.CPU], profile_memory=True) as prof:
     evolution = run(p)
+heap = _rs.heap()[1] - heap0
 with tempfile.TemporaryDirectory() as folder:
     path = os.path.join(folder, "trace.json")
     prof.export_chrome_trace(path)
@@ -628,11 +632,15 @@ live = top = 0
 for record in records:
     live += record["args"]["Bytes"]
     top = max(top, live)
-need = _engine._need(p, "dense", "", torch.complex128, grad)
+backend = "rust" if evolution.info.backend == "rust" else ""
+need = _engine._need(p, "dense", backend, torch.complex128, grad)
 print(json.dumps({
-    "measured": top,
+    "tensors": top,
+    "heap": heap,
+    "measured": top + heap,
     "estimate": need - _memory.OVERHEAD,
     "method": evolution.info.method,
+    "backend": evolution.info.backend,
     "chunk": _dense.chunk_cells(cfg["atoms"], cfg["batch"], grad),
     "torch": torch.__version__,
 }))
@@ -662,7 +670,16 @@ DENSE_PEAKS = [
     dense_config(atoms=8, batch=1, cells=70),
     dense_config(atoms=8, batch=1, cells=10, grad=True),
     dense_config(atoms=8, batch=2, cells=12, grad=True, chunk=4 * 3 * 2 * (16 << 16)),
+    # rust step 2: the engine's own count at N = 6 (its MAX_ATOMS), one chunk and several
+    dense_config(atoms=6, batch=1, cells=40),
+    dense_config(atoms=6, batch=2, cells=40, grad=True),
+    dense_config(atoms=6, batch=4, cells=200, grad=True, shared=False),
+    dense_config(atoms=5, batch=8, cells=300),
 ]
+NATIVE_DENSE_MARGIN = 3.0
+"""On rust at N = 5 and 6, dense's estimate is at most this many times the measured peak (set
+before the first run, rust step 2): its chunk buffers count `_rust_dense.cell_bytes`, the QL
+rotations' typical count."""
 DENSE_PEAKS_N10 = [  # one cell is 16 MiB: four cells a chunk, one with a gradient
     dense_config(atoms=10, batch=1, cells=5, dt=0.001),
     dense_config(atoms=10, batch=1, cells=2, dt=0.001, grad=True),
@@ -695,6 +712,9 @@ def dense_peaks(configs: list[dict[str, object]]) -> None:
     for cfg, result in zip(configs, results, strict=True):
         assert result["method"] == "dense", (cfg, result)
         assert result["measured"] <= result["estimate"], (cfg, result)
+        assert (result["backend"] == "rust") == (cfg["atoms"] <= 6), (cfg, result)  # type: ignore[operator]
+        if cfg["atoms"] in (5, 6):
+            assert result["estimate"] <= NATIVE_DENSE_MARGIN * result["measured"], (cfg, result)
 
 
 def test_the_dense_estimate_bounds_the_measured_peak() -> None:
@@ -923,3 +943,23 @@ def test_the_native_density_terms(recompute: bool) -> None:
     per_cell9 = 10 * 2 * 18 * _memory.U_BYTES[1] + 10 * 2 * 9 * _memory.INPUT_BYTES[1]
     piece9 = _memory.PIECE_BYTES[1] * 2 * 9 * 10
     assert nine == 11 * 2 * m9 + _memory.NATIVE_ARRAYS[1] * 2 * m9 + heap9 + per_cell9 + piece9
+
+
+@pytest.mark.parametrize("grad", [False, True])
+def test_the_native_dense_terms(grad: bool) -> None:
+    """`_memory.native_dense`: three states, with a gradient every cell's input and two more;
+    a chunk's buffers; a row's work and a growing rotation vector per thread. At N = 6, B = 2,
+    40 cells, 4 threads."""
+    from cosmiq.emulator import _rust_dense
+
+    size, state = 64, 2 * 64 * 16
+    cells = min(40, _rust_dense.chunk_cells(6, 2))
+    eig = 76 * size * size + 32 * size + _memory.DENSE_PIECE_BYTES
+    back = eig + 16 * size * size + 96 * size + 16 * 13 * size if grad else eig
+    work = 32 * size * size + 112 * size if grad else 16 * size
+    kept = 42 * state if grad else 0
+    want = 3 * state + kept + cells * 2 * back + 4 * (work + 32 * size * size)
+    assert _memory.native_dense(6, 2, grad, 40, threads=4) == want
+    assert _memory.native_dense(6, 2, grad, None, threads=4) >= _memory.native_dense(
+        6, 2, grad, 1, threads=4
+    )

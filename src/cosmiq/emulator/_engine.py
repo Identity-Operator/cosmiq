@@ -152,7 +152,7 @@ def evolve(
             info = _info("dense", _rust.NAME if native else None, C128, start, device, notes)
             return _noted(Evolution(state, info), note)
         if options.method == "dense":
-            _fits(problem, "dense", "", torch.complex128, grad, budget.limit)
+            _fits(problem, "dense", _dense_backend(problem, options), C128, grad, budget.limit)
             if dtype != torch.complex128:
                 notes.append("dense always runs in complex128")
             native = _rust_dense.chosen(problem, options.backend)
@@ -193,8 +193,15 @@ def _routed(
         and options.backend == "auto"
         and options.precision != "single"
         and options.n_sub is None
-        and _need(problem, "dense", "", torch.complex128, grad) <= limit
+        and _need(problem, "dense", _dense_backend(problem, options), torch.complex128, grad)
+        <= limit
     )
+
+
+def _dense_backend(problem: Problem, options: EngineOptions) -> str:
+    """The memory model's backend for `dense`: "rust" when the engine runs it (its own count,
+    `_memory.native_dense`), else torch's."""
+    return _rust.NAME if _rust_dense.chosen(problem, options.backend) else ""
 
 
 def repeat(options: EngineOptions, info: EngineInfo) -> EngineOptions:

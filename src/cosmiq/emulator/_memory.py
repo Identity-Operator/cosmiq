@@ -42,6 +42,10 @@ runs, its input and output included. Its degree-18 Taylor step with scaling and 
 the input, its scaled copy, two stacks of five powers and their combinations, and the output
 (13); the scaled H being built is one more. Its backward exponentiates the 2D x 2D blocks
 [[Aᴴ, G], [0, Aᴴ]] (`_dense.GRAD_BLOCK` times the bytes) the same way."""
+DENSE_PIECE_BYTES = 1 << 10
+"""`dense` on `rust`: bytes per piece (a run of identical cells in a row, at most a (row, cell)
+of a chunk) for the engine's own records of it: its solver's struct and vector headers in a
+list that doubles as it grows, its place in the chunk's piece list."""
 DENSE_H_BYTES = 192, 256
 """`dense`: bytes per (row, cell, atom) for the cells' 2 x 2 hᵢ (`single_atom_h`: the complex128
 output and the stacks it's built from) and, with a gradient, what autograd keeps of them."""
@@ -145,6 +149,8 @@ def estimate(
     v = rows * size * 8 + rows * max(1, size // 2) * 8
     grad = int(requires_grad)
     inputs = (n_cells or 0) * batch * n_atoms * INPUT_BYTES[grad]
+    if method == "dense" and backend == "rust":
+        return OVERHEAD + native_dense(n_atoms, batch, requires_grad, n_cells) + v + inputs
     if method == "dense":
         return OVERHEAD + _dense_bytes(n_atoms, batch, rows, requires_grad, n_cells) + v + inputs
     wide = 16 * min(batch * size, CHUNK) if dtype == torch.complex64 else 0
@@ -176,6 +182,48 @@ def estimate(
     if checkpoint:
         backward += (2 + checkpoint_states(n_steps, slots)) * state + buffers(False)
     return OVERHEAD + max(forward, backward) + per_cell
+
+
+def native_dense(
+    n_atoms: int,
+    batch: int,
+    requires_grad: bool,
+    n_cells: int | None,
+    threads: int | None = None,
+) -> int:
+    """`dense`'s peak bytes on `rust` (`_rust_dense`, dense.rs) beyond OVERHEAD, V and the
+    drive's copies:
+
+    - the tensors: ψ₀, ψ and the engine's copy (three states); with a gradient, every cell's
+      input state ([B, n_t, D]: n_t states), ψ(T)'s cotangent and the engine's copy of it;
+    - the engine's heap: a chunk's buffers per (row, cell), for `_rust_dense.chunk_cells`
+      cells (n_t when fewer): a piece's eigensolver, 76·D² + 32·D bytes with its QL rotations'
+      vectors grown twice (room for 4·D² rotations, 17 bytes each), and `DENSE_PIECE_BYTES`
+      of bookkeeping; with a gradient also its R and Rᵀ and vectors (16·D² + 96·D more) and
+      the cell's linear forms (16·(2N + 1)·D); and per thread (`threads`, torch's intra-op
+      count when None) a row's work (two [D] float64 forward; a backward's scratch, four D x D
+      float64 and 14 D float64 more) and one rotation vector being moved as it grows (32·D²).
+
+    An upper bound while no decomposition takes more than 4·D² QL rotations; rust step 2's
+    first measurement (test_memory) found pieces past D² and a few past 2·D², none past 4·D².
+    Without `n_cells`, a chunk is as many cells as `_rust_dense.chunk_cells` allows and one
+    cell is kept."""
+    from cosmiq.emulator import _rust_dense
+
+    size = 1 << n_atoms
+    state = batch * size * 16
+    threads = torch.get_num_threads() if threads is None else threads
+    cells = _rust_dense.chunk_cells(n_atoms, batch)
+    if n_cells is not None:
+        cells = min(cells, n_cells)
+    eig = 76 * size * size + 32 * size + DENSE_PIECE_BYTES
+    moving = 32 * size * size
+    if not requires_grad:
+        return 3 * state + cells * batch * eig + threads * (16 * size + moving)
+    back = eig + 16 * size * size + 96 * size + 16 * (2 * n_atoms + 1) * size
+    scratch = 32 * size * size + 112 * size
+    kept = ((n_cells or 1) + 2) * state
+    return 3 * state + kept + cells * batch * back + threads * (scratch + moving)
 
 
 def _dense_bytes(
