@@ -322,8 +322,9 @@ class EngineOptions:
     density_matrix, gradient="trajectory", an open problem) and `memory_estimate`'s `sub_cells`."""
     threads: Threads = "auto"
     """CPU intra-op threads for this call (`_threads`). "auto": cosmiq lowers torch's count from
-    2^N·B by its table, only while no count was set by the user; "torch": torch's own (0.1.0);
-    an int k >= 1: exactly k. CUDA runs are untouched."""
+    2^N·B by its table, and to the usable CPUs (affinity, cgroup quota), only while no count
+    was set by the user; "torch": torch's own (0.1.0); an int k >= 1: exactly k. CUDA runs are
+    untouched."""
 
 
 @dataclass(frozen=True)

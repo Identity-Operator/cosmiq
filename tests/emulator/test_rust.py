@@ -301,13 +301,13 @@ def test_threads_follow_torch() -> None:
 
 
 def test_scalar_path_matches(monkeypatch: pytest.MonkeyPatch) -> None:
-    """COSMIQ_RUST_SCALAR=1 (the portable kernels) against the CPU's own (AVX2 where it has
-    it), on a forward run and a reverse sweep."""
+    """COSMIQ_RUST_SCALAR=1 (the portable kernels) against the CPU's own (AVX-512 or AVX2 where
+    it has them), on a forward run and a reverse sweep."""
     runs: list[Run] = []
     for scalar in ("1", "0"):
         monkeypatch.setenv("COSMIQ_RUST_SCALAR", scalar)
         runs.append(_runs(9, _split.FOURTH, 1, 2, True, seed=4)[1])
-    assert _rs.isa_name() in ("avx2+fma", "scalar")
+    assert _rs.isa_name() in ("avx512", "avx2+fma", "scalar")
     for a, b in zip(runs[0], runs[1], strict=True):
         assert (a - b).abs().max() < 1e-12
 

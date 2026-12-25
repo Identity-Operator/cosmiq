@@ -5,7 +5,9 @@ Gershgorin interval, the series to |J_k| < 1e-13), run for every cell in one cal
 is reverse-mode through each cell's Chebyshev recurrence with its interval held fixed: what
 autograd differentiates in the torch path, without the graph or the checkpointing. The states
 between cells are kept when they fit `STATES_BYTES`, and rebuilt by the reverse step otherwise.
-Only complex128 on the CPU, without a `watch` callback, takes this path.
+Only complex128 on the CPU, without a `watch` callback, takes this path. Both calls run at
+`_threads`' choice for threads="auto" (the only setting space="blockade" takes), keyed on the
+subspace's dimension: `TABLE`, held to the usable CPUs.
 """
 
 from collections.abc import Mapping
@@ -14,12 +16,14 @@ from typing import TYPE_CHECKING, Any
 import torch
 
 from cosmiq import _rs
+from cosmiq.emulator import _threads
 from cosmiq.emulator._rust import opt, threads, view
 
 if TYPE_CHECKING:
     from cosmiq.emulator._blockade import Subspace
 
 C128, F64, I64 = torch.complex128, torch.float64, torch.int64
+CPU = torch.device("cpu")
 
 STATES_BYTES = 1 << 29
 """A gradient run keeps every cell's input state up to this many bytes (exact cotangents);
@@ -104,8 +108,9 @@ class _Evolve(torch.autograd.Function):
         if grad and cells * sub.d1 * 16 <= STATES_BYTES:
             states = torch.empty(cells, sub.d1, dtype=C128)
         args = (sub.geometry.n, sub.d1, sub.nnz_m, ints, floats, om, de, kicks, dt)
-        threads()
-        _rs.blk_forward(*args, view(chi), opt(states))
+        with _threads.applied(sub.geometry.n, 1, "auto", CPU, rows=sub.d1):
+            threads()
+            _rs.blk_forward(*args, view(chi), opt(states))
         ctx.sub, ctx.args, ctx.cells = sub, (om, de, kicks, dt), cells
         ctx.save_for_backward(omega, deff, chi, *([] if states is None else [states]))
         ctx.kept = states is not None
@@ -137,23 +142,24 @@ class _Evolve(torch.autograd.Function):
         bar = grad.detach().to(C128).clone().contiguous()
         g_om = torch.zeros(ctx.cells, dtype=F64)
         g_de = torch.zeros(ctx.cells, dtype=F64)
-        threads()
-        _rs.blk_backward(
-            sub.geometry.n,
-            sub.d1,
-            sub.nnz_m,
-            ints,
-            floats,
-            om,
-            de,
-            kicks,
-            dt,
-            view(state),
-            view(bar),
-            opt(states),
-            view(g_om),
-            view(g_de),
-        )
+        with _threads.applied(sub.geometry.n, 1, "auto", CPU, rows=sub.d1):
+            threads()
+            _rs.blk_backward(
+                sub.geometry.n,
+                sub.d1,
+                sub.nnz_m,
+                ints,
+                floats,
+                om,
+                de,
+                kicks,
+                dt,
+                view(state),
+                view(bar),
+                opt(states),
+                view(g_om),
+                view(g_de),
+            )
         return g_om, g_de, None, None, None
 
 

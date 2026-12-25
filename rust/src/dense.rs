@@ -600,7 +600,7 @@ dense_kern!(k_avx2, "avx2,fma");
 fn kern() -> &'static Kern {
     match super::isa() {
         #[cfg(target_arch = "x86_64")]
-        super::Isa::Avx2 => &k_avx2::KERN,
+        super::Isa::Avx2 | super::Isa::Avx512 => &k_avx2::KERN,
         super::Isa::Scalar => &k_scalar::KERN,
     }
 }

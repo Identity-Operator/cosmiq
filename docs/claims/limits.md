@@ -51,9 +51,12 @@ What cosmiq doesn't do, doesn't claim, or hasn't measured, collected from the gu
 - **`method="auto"` at $N \le 4$ on the CPU** runs `dense`, which shows no error estimate (it
   is exact for the cell model).
 - **CPU threads:** `threads="auto"` only lowers torch's count, for $2^N B \le 4096$; above
-  that, torch's count is left as it is. The gradient's backward pass isn't covered. Each Python
-  thread has its own count: runs from several threads at once each run at their own, and each
-  thread gets its own back, with nothing left set.
+  that, torch's count is left as it is unless it is more than the usable CPUs (the affinity
+  mask and the cgroup CPU quota on Linux, the CPU count elsewhere), which it is then lowered
+  to; `method="density_matrix"` gets that rule at every size. The gradient's backward pass
+  isn't covered, except that the compiled engine's part of it is held to the usable CPUs. Each
+  Python thread has its own count: runs from several threads at once each run at their own,
+  and each thread gets its own back, with nothing left set.
 - **CPU speed at $N = 8$:** no speed-up over 0.1.0 is claimed at this size.
 - **Single precision on a GPU:** a `tol` below its rounding floor is refused (`ENG_TOL_SINGLE`;
   `unverified=` bypasses it). A run that isn't refused but whose own estimate ends above `tol`
