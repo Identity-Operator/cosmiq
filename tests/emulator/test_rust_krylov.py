@@ -192,7 +192,8 @@ def test_rows_stop_on_their_own_and_a_zero_row_stays_zero(
     initial = torch.zeros(4, 8, dtype=C128)
     initial[0, 5] = 1.0
     initial[2] = torch.full((8,), 8**-0.5, dtype=C128)
-    initial[3, 1], initial[3, 6] = 0.3, 0.4j  # a row of norm 0.5: β₀ in the estimate
+    initial[3, 1] = 0.3  # with 0.4i below: a row of norm 0.5, β₀ in the estimate
+    initial[3, 6] = torch.tensor(0.4j, dtype=C128)
     p = chain(3, 4, 4, seed=5, initial=initial)
     with torch.no_grad():
         p.omega[0] = 0.0
