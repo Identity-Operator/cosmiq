@@ -5,11 +5,16 @@ for every row at once, with a mask per row: a row stops at the first dimension w
 posteriori estimate β₀·β_m·|[exp(-i·h·T_m)·e₁]_m| (Saad 1992) is within the cell's share of
 `tol`, and keeps its own coefficients. A cell no dimension up to `M_MAX` resolves is split in
 halves until it is. The tridiagonal T and every inner product and norm are float64.
+
+On the CPU in complex128 the whole run is one call to the engine (`_rust_krylov`), the same
+algorithm with the same stopping rule, estimate and refusals; this torch path is the fallback
+(complex64, CUDA, and `backend="torch-kron"` or `"torch-ref"`).
 """
 
 import torch
 
 from cosmiq._errors import refuse
+from cosmiq.emulator import _rust_krylov
 from cosmiq.emulator._contracts import Problem
 from cosmiq.emulator._dense import initial_state
 from cosmiq.emulator._hamiltonian import bit_sum
@@ -28,16 +33,29 @@ MAX_PIECES = 1 << 16
 
 
 def evolve_krylov(
-    problem: Problem, v: torch.Tensor, dtype: torch.dtype, tol: float
+    problem: Problem,
+    v: torch.Tensor,
+    dtype: torch.dtype,
+    tol: float,
+    *,
+    native: bool = False,
+    pieces: list[int] | None = None,
 ) -> tuple[torch.Tensor, float]:
     """ψ(T) [B, D] and its error estimate: the cells' Lanczos estimates summed, plus the
-    rounding over every exponential. Runs without autograd."""
+    rounding over every exponential. Runs without autograd. `native`: the whole run in the
+    engine (`_rust_krylov`; complex128 on the CPU), the same algorithm. `pieces`: each cell's
+    pieces are appended to it."""
     batch, cells, atoms = problem.batch_size, problem.n_cells, problem.n_atoms
     psi = initial_state(problem, dtype).detach().clone()
+    if native:
+        psi, total, exponentials = _rust_krylov.evolve(
+            problem, psi, v, tol, M_MAX, MAX_PIECES, pieces
+        )
+        return psi, total + rounding_error(atoms, exponentials, dtype, KRYLOV_ROUNDING)
     norms = row_norms(psi)
     diag = torch.empty(batch, 1 << atoms, dtype=real_dtype(dtype), device=psi.device)
     share = tol / cells
-    pieces, total, exponentials = 1, 0.0, 0
+    count, total, exponentials = 1, 0.0, 0
     for k in range(cells):
         bit_sum(-problem.detuning[:, k].detach().to(diag.dtype), diag).add_(v)
         omega = problem.omega[:, k].detach()
@@ -45,20 +63,22 @@ def evolve_krylov(
         hamiltonian = _Hamiltonian(diag, flip.to(dtype))
         while True:
             out, error, used = psi, 0.0, 0
-            for _ in range(pieces):
-                result = lanczos(hamiltonian, out, problem.dt / pieces, share / pieces)
+            for _ in range(count):
+                result = lanczos(hamiltonian, out, problem.dt / count, share / count)
                 if result is None:
                     break
                 out, piece_error, piece_used = result
                 error, used = error + piece_error, max(used, piece_used)
             else:
                 break
-            if pieces >= MAX_PIECES:
+            if count >= MAX_PIECES:
                 refuse("ENG_CONVERGE", cell=k, pieces=MAX_PIECES)
-            pieces *= 2
-        psi, total, exponentials = out, total + error, exponentials + pieces
-        if pieces > 1 and 3 * used <= M_MAX:
-            pieces //= 2
+            count *= 2
+        psi, total, exponentials = out, total + error, exponentials + count
+        if pieces is not None:
+            pieces.append(count)
+        if count > 1 and 3 * used <= M_MAX:
+            count //= 2
     if dtype == torch.complex64:
         renormalize(psi, norms)  # the unitary steps keep the norm: drop the rounding's drift
     return psi, total + rounding_error(atoms, exponentials, dtype, KRYLOV_ROUNDING)

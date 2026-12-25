@@ -291,7 +291,7 @@ class EngineOptions:
     N ≤ 10, complex128, Strang only, on rust, torch-kron or torch-ref."""
     backend: Backend = "auto"
     """"auto": on the CPU in complex128, `rust`, the compiled engine (`cosmiq._rs`), for split,
-    dense, density_matrix and uᵢ; elsewhere `torch-kron`, or `triton` when it has proved
+    dense, density_matrix, krylov and uᵢ; elsewhere `torch-kron`, or `triton` when it has proved
     itself (plan §4.5). "rust" asks for the engine (the CPU and complex128 only);
     "torch-kron" and "torch-ref" run torch's path everywhere, as 0.2.0 did."""
     precision: Precision = "auto"

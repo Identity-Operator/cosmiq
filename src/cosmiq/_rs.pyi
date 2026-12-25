@@ -199,3 +199,21 @@ def hw_forward(
     counts: _I,
     deferred: _I,
 ) -> None: ...
+def kry_forward(
+    omega: _F,
+    phase: _F,
+    detuning: _F,
+    v: _F,
+    b: int,
+    t: int,
+    n: int,
+    dt: float,
+    tol: float,
+    m_max: int,
+    max_pieces: int,
+    x: _C,
+    pieces: _I,
+) -> tuple[float, int, int]: ...
+def kry_tri_exp(
+    alpha: list[float], beta: list[float], h: float
+) -> tuple[list[float], list[float]]: ...
