@@ -3,6 +3,7 @@ threads="auto"'s cap at them, for the engine's calls inside a run and outside on
 backward pass), and blockade's native cells going through the same choice. Fake cgroup trees
 stand in for the machine's; the cap never changes a result's bits."""
 
+import dataclasses
 import os
 from collections.abc import Iterator
 from pathlib import Path
@@ -12,8 +13,10 @@ import pytest
 import torch
 
 from cosmiq import _rs, _threads_seen
-from cosmiq.emulator import _adjoint, _blockade, _rust, _rust_blockade, _split, _threads
+from cosmiq.emulator import _adjoint, _blockade, _engine, _rust, _rust_blockade, _split, _threads
+from cosmiq.emulator._contracts import EngineOptions
 from cosmiq.emulator._hamiltonian import interaction_diagonal
+from emulator.test_rust_density import problem as dm_problem
 
 CPU = torch.device("cpu")
 C128 = torch.complex128
@@ -227,6 +230,22 @@ def test_rust_threads_passes_the_engine_count(monkeypatch: pytest.MonkeyPatch) -
     with _threads.applied(16, 1, "torch", CPU):
         _rust.threads()
     assert seen == [2, 8]
+
+
+@pytest.mark.usefixtures("capped")
+def test_density_matrix_skips_the_table() -> None:
+    """Under "auto" a density_matrix run takes torch's count held to the usable CPUs at a size
+    where a split run takes the table's entry."""
+    p = dm_problem(3, 2, "both")
+    dm = _engine.evolve(p, EngineOptions(method="density_matrix", n_sub=2, order=2))
+    assert dm.info.notes[-1] == "threads: 2 (cosmiq's choice for density_matrix; torch had 8)"
+    closed = dataclasses.replace(p, channels=None)
+    split = _engine.evolve(closed, EngineOptions(method="split", gradient="none"))
+    assert split.info.notes[-1] == "threads: 1 (cosmiq's choice for 2^N·B = 16; torch had 8)"
+    assert torch.get_num_threads() == 8
+    assert _threads.choose(3, 2, "auto", CPU, table=False) == 2
+    with _threads.applied(3, 2, "auto", CPU, table=False):
+        assert torch.get_num_threads() == 2
 
 
 # --- blockade through the choice --------------------------------------------------------------

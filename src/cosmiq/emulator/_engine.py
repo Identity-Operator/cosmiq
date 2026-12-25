@@ -94,12 +94,18 @@ def evolve(
     - `method="auto"` runs `dense` on the CPU up to N_DENSE atoms (`_routed`), with no error
       estimate: the exact cell model.
     - CPU threads: the call runs at `_threads.applied`'s count (`options.threads`), restored
-      when it returns or raises; the count it set is the last note.
+      when it returns or raises; the count it set is the last note. Under "auto" a
+      density_matrix run skips `_threads.TABLE` (its entries each cost far more than an
+      amplitude): torch's count, held to the usable CPUs.
     """
     options = EngineOptions() if options is None else options
     _check_options(options, gate)
     with _threads.applied(
-        problem.n_atoms, problem.batch_size, options.threads, problem.omega.device
+        problem.n_atoms,
+        problem.batch_size,
+        options.threads,
+        problem.omega.device,
+        table=options.method != "density_matrix",
     ) as note:
         start = time.perf_counter()
         device = problem.omega.device

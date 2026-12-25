@@ -391,6 +391,9 @@ count set before `import cosmiq` can't be told from torch's default.
   CPU limit), rounded down; elsewhere the CPU count. Above the small-register sizes, torch's
   count is lowered to that number for the run when it is higher, as in a container whose
   quota is below the CPUs it can see.
+- **`method="density_matrix"`** keeps torch's count at every size, held to the CPUs you can
+  use: each entry of a density matrix carries far more work than a state's amplitude, so
+  fewer threads didn't pay even on small registers.
 - `threads="torch"` leaves torch's count alone (cosmiq 0.1's behaviour); `threads=4` runs at
   exactly 4 threads.
 - **What it covers:** the run itself. The gradient's backward pass runs after the run returns,

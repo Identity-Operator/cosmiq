@@ -14,3 +14,7 @@ features:
     ``space="blockade"``'s compiled cells, forward and gradient, run at ``threads="auto"``'s
     count, chosen from the subspace's size and held to the usable CPUs, instead of torch's
     count as it is.
+fixes:
+  - |
+    ``method="density_matrix"`` under ``threads="auto"`` no longer drops to fewer threads on
+    small registers, where it ran slower: it keeps torch's count, held to the usable CPUs.

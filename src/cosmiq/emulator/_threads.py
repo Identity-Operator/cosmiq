@@ -45,8 +45,10 @@ from cosmiq import _threads_seen
 TABLE: tuple[tuple[int, int], ...] = ((10, 1), (11, 2), (12, 1))
 """(largest log2(2^N·B), threads), ascending: a call with S = 2^N·B amplitude-rows takes the
 first entry whose bound is ≥ log2(S); beyond the last entry, torch's count is left as it is.
-Measured on many-core CPUs: up to 2^12 amplitude-rows, fewer threads than torch's default were
-as fast or faster."""
+Measured on many-core CPUs and again on a small cloud machine (split, blockade and device-noise
+runs): up to 2^12 amplitude-rows, fewer threads than torch's default were as fast or faster.
+A density_matrix run skips it (`choose`'s `table`): it was faster at torch's count at every
+size."""
 ENV = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "TORCH_NUM_THREADS")
 """A count set through any of these turns "auto" off (torch's count is left as it is)."""
 
@@ -149,13 +151,16 @@ def choose(
     device: torch.device,
     current: int | None = None,
     rows: int | None = None,
+    table: bool = True,
 ) -> int | None:
     """The intra-op count for this call, or None to leave torch's alone: None on CUDA and for
     "torch"; k for an int k; for "auto", min(TABLE's entry, the current count, the usable
     CPUs), and beyond the table the usable CPUs when they are fewer than the current count, but
     None when any of ENV is set or the current count differs from AT_IMPORT. `current` is the
     calling thread's count to decide from (torch's own, `torch.get_num_threads()`, when None);
-    `rows` the amplitude-rows to decide from (2^N·B when None)."""
+    `rows` the amplitude-rows to decide from (2^N·B when None). `table=False` skips TABLE (a
+    density_matrix run, whose entries each cost far more than an amplitude): the usable CPUs
+    when fewer than the current count, else None."""
     if device.type != "cpu" or setting == "torch":
         return None
     if isinstance(setting, int):
@@ -169,7 +174,7 @@ def choose(
     if rows is None:
         rows = (1 << n_atoms) * batch
     cap = _usable()
-    for bound, threads in TABLE:
+    for bound, threads in TABLE if table else ():
         if rows <= 1 << bound:
             return min(threads, current, cap)
     return cap if cap < current else None
@@ -222,6 +227,7 @@ def applied(
     setting: int | Literal["auto", "torch"],
     device: torch.device,
     rows: int | None = None,
+    table: bool = True,
 ) -> Iterator[str | None]:
     """Sets `choose`'s count for the block on the calling thread and restores that thread's
     previous count in `finally` (after success and after an exception); yields the note, or
@@ -232,7 +238,7 @@ def applied(
     A thread whose count is one another thread's call set (it picked it up when it started)
     is treated as being at the count beneath: "auto" decides from that, the call runs at it
     when "auto" leaves the count alone, and it is what the thread gets back. `rows`: the
-    amplitude-rows `choose` decides from (2^N·B when None)."""
+    amplitude-rows `choose` decides from (2^N·B when None); `table`: `choose`'s."""
     held = _HELD
     note: str | None = None
     if held.depth:
@@ -244,7 +250,7 @@ def applied(
                 current = torch.get_num_threads()
                 beneath = _beneath(current)
                 previous = current if beneath is None else beneath
-                threads = choose(n_atoms, batch, setting, device, previous, rows)
+                threads = choose(n_atoms, batch, setting, device, previous, rows, table)
                 if beneath is not None and threads is None:
                     threads = previous  # "auto" leaves it: the thread's own count, not the hold's
                 if threads is not None and (
@@ -255,7 +261,9 @@ def applied(
                         note = f"threads: {threads} (threads={threads})"
                     elif threads != previous:
                         size = (
-                            f"2^N·B = {(1 << n_atoms) * batch}"
+                            "density_matrix"
+                            if not table
+                            else f"2^N·B = {(1 << n_atoms) * batch}"
                             if rows is None
                             else f"{rows} amplitude-rows"
                         )
