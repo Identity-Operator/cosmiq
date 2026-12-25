@@ -1,0 +1,11 @@
+---
+features:
+  - |
+    The compiled engine has AVX-512 kernels for the split engine's steps (forward runs and
+    reverse sweeps, and so ``noise="hardware"``'s record pass) and ``density_matrix``, chosen
+    at run time on a CPU with AVX-512 (avx512f); other CPUs keep the AVX2 and FMA kernels or
+    the portable ones. The forward rotations there take three atoms per pass over the state.
+    Results are bitwise those of the AVX2 and portable kernels. ``cosmiq._rs.isa_name()``
+    reports ``"avx512"`` when they run, and the environment variable ``COSMIQ_RUST_ISA``
+    (``"avx2+fma"`` or ``"scalar"``) caps the choice, as ``COSMIQ_RUST_SCALAR=1`` does for the
+    portable kernels.

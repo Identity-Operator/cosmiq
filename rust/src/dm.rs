@@ -39,8 +39,8 @@
 
 use super::arr::{check, ro, rw};
 use super::{
-    Acc, C, CB, KQ, ONE, P, PAR_D, Pc, Red, St, V, cadd, cis_neg, cmul, conj, cscale, factor,
-    fold_full, fold_lanes, from_aosoa, lanes2_back, pair_back, sum_into, tile_base, tile_rot,
+    Acc, C, CB, G, KQ, ONE, P, PAR_D, Pc, Red, St, V, cadd, cis_neg, cmul, conj, cscale, factor,
+    fold_full, fold_lanes, from_aosoa, lanes2_back_g, pair_back_g, sum_into, tile_base, tile_rot_g,
     to_aosoa,
 };
 use numpy::{PyReadonlyArrayDyn, PyReadwriteArrayDyn};
@@ -471,27 +471,29 @@ enum TOp<'a> {
     TL(&'a [f64], bool, St),
 }
 
+/// A block's steps; `W` is the leaf's group (split's `G`): the rotations take it, the rest
+/// its 4-lane half.
 #[inline(always)]
-unsafe fn blk_ops<T: V>(x: St, ops: &[Op], off: usize, k: usize) {
+unsafe fn blk_ops<W: G>(x: St, ops: &[Op], off: usize, k: usize) {
     for op in ops {
         match *op {
-            Op::T(w, adj) => trans_block::<T>(x, off, k, w, adj),
-            Op::D(dg, cj) => diag_run::<T>(x, None, cj, dg, off, 1 << k),
-            Op::R(rot) => super::block_rot::<T>(x, off, k, rot),
-            Op::DL(dg, cj, y) => diag_run::<T>(y, None, cj, dg, off, 1 << k),
-            Op::DP(dg, y) => diag_run::<T>(x, Some(y), false, dg, off, 1 << k),
-            Op::TL(w, adj, y) => trans_block::<T>(y, off, k, w, adj),
+            Op::T(w, adj) => trans_block::<W::H>(x, off, k, w, adj),
+            Op::D(dg, cj) => diag_run::<W::H>(x, None, cj, dg, off, 1 << k),
+            Op::R(rot) => super::block_rot_g::<W>(x, off, k, rot),
+            Op::DL(dg, cj, y) => diag_run::<W::H>(y, None, cj, dg, off, 1 << k),
+            Op::DP(dg, y) => diag_run::<W::H>(x, Some(y), false, dg, off, 1 << k),
+            Op::TL(w, adj, y) => trans_block::<W::H>(y, off, k, w, adj),
         }
     }
 }
 
 #[inline(always)]
-unsafe fn tile_ops<T: V>(x: St, ops: &[TOp], base: usize, g: (usize, usize, usize)) {
+unsafe fn tile_ops<W: G>(x: St, ops: &[TOp], base: usize, g: (usize, usize, usize)) {
     for op in ops {
         match *op {
-            TOp::T(w, adj) => trans_tile::<T>(x, base, g, w, adj),
-            TOp::R(rot) => tile_rot::<T>(x, base, g, rot),
-            TOp::TL(w, adj, y) => trans_tile::<T>(y, base, g, w, adj),
+            TOp::T(w, adj) => trans_tile::<W::H>(x, base, g, w, adj),
+            TOp::R(rot) => tile_rot_g::<W>(x, base, g, rot),
+            TOp::TL(w, adj, y) => trans_tile::<W::H>(y, base, g, w, adj),
         }
     }
 }
@@ -499,7 +501,7 @@ unsafe fn tile_ops<T: V>(x: St, ops: &[TOp], base: usize, g: (usize, usize, usiz
 /// One block backward: the block steps `pre` on (conj(rho), λ) (b's, and λ's through `Op::DL`
 /// and `Op::TL`), then R(β) on the low bits with the reductions (split's `block_back`).
 #[inline(always)]
-unsafe fn blk_back<T: V>(
+unsafe fn blk_back<W: G>(
     b: St,
     l: St,
     off: usize,
@@ -510,9 +512,9 @@ unsafe fn blk_back<T: V>(
     acc: Option<&mut [Acc]>,
 ) {
     let len = 1usize << k;
-    blk_ops::<T>(b, pre, off, k);
+    blk_ops::<W>(b, pre, off, k);
     let want = acc.is_some();
-    let (s0, s1) = lanes2_back::<T>(b, l, off, len, rot[0], rot[1], want);
+    let (s0, s1) = lanes2_back_g::<W>(b, l, off, len, rot[0], rot[1], want);
     let mut acc = acc;
     if let Some(a) = acc.as_deref_mut() {
         fold_lanes(&s0, 0, &mut a[m - 1]);
@@ -520,14 +522,14 @@ unsafe fn blk_back<T: V>(
     }
     for q in 2..k {
         let st = 1usize << q;
-        let (c, s) = (T::splat(rot[q].0), T::splat(rot[q].1));
-        let mut red = Red::<T>::zero();
+        let (c, s) = (W::splat(rot[q].0), W::splat(rot[q].1));
+        let mut red = Red::<W::H>::zero();
         let mut base = off;
         while base < off + len {
             let mut t = 0;
             while t < st {
                 let r = if want { Some(&mut red) } else { None };
-                pair_back(b, l, base + t, base + t + st, c, s, r);
+                pair_back_g(b, l, base + t, base + t + st, c, s, r);
                 t += 4;
             }
             base += 2 * st;
@@ -550,35 +552,39 @@ struct Kern {
 /// The leaves, compiled per instruction set as split's `kern_table!` (the generic kernels
 /// above are `#[inline(always)]`, so they become the leaf's own code).
 macro_rules! dm_table {
-    ($modname:ident, $t:ty $(, $feat:literal)?) => {
+    ($modname:ident, $g:ty $(, $feat:literal)?) => {
         mod $modname {
             use super::{Acc, Kern, Op, St, TOp};
             $(#[target_feature(enable = $feat)])?
             unsafe fn blk(x: St, ops: &[Op], off: usize, k: usize) {
-                super::blk_ops::<$t>(x, ops, off, k)
+                super::blk_ops::<$g>(x, ops, off, k)
             }
             $(#[target_feature(enable = $feat)])?
             unsafe fn tile(x: St, ops: &[TOp], base: usize, g: (usize, usize, usize)) {
-                super::tile_ops::<$t>(x, ops, base, g)
+                super::tile_ops::<$g>(x, ops, base, g)
             }
             $(#[target_feature(enable = $feat)])?
             unsafe fn back_blk(b: St, l: St, off: usize, k: usize, m: usize, rot: &[(f64, f64)], pre: &[Op], acc: Option<&mut [Acc]>) {
-                super::blk_back::<$t>(b, l, off, k, m, rot, pre, acc)
+                super::blk_back::<$g>(b, l, off, k, m, rot, pre, acc)
             }
             $(#[target_feature(enable = $feat)])?
             unsafe fn back_tile(b: St, l: St, base: usize, g: (usize, usize, usize), m: usize, rot: &[(f64, f64)], acc: Option<&mut [Acc]>) {
-                crate::tile_back::<$t>(b, l, base, g, m, rot, acc)
+                crate::tile_back_g::<$g>(b, l, base, g, m, rot, acc)
             }
             pub(super) const KERN: Kern = Kern { blk, tile, back_blk, back_tile };
         }
     };
 }
-dm_table!(d_scalar, crate::S4);
+dm_table!(d_scalar, crate::Pair<crate::S4>);
 #[cfg(target_arch = "x86_64")]
-dm_table!(d_avx2, crate::avx::A4, "avx2,fma");
+dm_table!(d_avx2, crate::Pair<crate::avx::A4>, "avx2,fma");
+#[cfg(target_arch = "x86_64")]
+dm_table!(d_avx512, crate::avx512::G8, "avx512f,avx2,fma");
 
 fn kern() -> &'static Kern {
     match crate::isa() {
+        #[cfg(target_arch = "x86_64")]
+        crate::Isa::Avx512 => &d_avx512::KERN,
         #[cfg(target_arch = "x86_64")]
         crate::Isa::Avx2 => &d_avx2::KERN,
         crate::Isa::Scalar => &d_scalar::KERN,

@@ -184,6 +184,151 @@ mod avx {
     }
 }
 
+// ------------------------------------------------------------------ whole AoSoA groups
+
+/// One AoSoA-4 group, four amplitudes (re[4] then im[4], 8 doubles), as the rotations see it:
+/// every operation is lane by lane over the 8 doubles, re and im under the same real
+/// coefficients, so a group's results are its two halves' results under `V`, bit for bit.
+/// `H` is the half (re or im) as a 4-lane vector, for the diagonal and the reductions.
+trait G: Copy {
+    type H: V;
+    /// Whether the forward rotations take three bits a sweep, in blocks and in tiles, rather
+    /// than two in blocks and one in tiles: eight groups held in registers, AVX-512's 32. Each
+    /// amplitude gets the same operations in the same order either way (`rot_groups`).
+    const FUSE3: bool;
+    unsafe fn ld(p: *const f64) -> Self;
+    unsafe fn st(self, p: *mut f64);
+    fn splat(x: f64) -> Self;
+    /// a on the re half and on the im half
+    fn arr(a: [f64; 4]) -> Self;
+    fn mul(self, o: Self) -> Self;
+    /// self*b + c
+    fn fma(self, b: Self, c: Self) -> Self;
+    /// c - self*b
+    fn fnma(self, b: Self, c: Self) -> Self;
+    /// lanes [1,0,3,2] in each half
+    fn sw1(self) -> Self;
+    /// lanes [2,3,0,1] in each half
+    fn sw2(self) -> Self;
+    /// (re, im)
+    fn halves(self) -> (Self::H, Self::H);
+}
+
+/// A group as two 4-lane vectors: the scalar and AVX2 leaves' groups, the same operations as
+/// on (re, im) one after the other.
+#[derive(Clone, Copy)]
+struct Pair<T: V>(T, T);
+impl<T: V> G for Pair<T> {
+    type H = T;
+    const FUSE3: bool = false;
+    #[inline(always)]
+    unsafe fn ld(p: *const f64) -> Self {
+        Pair(T::ld(p), T::ld(p.add(4)))
+    }
+    #[inline(always)]
+    unsafe fn st(self, p: *mut f64) {
+        self.0.st(p);
+        self.1.st(p.add(4));
+    }
+    #[inline(always)]
+    fn splat(x: f64) -> Self {
+        Pair(T::splat(x), T::splat(x))
+    }
+    #[inline(always)]
+    fn arr(a: [f64; 4]) -> Self {
+        Pair(T::arr(a), T::arr(a))
+    }
+    #[inline(always)]
+    fn mul(self, o: Self) -> Self {
+        Pair(self.0.mul(o.0), self.1.mul(o.1))
+    }
+    #[inline(always)]
+    fn fma(self, b: Self, c: Self) -> Self {
+        Pair(self.0.fma(b.0, c.0), self.1.fma(b.1, c.1))
+    }
+    #[inline(always)]
+    fn fnma(self, b: Self, c: Self) -> Self {
+        Pair(self.0.fnma(b.0, c.0), self.1.fnma(b.1, c.1))
+    }
+    #[inline(always)]
+    fn sw1(self) -> Self {
+        Pair(self.0.sw1(), self.1.sw1())
+    }
+    #[inline(always)]
+    fn sw2(self) -> Self {
+        Pair(self.0.sw2(), self.1.sw2())
+    }
+    #[inline(always)]
+    fn halves(self) -> (T, T) {
+        (self.0, self.1)
+    }
+}
+
+/// A group in one AVX-512 register (the AVX-512 leaf's).
+#[cfg(target_arch = "x86_64")]
+mod avx512 {
+    use super::G;
+    use super::avx::A4;
+    use std::arch::x86_64::*;
+    #[derive(Clone, Copy)]
+    pub struct G8(__m512d);
+    impl G for G8 {
+        type H = A4;
+        const FUSE3: bool = true;
+        #[inline(always)]
+        unsafe fn ld(p: *const f64) -> Self {
+            G8(_mm512_loadu_pd(p))
+        }
+        #[inline(always)]
+        unsafe fn st(self, p: *mut f64) {
+            _mm512_storeu_pd(p, self.0)
+        }
+        #[inline(always)]
+        fn splat(x: f64) -> Self {
+            unsafe { G8(_mm512_set1_pd(x)) }
+        }
+        #[inline(always)]
+        fn arr(a: [f64; 4]) -> Self {
+            unsafe {
+                G8(_mm512_setr_pd(
+                    a[0], a[1], a[2], a[3], a[0], a[1], a[2], a[3],
+                ))
+            }
+        }
+        #[inline(always)]
+        fn mul(self, o: Self) -> Self {
+            unsafe { G8(_mm512_mul_pd(self.0, o.0)) }
+        }
+        #[inline(always)]
+        fn fma(self, b: Self, c: Self) -> Self {
+            unsafe { G8(_mm512_fmadd_pd(self.0, b.0, c.0)) }
+        }
+        #[inline(always)]
+        fn fnma(self, b: Self, c: Self) -> Self {
+            unsafe { G8(_mm512_fnmadd_pd(self.0, b.0, c.0)) }
+        }
+        #[inline(always)]
+        fn sw1(self) -> Self {
+            // within each 128-bit lane, the high element then the low one
+            unsafe { G8(_mm512_permute_pd::<0b0101_0101>(self.0)) }
+        }
+        #[inline(always)]
+        fn sw2(self) -> Self {
+            // within each 256-bit half, elements [2, 3, 0, 1]
+            unsafe { G8(_mm512_permutex_pd::<0b01_00_11_10>(self.0)) }
+        }
+        #[inline(always)]
+        fn halves(self) -> (A4, A4) {
+            unsafe {
+                (
+                    A4(_mm512_castpd512_pd256(self.0)),
+                    A4(_mm512_extractf64x4_pd::<1>(self.0)),
+                )
+            }
+        }
+    }
+}
+
 // ------------------------------------------------------------------ complex scalars
 
 /// complex128 as numpy and torch hold it: (re, im), `#[repr(C)]`.
@@ -272,6 +417,8 @@ const CB: usize = 6;
 const KQ: usize = 10;
 /// From this many amplitudes a row's layer is split across threads.
 const PAR_D: usize = 1 << 14;
+/// A layer split across threads has at least 2^PAR_BITS blocks (`shape`).
+const PAR_BITS: usize = 3;
 
 struct Shape {
     n: usize,
@@ -281,7 +428,13 @@ struct Shape {
 }
 
 fn shape(n: usize) -> Shape {
-    let k = n.min(LOW);
+    // From PAR_D a row's layer splits across threads: at least 2^PAR_BITS blocks, so that
+    // more than two threads have blocks to take (N = 14 had two, of 2^13 amplitudes).
+    let k = if (1usize << n) >= PAR_D {
+        LOW.min(n - PAR_BITS)
+    } else {
+        n.min(LOW)
+    };
     let mut groups = vec![];
     let mut g = k;
     while g < n {
@@ -550,71 +703,96 @@ unsafe fn diag_run<T: V>(x: St, pair: Option<St>, dg: &Diag, off: usize, len: us
 
 /// Rotations on bits 0 and 1 (in-vector), fused.
 #[inline(always)]
-unsafe fn lanes2<T: V>(x: St, off: usize, len: usize, r0: (f64, f64), r1: (f64, f64)) {
+unsafe fn lanes2<W: G>(x: St, off: usize, len: usize, r0: (f64, f64), r1: (f64, f64)) {
     // y_own = c x_own + p x_partner, p = -s on bit-clear lanes and +s on bit-set lanes
-    let (c0, p0) = (T::splat(r0.0), T::arr([-r0.1, r0.1, -r0.1, r0.1]));
-    let (c1, p1) = (T::splat(r1.0), T::arr([-r1.1, -r1.1, r1.1, r1.1]));
+    let (c0, p0) = (W::splat(r0.0), W::arr([-r0.1, r0.1, -r0.1, r0.1]));
+    let (c1, p1) = (W::splat(r1.0), W::arr([-r1.1, -r1.1, r1.1, r1.1]));
     let mut t = 0;
     while t < len {
-        let o = off + t;
-        let (xr, xi) = x.ld::<T>(o);
-        let (yr, yi) = (p0.fma(xr.sw1(), c0.mul(xr)), p0.fma(xi.sw1(), c0.mul(xi)));
-        x.st(
-            o,
-            (p1.fma(yr.sw2(), c1.mul(yr)), p1.fma(yi.sw2(), c1.mul(yi))),
-        );
+        let p = x.re(off + t);
+        let v = W::ld(p);
+        let y = p0.fma(v.sw1(), c0.mul(v));
+        p1.fma(y.sw2(), c1.mul(y)).st(p);
         t += 4;
     }
 }
 
-/// Rotations on bits q, q+1 (>= 2) in one sweep.
+/// R(r[j]) on bit j of the index into `p` (j = 0, 1, then 2 for eight groups), bit by bit:
+/// each group gets `rot_pair`'s operations in ascending bit order, so fusing changes no bit.
 #[inline(always)]
-unsafe fn hi2<T: V>(x: St, off: usize, len: usize, q: usize, r0: (f64, f64), r1: (f64, f64)) {
+unsafe fn rot_groups<W: G, const M: usize>(p: [*mut f64; M], c: &[W; 3], s: &[W; 3]) {
+    // loads by loop, not `array::from_fn`: no vector work in a closure (it would leave the leaf)
+    let mut v = [W::ld(p[0]); M];
+    for e in 1..M {
+        v[e] = W::ld(p[e]);
+    }
+    let mut h = 1;
+    let mut j = 0;
+    while h < M {
+        for e in 0..M {
+            if e & h == 0 {
+                let (a, b) = (v[e], v[e + h]);
+                v[e] = s[j].fnma(b, c[j].mul(a));
+                v[e + h] = s[j].fma(a, c[j].mul(b));
+            }
+        }
+        h *= 2;
+        j += 1;
+    }
+    for e in 0..M {
+        v[e].st(p[e]);
+    }
+}
+
+/// The rotations of bits q, q+1, q+2 (the last of `bits` repeated past it) as splats.
+#[inline(always)]
+fn coefs<W: G>(rot: &[(f64, f64)], q: usize, bits: usize) -> ([W; 3], [W; 3]) {
+    let r = [rot[q], rot[q + 1.min(bits - 1)], rot[q + 2.min(bits - 1)]];
+    (
+        [W::splat(r[0].0), W::splat(r[1].0), W::splat(r[2].0)],
+        [W::splat(r[0].1), W::splat(r[1].1), W::splat(r[2].1)],
+    )
+}
+
+/// Rotations on bits q .. q+F (>= 2; F = 2, or 3 with `G::FUSE3`) in one sweep of a block.
+#[inline(always)]
+unsafe fn hi_fused<W: G, const M: usize>(
+    x: St,
+    off: usize,
+    len: usize,
+    q: usize,
+    rot: &[(f64, f64)],
+) {
     let s = 1usize << q;
-    let (c0, s0) = (T::splat(r0.0), T::splat(r0.1));
-    let (c1, s1) = (T::splat(r1.0), T::splat(r1.1));
+    let (c, sn) = coefs::<W>(rot, q, M.trailing_zeros() as usize);
     let mut base = off;
     while base < off + len {
         let mut t = 0;
         while t < s {
-            let o = [base + t, base + t + s, base + t + 2 * s, base + t + 3 * s];
-            for part in 0..2 {
-                let ptr = |e: usize| if part == 0 { x.re(o[e]) } else { x.im(o[e]) };
-                let v: [T; 4] = std::array::from_fn(|e| T::ld(ptr(e)));
-                let a0 = s0.fnma(v[1], c0.mul(v[0]));
-                let a1 = s0.fma(v[0], c0.mul(v[1]));
-                let a2 = s0.fnma(v[3], c0.mul(v[2]));
-                let a3 = s0.fma(v[2], c0.mul(v[3]));
-                s1.fnma(a2, c1.mul(a0)).st(ptr(0));
-                s1.fma(a0, c1.mul(a2)).st(ptr(2));
-                s1.fnma(a3, c1.mul(a1)).st(ptr(1));
-                s1.fma(a1, c1.mul(a3)).st(ptr(3));
+            let mut p = [x.re(base + t); M];
+            for e in 1..M {
+                p[e] = x.re(base + t + e * s);
             }
+            rot_groups::<W, M>(p, &c, &sn);
             t += 4;
         }
-        base += 4 * s;
+        base += M * s;
     }
 }
 
-/// y0 = c a - s b ; y1 = s a + c b on one vector pair, re and im.
+/// y0 = c a - s b ; y1 = s a + c b on one group pair, re and im.
 #[inline(always)]
-unsafe fn rot_pair<T: V>(x: St, oa: usize, ob: usize, c: T, s: T) {
-    for part in 0..2 {
-        let (pa, pb) = if part == 0 {
-            (x.re(oa), x.re(ob))
-        } else {
-            (x.im(oa), x.im(ob))
-        };
-        let (a, b) = (T::ld(pa), T::ld(pb));
-        s.fnma(b, c.mul(a)).st(pa);
-        s.fma(a, c.mul(b)).st(pb);
-    }
+unsafe fn rot_pair<W: G>(x: St, oa: usize, ob: usize, c: W, s: W) {
+    let (pa, pb) = (x.re(oa), x.re(ob));
+    let (a, b) = (W::ld(pa), W::ld(pb));
+    s.fnma(b, c.mul(a)).st(pa);
+    s.fma(a, c.mul(b)).st(pb);
 }
 
 #[inline(always)]
-unsafe fn hi1<T: V>(x: St, off: usize, len: usize, q: usize, r: (f64, f64)) {
+unsafe fn hi1<W: G>(x: St, off: usize, len: usize, q: usize, r: (f64, f64)) {
     let s = 1usize << q;
-    let (c, sn) = (T::splat(r.0), T::splat(r.1));
+    let (c, sn) = (W::splat(r.0), W::splat(r.1));
     let mut base = off;
     while base < off + len {
         let mut t = 0;
@@ -627,39 +805,73 @@ unsafe fn hi1<T: V>(x: St, off: usize, len: usize, q: usize, r: (f64, f64)) {
 }
 
 #[inline(always)]
-unsafe fn block_rot<T: V>(x: St, off: usize, k: usize, rot: &[(f64, f64)]) {
+unsafe fn block_rot_g<W: G>(x: St, off: usize, k: usize, rot: &[(f64, f64)]) {
     let len = 1usize << k;
-    lanes2::<T>(x, off, len, rot[0], rot[1]);
+    lanes2::<W>(x, off, len, rot[0], rot[1]);
     let mut q = 2;
+    if W::FUSE3 {
+        while q + 2 < k {
+            hi_fused::<W, 8>(x, off, len, q, rot);
+            q += 3;
+        }
+    }
     while q + 1 < k {
-        hi2::<T>(x, off, len, q, rot[q], rot[q + 1]);
+        hi_fused::<W, 4>(x, off, len, q, rot);
         q += 2;
     }
     if q < k {
-        hi1::<T>(x, off, len, q, rot[q]);
+        hi1::<W>(x, off, len, q, rot[q]);
+    }
+}
+
+/// Bits q .. q + log2(M) of a tile in one sweep (M rows at a time).
+#[inline(always)]
+unsafe fn tile_fused<W: G, const M: usize>(
+    x: St,
+    base: usize,
+    g: (usize, usize, usize),
+    q: usize,
+    rot: &[(f64, f64)],
+) {
+    let (g0, g1, cb) = g;
+    let c = 1usize << cb;
+    let rows = 1usize << (g1 - g0);
+    let (cv, sv) = coefs::<W>(rot, q, M.trailing_zeros() as usize);
+    let rs = 1usize << (q - g0);
+    let mut r = 0;
+    while r < rows {
+        for rr in r..r + rs {
+            let mut t = 0;
+            while t < c {
+                let mut p = [x.re(base + (rr << g0) + t); M];
+                for e in 1..M {
+                    p[e] = x.re(base + ((rr + e * rs) << g0) + t);
+                }
+                rot_groups::<W, M>(p, &cv, &sv);
+                t += 4;
+            }
+        }
+        r += M * rs;
     }
 }
 
 #[inline(always)]
-unsafe fn tile_rot<T: V>(x: St, base: usize, g: (usize, usize, usize), rot: &[(f64, f64)]) {
-    let (g0, g1, cb) = g;
-    let c = 1usize << cb;
-    let rows = 1usize << (g1 - g0);
-    for q in g0..g1 {
-        let (cv, sv) = (T::splat(rot[q].0), T::splat(rot[q].1));
-        let rs = 1usize << (q - g0);
-        let mut r = 0;
-        while r < rows {
-            for rr in r..r + rs {
-                let (o0, o1) = (base + (rr << g0), base + ((rr + rs) << g0));
-                let mut t = 0;
-                while t < c {
-                    rot_pair(x, o0 + t, o1 + t, cv, sv);
-                    t += 4;
-                }
-            }
-            r += 2 * rs;
+unsafe fn tile_rot_g<W: G>(x: St, base: usize, g: (usize, usize, usize), rot: &[(f64, f64)]) {
+    let (g0, g1, _) = g;
+    let mut q = g0;
+    if W::FUSE3 {
+        while q + 3 <= g1 {
+            tile_fused::<W, 8>(x, base, g, q, rot);
+            q += 3;
         }
+    }
+    while W::FUSE3 && q + 2 <= g1 {
+        tile_fused::<W, 4>(x, base, g, q, rot);
+        q += 2;
+    }
+    while q < g1 {
+        tile_fused::<W, 2>(x, base, g, q, rot);
+        q += 1;
     }
 }
 
@@ -682,8 +894,17 @@ fn acc_mul<T: V>(ar: &mut T, ai: &mut T, lr: T, li: T, pr: T, pi: T) {
     *ai = li.fma(pr, lr.fma(pi, *ai));
 }
 
+/// The reductions own (l * p) and cross (l * p swapped) of one group, into s.v[0..4].
 #[inline(always)]
-unsafe fn lanes2_back<T: V>(
+fn acc_lanes<W: G>(s: &mut Red<W::H>, l: W, p: W, ps: W) {
+    let ((lr, li), (pr, pi), (prs, pis)) = (l.halves(), p.halves(), ps.halves());
+    let [a, bb, c, d, ..] = &mut s.v;
+    acc_mul(a, bb, lr, li, pr, pi);
+    acc_mul(c, d, lr, li, prs, pis);
+}
+
+#[inline(always)]
+unsafe fn lanes2_back_g<W: G>(
     b: St,
     l: St,
     off: usize,
@@ -691,31 +912,25 @@ unsafe fn lanes2_back<T: V>(
     r0: (f64, f64),
     r1: (f64, f64),
     want: bool,
-) -> (Red<T>, Red<T>) {
-    let (c0, p0) = (T::splat(r0.0), T::arr([r0.1, -r0.1, r0.1, -r0.1]));
-    let (c1, p1) = (T::splat(r1.0), T::arr([r1.1, r1.1, -r1.1, -r1.1]));
-    let (mut s0, mut s1) = (Red::<T>::zero(), Red::<T>::zero());
+) -> (Red<W::H>, Red<W::H>) {
+    let (c0, p0) = (W::splat(r0.0), W::arr([r0.1, -r0.1, r0.1, -r0.1]));
+    let (c1, p1) = (W::splat(r1.0), W::arr([r1.1, r1.1, -r1.1, -r1.1]));
+    let (mut s0, mut s1) = (Red::<W::H>::zero(), Red::<W::H>::zero());
     let mut t = 0;
     while t < len {
-        let o = off + t;
-        let (pr, pi) = b.ld::<T>(o);
-        let (lr, li) = l.ld::<T>(o);
-        let (prs, pis, lrs, lis) = (pr.sw1(), pi.sw1(), lr.sw1(), li.sw1());
+        let (bp, lp) = (b.re(off + t), l.re(off + t));
+        let (p, lv) = (W::ld(bp), W::ld(lp));
+        let (ps, ls) = (p.sw1(), lv.sw1());
         if want {
-            let [a, bb, c, d, ..] = &mut s0.v;
-            acc_mul(a, bb, lr, li, pr, pi);
-            acc_mul(c, d, lr, li, prs, pis);
+            acc_lanes(&mut s0, lv, p, ps);
         }
-        let (pr, pi) = (p0.fma(prs, c0.mul(pr)), p0.fma(pis, c0.mul(pi)));
-        let (lr, li) = (p0.fma(lrs, c0.mul(lr)), p0.fma(lis, c0.mul(li)));
-        let (prs, pis, lrs, lis) = (pr.sw2(), pi.sw2(), lr.sw2(), li.sw2());
+        let (p, lv) = (p0.fma(ps, c0.mul(p)), p0.fma(ls, c0.mul(lv)));
+        let (ps, ls) = (p.sw2(), lv.sw2());
         if want {
-            let [a, bb, c, d, ..] = &mut s1.v;
-            acc_mul(a, bb, lr, li, pr, pi);
-            acc_mul(c, d, lr, li, prs, pis);
+            acc_lanes(&mut s1, lv, p, ps);
         }
-        b.st(o, (p1.fma(prs, c1.mul(pr)), p1.fma(pis, c1.mul(pi))));
-        l.st(o, (p1.fma(lrs, c1.mul(lr)), p1.fma(lis, c1.mul(li))));
+        p1.fma(ps, c1.mul(p)).st(bp);
+        p1.fma(ls, c1.mul(lv)).st(lp);
         t += 4;
     }
     (s0, s1)
@@ -762,34 +977,34 @@ fn fold_full<T: V>(s: &Red<T>, acc: &mut Acc) {
 }
 
 #[inline(always)]
-unsafe fn pair_back<T: V>(
+unsafe fn pair_back_g<W: G>(
     b: St,
     l: St,
     oa: usize,
     ob: usize,
-    c: T,
-    s: T,
-    red: Option<&mut Red<T>>,
+    c: W,
+    s: W,
+    red: Option<&mut Red<W::H>>,
 ) {
-    let (p0r, p0i) = b.ld::<T>(oa);
-    let (p1r, p1i) = b.ld::<T>(ob);
-    let (l0r, l0i) = l.ld::<T>(oa);
-    let (l1r, l1i) = l.ld::<T>(ob);
+    let (qa, qb, ra, rb) = (b.re(oa), b.re(ob), l.re(oa), l.re(ob));
+    let (p0, p1, l0, l1) = (W::ld(qa), W::ld(qb), W::ld(ra), W::ld(rb));
     if let Some(red) = red {
+        let ((p0r, p0i), (p1r, p1i)) = (p0.halves(), p1.halves());
+        let ((l0r, l0i), (l1r, l1i)) = (l0.halves(), l1.halves());
         let [a, bb, cc, d, e, f, g, h] = &mut red.v;
         acc_mul(a, bb, l0r, l0i, p0r, p0i);
         acc_mul(cc, d, l0r, l0i, p1r, p1i);
         acc_mul(e, f, l1r, l1i, p0r, p0i);
         acc_mul(g, h, l1r, l1i, p1r, p1i);
     }
-    b.st(oa, (s.fma(p1r, c.mul(p0r)), s.fma(p1i, c.mul(p0i))));
-    b.st(ob, (s.fnma(p0r, c.mul(p1r)), s.fnma(p0i, c.mul(p1i))));
-    l.st(oa, (s.fma(l1r, c.mul(l0r)), s.fma(l1i, c.mul(l0i))));
-    l.st(ob, (s.fnma(l0r, c.mul(l1r)), s.fnma(l0i, c.mul(l1i))));
+    s.fma(p1, c.mul(p0)).st(qa);
+    s.fnma(p0, c.mul(p1)).st(qb);
+    s.fma(l1, c.mul(l0)).st(ra);
+    s.fnma(l0, c.mul(l1)).st(rb);
 }
 
 #[inline(always)]
-unsafe fn block_back<T: V>(
+unsafe fn block_back<W: G>(
     b: St,
     l: St,
     off: usize,
@@ -800,9 +1015,9 @@ unsafe fn block_back<T: V>(
     acc: Option<&mut [Acc]>,
 ) {
     let len = 1usize << k;
-    diag_run::<T>(b, Some(l), dg, off, len);
+    diag_run::<W::H>(b, Some(l), dg, off, len);
     let want = acc.is_some();
-    let (s0, s1) = lanes2_back::<T>(b, l, off, len, rot[0], rot[1], want);
+    let (s0, s1) = lanes2_back_g::<W>(b, l, off, len, rot[0], rot[1], want);
     let mut acc = acc;
     if let Some(a) = acc.as_deref_mut() {
         fold_lanes(&s0, 0, &mut a[n - 1]);
@@ -810,13 +1025,13 @@ unsafe fn block_back<T: V>(
     }
     for q in 2..k {
         let st = 1usize << q;
-        let (c, s) = (T::splat(rot[q].0), T::splat(rot[q].1));
-        let mut red = Red::<T>::zero();
+        let (c, s) = (W::splat(rot[q].0), W::splat(rot[q].1));
+        let mut red = Red::<W::H>::zero();
         let mut base = off;
         while base < off + len {
             let mut t = 0;
             while t < st {
-                pair_back(
+                pair_back_g(
                     b,
                     l,
                     base + t,
@@ -836,7 +1051,7 @@ unsafe fn block_back<T: V>(
 }
 
 #[inline(always)]
-unsafe fn tile_back<T: V>(
+unsafe fn tile_back_g<W: G>(
     b: St,
     l: St,
     base: usize,
@@ -850,16 +1065,16 @@ unsafe fn tile_back<T: V>(
     let rows = 1usize << (g1 - g0);
     let want = acc.is_some();
     for q in g0..g1 {
-        let (cv, sv) = (T::splat(rot[q].0), T::splat(rot[q].1));
+        let (cv, sv) = (W::splat(rot[q].0), W::splat(rot[q].1));
         let rs = 1usize << (q - g0);
-        let mut red = Red::<T>::zero();
+        let mut red = Red::<W::H>::zero();
         let mut r = 0;
         while r < rows {
             for rr in r..r + rs {
                 let (o0, o1) = (base + (rr << g0), base + ((rr + rs) << g0));
                 let mut t = 0;
                 while t < c {
-                    pair_back(
+                    pair_back_g(
                         b,
                         l,
                         o0 + t,
@@ -884,14 +1099,16 @@ unsafe fn tile_back<T: V>(
 /// One forward block: the diagonal before the step over [off, off + 2^k), then its rotations
 /// on the block's low bits.
 #[inline(always)]
-unsafe fn fwd_block<T: V>(x: St, before: &Diag, rot: &[(f64, f64)], off: usize, k: usize) {
-    diag_run::<T>(x, None, before, off, 1 << k);
-    block_rot::<T>(x, off, k, rot);
+unsafe fn fwd_block<W: G>(x: St, before: &Diag, rot: &[(f64, f64)], off: usize, k: usize) {
+    diag_run::<W::H>(x, None, before, off, 1 << k);
+    block_rot_g::<W>(x, off, k, rot);
 }
 
 /// The units the layers hand to threads, compiled once per instruction set. Each entry is a
 /// leaf that inlines the generic kernels above, so the AVX2 table's code is AVX2 and FMA
-/// throughout, chosen at run time (`isa`): the crate itself is built for the baseline CPU.
+/// throughout and the AVX-512 table's rotations are 8 doubles wide, chosen at run time
+/// (`isa`): the crate itself is built for the baseline CPU. `$g` is the leaf's group (`G`),
+/// its half the 4-lane vector of the diagonal and the reductions.
 #[derive(Clone, Copy)]
 struct Kern {
     fwd_block: unsafe fn(St, &Diag, &[(f64, f64)], usize, usize),
@@ -903,36 +1120,38 @@ struct Kern {
 }
 
 macro_rules! kern_table {
-    ($modname:ident, $t:ty $(, $feat:literal)?) => {
+    ($modname:ident, $g:ty $(, $feat:literal)?) => {
         mod $modname {
             use super::*;
             $(#[target_feature(enable = $feat)])?
             unsafe fn fwd_block(x: St, before: &Diag, rot: &[(f64, f64)], off: usize, k: usize) {
-                super::fwd_block::<$t>(x, before, rot, off, k)
+                super::fwd_block::<$g>(x, before, rot, off, k)
             }
             $(#[target_feature(enable = $feat)])?
             unsafe fn fwd_tile(x: St, base: usize, g: (usize, usize, usize), rot: &[(f64, f64)]) {
-                super::tile_rot::<$t>(x, base, g, rot)
+                super::tile_rot_g::<$g>(x, base, g, rot)
             }
             $(#[target_feature(enable = $feat)])?
             unsafe fn back_block(b: St, l: St, off: usize, k: usize, n: usize, rot: &[(f64, f64)], dg: &Diag, acc: Option<&mut [Acc]>) {
-                super::block_back::<$t>(b, l, off, k, n, rot, dg, acc)
+                super::block_back::<$g>(b, l, off, k, n, rot, dg, acc)
             }
             $(#[target_feature(enable = $feat)])?
             unsafe fn back_tile(b: St, l: St, base: usize, g: (usize, usize, usize), n: usize, rot: &[(f64, f64)], acc: Option<&mut [Acc]>) {
-                super::tile_back::<$t>(b, l, base, g, n, rot, acc)
+                super::tile_back_g::<$g>(b, l, base, g, n, rot, acc)
             }
             $(#[target_feature(enable = $feat)])?
             unsafe fn diag_chunk(x: St, pair: Option<St>, dg: &Diag, off: usize) {
-                super::diag_chunk::<$t>(x, pair, dg, off)
+                super::diag_chunk::<<$g as G>::H>(x, pair, dg, off)
             }
             pub(super) const KERN: Kern = Kern { fwd_block, fwd_tile, back_block, back_tile, diag_chunk };
         }
     };
 }
-kern_table!(k_scalar, S4);
+kern_table!(k_scalar, Pair<S4>);
 #[cfg(target_arch = "x86_64")]
-kern_table!(k_avx2, avx::A4, "avx2,fma");
+kern_table!(k_avx2, Pair<avx::A4>, "avx2,fma");
+#[cfg(target_arch = "x86_64")]
+kern_table!(k_avx512, avx512::G8, "avx512f,avx2,fma");
 
 // ------------------------------------------------------------------ layers
 
@@ -1282,16 +1501,25 @@ enum Isa {
     Scalar,
     #[cfg(target_arch = "x86_64")]
     Avx2,
+    #[cfg(target_arch = "x86_64")]
+    Avx512,
 }
 
-/// AVX2 and FMA when the CPU has both, else the portable path; COSMIQ_RUST_SCALAR=1 forces
-/// the portable path (the tests run both).
+/// The best leaf the CPU has: AVX-512 (avx512f, with AVX2 and FMA), else AVX2 and FMA, else the
+/// portable path. COSMIQ_RUST_ISA caps it at a leaf by `isa_name`'s name ("scalar" or
+/// "avx2+fma"; another value caps nothing), and COSMIQ_RUST_SCALAR=1 is "scalar": the tests
+/// and benchmarks run every leaf the CPU has this way. Leaves without an AVX-512 table of their
+/// own (dense, density_matrix) run their AVX2 one under `Avx512`.
 fn isa() -> Isa {
-    if std::env::var_os("COSMIQ_RUST_SCALAR").is_some_and(|v| v == "1") {
+    let cap = std::env::var("COSMIQ_RUST_ISA").unwrap_or_default();
+    if cap == "scalar" || std::env::var_os("COSMIQ_RUST_SCALAR").is_some_and(|v| v == "1") {
         return Isa::Scalar;
     }
     #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+        if cap != "avx2+fma" && is_x86_feature_detected!("avx512f") {
+            return Isa::Avx512;
+        }
         return Isa::Avx2;
     }
     Isa::Scalar
@@ -1299,6 +1527,8 @@ fn isa() -> Isa {
 
 fn kern() -> &'static Kern {
     match isa() {
+        #[cfg(target_arch = "x86_64")]
+        Isa::Avx512 => &k_avx512::KERN,
         #[cfg(target_arch = "x86_64")]
         Isa::Avx2 => &k_avx2::KERN,
         Isa::Scalar => &k_scalar::KERN,
@@ -1574,10 +1804,12 @@ fn backward(
     Ok(())
 }
 
-/// The instruction set the kernels run with: "avx2+fma" or "scalar".
+/// The instruction set the split kernels run with: "avx512", "avx2+fma" or "scalar".
 #[pyfunction]
 fn isa_name() -> &'static str {
     match isa() {
+        #[cfg(target_arch = "x86_64")]
+        Isa::Avx512 => "avx512",
         #[cfg(target_arch = "x86_64")]
         Isa::Avx2 => "avx2+fma",
         Isa::Scalar => "scalar",
