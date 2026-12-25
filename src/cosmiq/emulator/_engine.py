@@ -845,8 +845,9 @@ def _krylov(
     _fits(problem, "krylov", "", dtype, False, budget.limit)
     if v is None:
         v = interaction_diagonal(problem.positions, problem.c6)
+    native = _rust.chosen(options.backend, problem.omega.device, dtype)
     with torch.no_grad():
-        state, error = evolve_krylov(problem, v, dtype, tol)
+        state, error = evolve_krylov(problem, v, dtype, tol, native=native)
     if error > tol:
         why = _above(dtype, problem.n_cells, "cells", error, tol)
         if _to_double(options, dtype) and _need(problem, "krylov", "", C128, False) <= budget.limit:
@@ -856,7 +857,9 @@ def _krylov(
             )
         notes.append(why)
         _warn_above(options, dtype, problem.n_cells, "cells", error, tol, gate)
-    info = _info("krylov", None, dtype, start, problem.omega.device, notes)
+    info = _info(
+        "krylov", _rust.NAME if native else None, dtype, start, problem.omega.device, notes
+    )
     info.error_estimate, info.estimate_seconds = error, spent
     info.probes = tuple(probes)
     return Evolution(state, info)

@@ -43,6 +43,7 @@ mod dense_eig;
 mod dm;
 mod dm_heap;
 mod hw;
+mod kry;
 mod obs;
 mod su;
 
@@ -1602,6 +1603,8 @@ fn _rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dm::dm_forward, m)?)?;
     m.add_function(wrap_pyfunction!(dm::dm_backward, m)?)?;
     m.add_function(wrap_pyfunction!(hw::hw_forward, m)?)?;
+    m.add_function(wrap_pyfunction!(kry::kry_forward, m)?)?;
+    m.add_function(wrap_pyfunction!(kry::kry_tri_exp, m)?)?;
     m.add_function(wrap_pyfunction!(obs::obs_sums, m)?)?;
     m.add_function(wrap_pyfunction!(obs::obs_spread, m)?)?;
     m.add_function(wrap_pyfunction!(obs::obs_dot, m)?)?;

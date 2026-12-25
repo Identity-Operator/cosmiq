@@ -204,3 +204,21 @@ def obs_spread(
     g: _F, rows: int, len: int, n: int, pairs: bool, keys: _I | None, out: _F
 ) -> None: ...
 def obs_dot(p: _F, rows: int, len: int, w: _F, out: _F) -> None: ...
+def kry_forward(
+    omega: _F,
+    phase: _F,
+    detuning: _F,
+    v: _F,
+    b: int,
+    t: int,
+    n: int,
+    dt: float,
+    tol: float,
+    m_max: int,
+    max_pieces: int,
+    x: _C,
+    pieces: _I,
+) -> tuple[float, int, int]: ...
+def kry_tri_exp(
+    alpha: list[float], beta: list[float], h: float
+) -> tuple[list[float], list[float]]: ...
