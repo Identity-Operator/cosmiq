@@ -241,8 +241,9 @@ kry_kern!(k_avx2, "avx2,fma");
 
 fn kern() -> &'static Kern {
     match crate::isa() {
+        // No AVX-512 leaf here: the AVX2 table (as dense's), the same bits as the others.
         #[cfg(target_arch = "x86_64")]
-        crate::Isa::Avx2 => &k_avx2::KERN,
+        crate::Isa::Avx2 | crate::Isa::Avx512 => &k_avx2::KERN,
         crate::Isa::Scalar => &k_scalar::KERN,
     }
 }
