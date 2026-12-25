@@ -16,6 +16,7 @@ import torch
 from torch.autograd.function import once_differentiable
 
 from cosmiq import _rs
+from cosmiq.emulator import _threads
 from cosmiq.emulator._split import KronBackend, Source
 
 if TYPE_CHECKING:
@@ -37,8 +38,10 @@ def opt(t: torch.Tensor | None) -> "np.ndarray[Any, Any] | None":
 
 def threads() -> None:
     """The engine's next calls on this thread run at torch's intra-op count, so `threads=`,
-    `threads="auto"`'s table and OMP_NUM_THREADS apply to them as to torch."""
-    _rs.set_threads(torch.get_num_threads())
+    `threads="auto"`'s table and OMP_NUM_THREADS apply to them as to torch; outside a run (a
+    gradient's backward pass) held to the usable CPUs while nobody set a count
+    (`_threads.engine`)."""
+    _rs.set_threads(_threads.engine(torch.get_num_threads()))
 
 
 def native(x: torch.Tensor) -> bool:

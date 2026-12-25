@@ -190,8 +190,9 @@ class Emulator(torch.nn.Module):
       Magnus step (opt-in; full space only; not with noise="hardware", the density matrix or
       the trajectory gradient; the phase constant within each cell).
     - `threads`: the CPU's intra-op threads for each run: "auto" lowers torch's count for small
-      registers while no count was set by the user, and restores it afterwards; "torch" leaves
-      torch's count; an int k runs at k. Full space only; CUDA runs are left alone.
+      registers, and to the usable CPUs (the affinity mask and cgroup quota on Linux), while no
+      count was set by the user, and restores it afterwards; "torch" leaves torch's count; an
+      int k runs at k. Full space only; CUDA runs are left alone.
     - `unverified`: None, or the reason you run past refusals for lack of evidence (see
       "Running outside the tested range" in the Emulator guide): an untested or failed cell
       then warns (`cq.UnverifiedWarning`) and runs, and its report says `verified=False`. In
