@@ -1,7 +1,8 @@
 """The engine's instruction-set leaves (`rust/src/lib.rs`, `isa`): AVX-512, AVX2 and FMA, and
 the portable path give the same bits on the split kernels (forward run, reverse sweep and its
-cotangents, and noise="hardware"'s record pass, which runs them), and COSMIQ_RUST_ISA caps the
-leaf by name (COSMIQ_RUST_SCALAR=1 as "scalar"). Every leaf the CPU has runs here."""
+cotangents, and noise="hardware"'s record pass, which runs them) and on density_matrix's, and
+COSMIQ_RUST_ISA caps the leaf by name (COSMIQ_RUST_SCALAR=1 as "scalar"). Every leaf the CPU
+has runs here."""
 
 import sys
 from pathlib import Path
@@ -13,6 +14,9 @@ import torch
 from cosmiq import _rs
 from cosmiq.emulator import _adjoint, _hardware, _rust, _split
 from cosmiq.emulator._hamiltonian import interaction_diagonal, occupation_diagonal
+from emulator.test_rust_density import forward as dm_forward
+from emulator.test_rust_density import gradients as dm_gradients
+from emulator.test_rust_density import problem as dm_problem
 from emulator.test_rust_hardware import run as hardware_run
 
 C128 = torch.complex128
@@ -87,6 +91,23 @@ def test_every_leaf_gives_the_same_hardware_record(monkeypatch: pytest.MonkeyPat
         assert out[0][1].record is not None
         assert jumps.record.events == out[0][1].record.events
         assert torch.equal(jumps.clock, out[0][1].clock)
+
+
+@pytest.mark.parametrize(("atoms", "kind"), [(3, "loss"), (7, "both")])
+def test_every_leaf_gives_the_same_density_matrix_bits(
+    monkeypatch: pytest.MonkeyPatch, atoms: int, kind: str
+) -> None:
+    """density_matrix's forward run (AVX-512 where the CPU has it) and gradient run (the AVX2
+    table there): rho(T) and every cotangent bitwise the portable path's, blocks alone (N = 3)
+    and with tiles (N = 7)."""
+    p = dm_problem(atoms, 2, kind, seed=atoms)
+    out = []
+    for cap in CAPS:
+        monkeypatch.setenv("COSMIQ_RUST_ISA", cap)
+        out.append([dm_forward(p, "auto"), *dm_gradients(p, "auto")])
+    for other in out[1:]:
+        for a, b in zip(out[0], other, strict=True):
+            assert torch.equal(a, b)
 
 
 def test_the_cap_names_the_leaf(monkeypatch: pytest.MonkeyPatch) -> None:

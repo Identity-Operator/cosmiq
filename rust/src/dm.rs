@@ -581,10 +581,15 @@ dm_table!(d_avx2, crate::Pair<crate::avx::A4>, "avx2,fma");
 #[cfg(target_arch = "x86_64")]
 dm_table!(d_avx512, crate::avx512::G8, "avx512f,avx2,fma");
 
-fn kern() -> &'static Kern {
+/// The leaf for a call; `wide`: whether the AVX-512 table may run. Only a forward run that
+/// keeps no checkpoints takes it: a gradient run's (its forward and `dm_backward`) was slower
+/// on it at N = 4 (rust4-perf, Ice Lake), so it runs the AVX2 table, with the same bits.
+fn kern(wide: bool) -> &'static Kern {
     match crate::isa() {
         #[cfg(target_arch = "x86_64")]
-        crate::Isa::Avx512 => &d_avx512::KERN,
+        crate::Isa::Avx512 if wide => &d_avx512::KERN,
+        #[cfg(target_arch = "x86_64")]
+        crate::Isa::Avx512 => &d_avx2::KERN,
         #[cfg(target_arch = "x86_64")]
         crate::Isa::Avx2 => &d_avx2::KERN,
         crate::Isa::Scalar => &d_scalar::KERN,
@@ -1416,7 +1421,7 @@ pub(crate) fn dm_forward(
         None => None,
     };
     let x0 = Pc(xs.as_mut_ptr());
-    let kn = kern();
+    let kn = kern(kp.is_none());
     py.allow_threads(|| {
         crate::pooled(|| {
             let run = Run {
@@ -1483,7 +1488,7 @@ pub(crate) fn dm_backward(
         None => None,
     };
     let (l0, k0) = (Pc(ls.as_mut_ptr()), Pc(ks.as_ptr() as *mut C));
-    let kn = kern();
+    let kn = kern(false);
     py.allow_threads(|| {
         crate::pooled(|| {
             let run = Run {

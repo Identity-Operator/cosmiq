@@ -87,6 +87,10 @@ def test_v1_reads_cfs_quota_and_period(tmp_path: Path) -> None:
     assert _threads.quota(proc(tmp_path, lines), root) is None
     (root / "cpu,cpuacct/x/cpu.cfs_quota_us").write_text("many\n")
     assert _threads.quota(proc(tmp_path, lines), root) is None
+    (root / "cpu,cpuacct/x/cpu.cfs_quota_us").write_text("300000\n")
+    (root / "cpu,cpuacct/x/cpu.cfs_period_us").unlink()
+    (root / "cpu,cpuacct/cpu.cfs_period_us").unlink()
+    assert _threads.quota(proc(tmp_path, lines), root) is None  # no period: no quota
     (root / "cpu,cpuacct/x/cpu.cfs_quota_us").unlink()
     assert _threads.quota(proc(tmp_path, lines), root) is None
 
