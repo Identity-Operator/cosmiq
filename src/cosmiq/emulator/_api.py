@@ -851,7 +851,11 @@ class Emulator(torch.nn.Module):
                 present = None if not varies else presence[r0:r1]
                 # A checkpointed run keeps every chunk's graph until the backward, so its bit
                 # blocks aren't kept on it (`KEEP_BITS_BYTES`).
-                reading = Readout(p, n_atoms, present, *readout, keep_bits=not checkpointed)
+                # A chunk the engine evolved is read on the engine too (`Readout.native`).
+                native = evolution.info.backend == "rust"
+                reading = Readout(
+                    p, n_atoms, present, *readout, keep_bits=not checkpointed, native=native
+                )
                 values = tuple(evaluate(reading) for _, evaluate in evaluators)
                 score = evolution.score
                 if score is not None:  # gradient="trajectory": its score-function term

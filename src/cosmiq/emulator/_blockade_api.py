@@ -41,7 +41,7 @@ from cosmiq._wire import ScheduleData
 from cosmiq.devices._spec import DeviceSpec
 from cosmiq.emulator import _blockade as engine
 from cosmiq.emulator import _blockade_envelope as envelope
-from cosmiq.emulator import _blockade_memory, _provenance, _rust_blockade
+from cosmiq.emulator import _blockade_memory, _provenance, _rust_blockade, _rust_obs
 from cosmiq.emulator._contracts import EngineInfo, EngineOptions
 from cosmiq.emulator._noise import NoiseModel, Value, child_seed, uniforms
 from cosmiq.emulator._observables import (
@@ -254,6 +254,7 @@ def run(
             root = int(torch.randint(0, 2**62, (1,)).item())
         sub = engine.Subspace(geometry, device)
         dtype = engine.C64 if single else engine.C128
+        native = _rust_blockade.available(dtype, device)  # as `engine.evolve` chooses
         rows: list[list[Any]] = [[] for _ in chosen]
         shot_rows = []
         context = contextlib.nullcontext() if grad else torch.no_grad()
@@ -263,7 +264,8 @@ def run(
                     sub, omega, deff, step, kicks=kicks[b], dtype=dtype, checkpointed=grad
                 )
                 keys, dist = sub.distribution(chi, omega[-1], deff[-1])
-                reading = SparseReadout(keys, dist, geometry.n, *readout)
+                # The engine's cells are read on the engine too (`Readout.native`).
+                reading = SparseReadout(keys, dist, geometry.n, *readout, native=native)
                 for slot, o in zip(rows, chosen, strict=True):
                     slot.append(_value(o, reading, geometry.n, device))
                 if shots is not None:
@@ -446,13 +448,21 @@ class SparseReadout(Readout):
     distribution is built dense only when asked for (`probabilities()`)."""
 
     def __init__(
-        self, keys: torch.Tensor, p: torch.Tensor, n_atoms: int, fp: Value, fn: Value
+        self,
+        keys: torch.Tensor,
+        p: torch.Tensor,
+        n_atoms: int,
+        fp: Value,
+        fn: Value,
+        native: bool = False,
     ) -> None:
-        super().__init__(p[None], n_atoms, None, fp, fn)
+        super().__init__(p[None], n_atoms, None, fp, fn, native=native)
         self.keys = keys
 
     @functools.cached_property
     def raw_density(self) -> torch.Tensor:
+        if self.native:
+            return _rust_obs.sums(self.probabilities, self.n_atoms, False, self.keys)
         p = self.probabilities[0]
         total = p.new_zeros(self.n_atoms)
         for s in range(0, len(self.keys), engine._BITS_CHUNK):
@@ -463,6 +473,8 @@ class SparseReadout(Readout):
 
     @functools.cached_property
     def raw_pairs(self) -> torch.Tensor:
+        if self.native:
+            return _rust_obs.sums(self.probabilities, self.n_atoms, True, self.keys)
         p = self.probabilities[0]
         n = self.n_atoms
         total = p.new_zeros(n, n)

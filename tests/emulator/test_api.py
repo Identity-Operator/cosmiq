@@ -902,7 +902,10 @@ def test_a_single_chunk_keeps_its_bit_blocks_and_a_checkpointed_one_does_not(
 ) -> None:
     """Audit §7: a gradient run in one chunk keeps density()'s bit blocks for the backward
     pass; a checkpointed run keeps every chunk's graph until the backward, so its chunks make
-    them again there. The gradients are the same either way."""
+    them again there. The gradients are the same either way. On torch-kron: a run the engine
+    evolves is read on the engine (`Readout.native`), which builds no bit blocks, so the rule
+    is the torch readout's."""
+    torch_dense = Emulator(method="dense", backend="torch-kron")
     prog = batch_program()
     seen: list[bool] = []
     reduce = _observables._reduce
@@ -912,13 +915,15 @@ def test_a_single_chunk_keeps_its_bit_blocks_and_a_checkpointed_one_does_not(
         return reduce(p, n_atoms, pairs=pairs, keep=keep)
 
     monkeypatch.setattr(_observables, "_reduce", spy)
-    whole = DENSE.run(prog(X), observables=[density()])
+    whole = torch_dense.run(prog(X), observables=[density()])
     assert not whole.report.checkpointed
     assert seen == [True]
     expected = torch.autograd.grad(whole.expectations["density"].sum(), list(prog.parameters()))
     seen.clear()
     big_rows(monkeypatch)
-    chunked = Emulator(method="dense", max_memory=GIB // 2).run(prog(X), observables=[density()])
+    chunked = Emulator(method="dense", backend="torch-kron", max_memory=GIB // 2).run(
+        prog(X), observables=[density()]
+    )
     assert chunked.report.checkpointed
     got = torch.autograd.grad(chunked.expectations["density"].sum(), list(prog.parameters()))
     assert seen  # the forwards and the backward's recomputes
