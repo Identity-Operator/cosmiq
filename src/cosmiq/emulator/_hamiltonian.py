@@ -113,13 +113,21 @@ def single_atom_u(
     sigma = tau * sinc
     xr, xi = omega / 2 * phi.cos(), omega / 2 * phi.sin()
     half = detuning / 2
-    u00 = torch.complex(cos, -sigma * half)
-    u11 = torch.complex(cos, sigma * half)
-    u01 = torch.complex(-sigma * xi, -sigma * xr)
-    u10 = torch.complex(sigma * xi, -sigma * xr)
-    u = torch.stack([torch.stack([u00, u01], -1), torch.stack([u10, u11], -1)], -2)
-    angle = half * tau
-    return u * torch.polar(torch.ones_like(angle), angle)[..., None, None]
+    g = torch.polar(torch.ones_like(half * tau), half * tau)
+    gc, gs = g.real, g.imag
+
+    def turned(re: torch.Tensor, im: torch.Tensor) -> torch.Tensor:
+        # e^{iΔτ/2}·(re + i·im) in real arithmetic, as the engine's `cmul` takes it: torch's
+        # complex multiply rounds as fused multiply-adds on arm64 (its products there differ
+        # from re·c - im·s in the last bits), so on those CPUs u wasn't the engine's bit for bit.
+        # On x86 its complex multiply gives these very bits, so nothing moves there.
+        return torch.complex(re * gc - im * gs, re * gs + im * gc)
+
+    u00 = turned(cos, -sigma * half)
+    u11 = turned(cos, sigma * half)
+    u01 = turned(-sigma * xi, -sigma * xr)
+    u10 = turned(sigma * xi, -sigma * xr)
+    return torch.stack([torch.stack([u00, u01], -1), torch.stack([u10, u11], -1)], -2)
 
 
 def phase_factor(

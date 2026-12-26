@@ -1,0 +1,8 @@
+---
+fixes:
+  - |
+    On arm64 CPUs, the last step of the torch path's single-atom exponentials takes the phase
+    in real arithmetic, as the compiled engine does, instead of a complex multiply, which torch
+    rounds differently there; on Linux on ARM they are now the engine's bit for bit, as they
+    already were on x86. Results on x86 CPUs are unchanged; on arm64 and on GPUs they can change
+    in the last digits.
