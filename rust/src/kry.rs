@@ -652,7 +652,8 @@ pub(crate) fn kry_forward(
 }
 
 /// e^{-i·h·T}·e₁ (re, im) for the tridiagonal T of diagonal `alpha` and off-diagonal `beta`
-/// (one shorter), as `kry_forward` computes it (`tri_exp`): for the tests' exact references.
+/// (one shorter), as `kry_forward` computes it (`tri_exp`): the tail of `_krylov`'s torch path
+/// and of `space="tensor"`'s local Lanczos (`_tensor_tdvp._tail`), and the tests' references.
 #[pyfunction]
 pub(crate) fn kry_tri_exp(
     alpha: Vec<f64>,

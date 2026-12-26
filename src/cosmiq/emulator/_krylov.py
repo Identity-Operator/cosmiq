@@ -8,11 +8,14 @@ halves until it is. The tridiagonal T and every inner product and norm are float
 
 On the CPU in complex128 the whole run is one call to the engine (`_rust_krylov`), the same
 algorithm with the same stopping rule, estimate and refusals; this torch path is the fallback
-(complex64, CUDA, and `backend="torch-kron"` or `"torch-ref"`).
+(complex64, CUDA, and `backend="torch-kron"` or `"torch-ref"`). Its tridiagonal exponential
+is the engine's too (`_exp_tridiagonal`), so both paths read the estimate's small entry to
+nearly full relative precision.
 """
 
 import torch
 
+from cosmiq import _rs
 from cosmiq._errors import refuse
 from cosmiq.emulator import _rust_krylov
 from cosmiq.emulator._contracts import Problem
@@ -145,12 +148,16 @@ def lanczos(
 def _exp_tridiagonal(
     alphas: list[torch.Tensor], betas: list[torch.Tensor], h: float
 ) -> torch.Tensor:
-    """exp(-i·h·T)·e₁ for every row's tridiagonal T (float64), [B, m] complex128."""
-    t = torch.diag_embed(torch.stack(alphas, -1))
-    if betas:
-        off = torch.stack(betas, -1)
-        t = t + torch.diag_embed(off, 1) + torch.diag_embed(off, -1)
-    values, vectors = torch.linalg.eigh(t)
-    phases = torch.polar(torch.ones_like(values), -h * values)
-    y: torch.Tensor = (vectors * (phases * vectors[:, 0, :])[:, None, :]).sum(-1)
-    return y.to(torch.complex128)
+    """exp(-i·h·T)·e₁ for every row's tridiagonal T (float64), [B, m] complex128, on T's device.
+
+    Each row's on the engine (`_rs.kry_tri_exp`, kry.rs `tri_exp`, `_rust_krylov`'s own), on
+    the CPU for CUDA rows too (T is at most M_MAX by M_MAX): every entry to a few eps relative
+    to its own size where they decay along the band, so the estimate, which reads the last
+    one (about tol at a stop), carries no rounding noise. An eigendecomposition gives the
+    entries to about eps in absolute terms only, a relative noise of 1e-4 and more there."""
+    a = torch.stack(alphas, -1).cpu().tolist()
+    b = torch.stack(betas, -1).cpu().tolist() if betas else [[] for _ in a]
+    parts = torch.tensor(
+        [_rs.kry_tri_exp(x, y, h) for x, y in zip(a, b, strict=True)], dtype=torch.float64
+    )
+    return torch.complex(parts[:, 0], parts[:, 1]).to(alphas[0].device)
