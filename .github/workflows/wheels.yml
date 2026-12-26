@@ -53,7 +53,9 @@ jobs:
           python -m venv "$RUNNER_TEMP/venv"
           py="$RUNNER_TEMP/venv/bin/python"; [ -x "$py" ] || py="$RUNNER_TEMP/venv/Scripts/python.exe"
           "$py" -m pip install --quiet dist/*.whl
-          cd "$RUNNER_TEMP" && "$py" -I -W error -c "
+          # -W error, except torch's notice on macOS VMs (it probes the GPU backend and finds a
+          # paravirtual device): the runner's, not the wheel's.
+          cd "$RUNNER_TEMP" && "$py" -I -W error -W "ignore:Skipping device Apple Paravirtual device:UserWarning" -c "
           import cosmiq as cq
           from cosmiq import _rs
           from cosmiq.emulator import density
