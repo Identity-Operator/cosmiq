@@ -165,6 +165,24 @@ AT_FLOOR = {"two atoms"}
 whole space)."""
 
 
+SMALL_TOLS = (1e-12, 1e-13)
+"""Step 5 (brief tn §2): the torch path's tail is the engine's (`_krylov._exp_tridiagonal`), so
+at small tolerances its estimates are held to the engine's at `ESTIMATE_REL` directly, its
+states at `STATE_REL` and its pieces exactly; the cases at the residual's rounding floor
+(`AT_FLOOR`) are left out, as in `agree`."""
+
+
+@pytest.mark.parametrize("tol", SMALL_TOLS)
+@pytest.mark.parametrize("name", [name for name in CASES if name not in AT_FLOOR])
+def test_the_torch_path_estimates_as_the_engine_at_small_tol(name: str, tol: float) -> None:
+    p = CASES[name]()
+    ours, e_ours, n_ours = run(p, True, tol)
+    theirs, e_theirs, n_theirs = run(p, False, tol)
+    assert n_theirs == n_ours
+    assert rel(theirs, ours) <= STATE_REL
+    assert abs(e_theirs - e_ours) <= ESTIMATE_REL * e_ours, (e_theirs, e_ours)
+
+
 @pytest.mark.parametrize("name", list(CASES))
 def test_the_engine_agrees_with_the_torch_path(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
     p = CASES[name]()
