@@ -1,0 +1,16 @@
+---
+other:
+  - |
+    ``space="tensor"`` runs faster: the local Lanczos reads its stopping estimate from the
+    compiled engine's tridiagonal exponential, a forward run builds its Krylov basis in place
+    with fewer small torch calls, and the effective Hamiltonian is applied in whichever
+    contraction order takes fewer operations at the bond dimensions in hand. Results and
+    gradients agree with the earlier path to rounding (checked against it in the tests).
+    Results still depend on the thread count, as torch's matrix products do.
+fixes:
+  - |
+    ``method="krylov"`` on torch's path (complex64, CUDA, ``backend="torch-kron"`` or
+    ``"torch-ref"``) reads its error estimate's small matrix-exponential entry to nearly full
+    relative precision, as the compiled engine's path does, instead of off an
+    eigendecomposition whose rounding is not small next to it. Its estimates at small
+    tolerances now agree with the engine's path, and its states change in the last digits.
