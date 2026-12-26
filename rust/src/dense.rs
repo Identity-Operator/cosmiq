@@ -596,11 +596,15 @@ macro_rules! dense_kern {
 dense_kern!(k_scalar);
 #[cfg(target_arch = "x86_64")]
 dense_kern!(k_avx2, "avx2,fma");
+#[cfg(target_arch = "x86_64")]
+dense_kern!(k_avx512, "avx512f,avx2,fma");
 
 fn kern() -> &'static Kern {
     match super::isa() {
         #[cfg(target_arch = "x86_64")]
-        super::Isa::Avx2 | super::Isa::Avx512 => &k_avx2::KERN,
+        super::Isa::Avx512 => &k_avx512::KERN,
+        #[cfg(target_arch = "x86_64")]
+        super::Isa::Avx2 => &k_avx2::KERN,
         super::Isa::Scalar => &k_scalar::KERN,
     }
 }
