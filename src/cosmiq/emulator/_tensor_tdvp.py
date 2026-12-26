@@ -16,9 +16,9 @@ reorthogonalisation (as TeNPy's default). The estimate's entry comes from the en
 tridiagonal exponential (`_tail`), accurate relative to its own size. A forward run, without
 autograd, builds the basis in place and takes its coefficients from that same exponential
 (`_expm_plain`); a gradient run's are torch's matrix_exp, differentiable (`_expm_autograd`).
-Where the bonds are large, H_eff takes L·W by its physical blocks (`_left`: every MPO block
-but the single-atom term is diagonal in the physical index), through torch's matrix products
-either way.
+Where the bonds are large, H_eff takes L·W and W·R by their physical blocks (`_left`,
+`_right`: every MPO block but the single-atom term is diagonal in the physical index), through
+torch's matrix products either way.
 
 **Gradients** are reverse-mode autograd through this discrete map, each cell under
 `torch.utils.checkpoint` (as `_blockade.py`). A cell's first call records its trace (every
@@ -264,8 +264,8 @@ def grow_right(right: torch.Tensor, b: torch.Tensor, w: torch.Tensor) -> torch.T
 
 BLOCKS = 1 << 17
 """x·D·a·b from which H_eff takes L·W by its physical blocks (`blocks`): below it the plain
-products' fewer torch calls win (step 5, c2d-standard-4: slower at χ = 16, faster at χ = 32
-and 64, at 1 and 4 threads)."""
+products, with fewer torch calls, ran faster (timed at χ = 16 against χ = 32 and 64, on the
+chain's MPO, at 1 and 4 threads)."""
 
 
 def blocks(x: int, d: int, a: int, b: int) -> bool:
@@ -277,8 +277,9 @@ def blocks(x: int, d: int, a: int, b: int) -> bool:
 def _left(left: torch.Tensor, w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """L·W by the physical index: its diagonal blocks [t, (x, u), a] (s = t), and its last
     column's other blocks [t, x, a] (s = 1 - t). Every W[w, u] of the automaton is diagonal in
-    (t, s) but the single-atom term at (S, F), in the last column (`_tensor_mpo`), so these two
-    hold all of L·W, at half its entries (a dense L·W holds every 2x2 block)."""
+    (t, s) but the single-atom term at (S, F), in the first row and the last column
+    (`_tensor_mpo`), so these two hold all of L·W, at half its entries (a dense L·W holds every
+    2x2 block)."""
     x, _, a = left.shape
     wr = w.shape[1]
     diagonal = torch.diagonal(w, dim1=2, dim2=3)  # [w, u, t]
@@ -298,26 +299,64 @@ def _apply_left(diag: torch.Tensor, off: torch.Tensor, v: torch.Tensor, wr: int)
     return view
 
 
+def _right(w: torch.Tensor, right: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """W·R by the physical index, as `_left` mirrored: its diagonal blocks [q, (u, b), y]
+    (r = q), and its first row's other blocks [q, b, y] (r = 1 - q). The single-atom term at
+    (S, F) is also in the first row."""
+    diagonal = torch.diagonal(w, dim1=2, dim2=3)  # [u, v, q]
+    y, b = right.shape[0], right.shape[2]
+    diag = torch.einsum("uvq,yvb->quby", diagonal, right).reshape(2, w.shape[0] * b, y)
+    off = torch.stack([w[0, :, 1, 0], w[0, :, 0, 1]])  # [q, v]
+    return diag, torch.einsum("qv,yvb->qby", off, right)
+
+
 def two_site(left: torch.Tensor, w1: torch.Tensor, w2: torch.Tensor, right: torch.Tensor) -> Apply:
-    """H_eff on a pair θ[a, s, q, b], as two matrix products: through L·W₁, or L·W₁'s physical
-    blocks (`_left`, three quarters of the multiply-adds) where they are large (`blocks`), then
-    through W₂·R."""
+    """H_eff on a pair θ[a, s, q, b]: two matrix products through L·W₁ and W₂·R, or, where the
+    bonds are large (`blocks`), through their physical blocks (`_left`, `_right`): half the
+    multiply-adds, in batches over (t, q) with no copies of the large intermediate."""
     x, mid, a = left.shape[0], w1.shape[1], left.shape[2]
     y, b = right.shape[0], right.shape[2]
-    rw = torch.einsum("uvrq,yvb->uqbry", w2, right).reshape(mid * 2 * b, 2 * y)
     if blocks(x, mid, a, b):
-        diag, off = _left(left, w1)
-
-        def apply_blocks(theta: torch.Tensor) -> torch.Tensor:
-            t = _apply_left(diag, off, theta.view(a, 2, 2 * b), mid)  # [t, x, u, (q, b)]
-            return (t.reshape(2 * x, mid * 2 * b) @ rw).view(2, x, 2, y).transpose(0, 1)
-
-        return apply_blocks
+        return _two_blocks(left, w1, w2, right)
     lw = torch.einsum("xwa,wuts->xtuas", left, w1).reshape(x * 2 * mid, a * 2)
+    rw = torch.einsum("uvrq,yvb->uqbry", w2, right).reshape(mid * 2 * b, 2 * y)
 
     def apply(theta: torch.Tensor) -> torch.Tensor:
         t = (lw @ theta.reshape(a * 2, 2 * b)).reshape(x * 2, mid * 2 * b)
         return (t @ rw).reshape(x, 2, 2, y)
+
+    return apply
+
+
+def _pairs(t: torch.Tensor, outer: bool) -> torch.Tensor:
+    """[2, ...] as [(t, q), ...]: indexed by t (`outer`, the same block for both q) or by q."""
+    pair = t[:, None] if outer else t[None]
+    return pair.expand(2, 2, *t.shape[1:]).reshape(4, *t.shape[1:])
+
+
+def _two_blocks(
+    left: torch.Tensor, w1: torch.Tensor, w2: torch.Tensor, right: torch.Tensor
+) -> Apply:
+    """`two_site` by physical blocks: [(t, q), (x, u), b] = L·W₁'s diagonal block t times θ[:, t,
+    q], plus its last column's other blocks times θ[:, 1 - t, q]; then per (t, r = q)
+    [x, (u, b)] times W₂·R's diagonal block r, plus its first row's other blocks from q = 1 - r."""
+    x, mid, a = left.shape[0], w1.shape[1], left.shape[2]
+    y, b = right.shape[0], right.shape[2]
+    ld, lo = (_pairs(t, True) for t in _left(left, w1))
+    rd, ro = (_pairs(t, False) for t in _right(w2, right))
+
+    def apply(theta: torch.Tensor) -> torch.Tensor:
+        v = theta.view(a, 4, b).transpose(0, 1)  # [(s, q), a, b]
+        t = torch.bmm(ld, v)  # [(t, q), (x, u), b]
+        view = t.view(2, 2, x, mid, b)
+        view[:, :, :, mid - 1] += torch.bmm(lo, v.view(2, 2, a, b).flip(0).reshape(4, a, b)).view(
+            2, 2, x, b
+        )
+        out = torch.bmm(t.view(4, x, mid * b), rd)  # [(t, r), x, y]
+        out += torch.bmm(
+            view[:, :, :, 0].flip(1).reshape(4, x, b), ro.view(2, 2, b, y).flip(1).reshape(4, b, y)
+        )
+        return out.view(2, 2, x, y).permute(2, 0, 1, 3)
 
     return apply
 

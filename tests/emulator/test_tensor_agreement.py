@@ -165,12 +165,17 @@ def mpo_at(n: int) -> list[torch.Tensor]:
     return _tensor_mpo.at(static, torch.tensor(13.1, dtype=F64), torch.tensor(-41.5, dtype=F64))
 
 
-def test_the_mpos_blocks_are_diagonal_but_the_last_columns() -> None:
-    """What `_tensor_tdvp._left` rests on, at every site of the tested sizes."""
+def test_the_mpos_blocks_are_diagonal_but_one() -> None:
+    """What `_tensor_tdvp._left` and `_right` rest on, at every site of the tested sizes: the
+    only block off the physical diagonal is the single-atom term, in the first row and the last
+    column."""
     for n in cells.SIZES:
         for w in mpo_at(n):
-            assert torch.count_nonzero(w[:, :-1, 0, 1]) == torch.count_nonzero(w[:, :-1, 1, 0]) == 0
-            assert torch.count_nonzero(w[:, -1, 0, 1]) > 0
+            for t, s in ((0, 1), (1, 0)):
+                off = w[:, :, t, s].clone()
+                assert off[0, -1] != 0
+                off[0, -1] = 0
+                assert torch.count_nonzero(off) == 0
 
 
 def tensors(seed: int, *shape: int) -> torch.Tensor:
