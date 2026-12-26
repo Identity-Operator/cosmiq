@@ -13,7 +13,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, rust-core]  # rust-core: the engine branch, until it merges
   pull_request:
 
 permissions:
