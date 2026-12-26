@@ -27,8 +27,10 @@ jobs:
         include:
           - { os: ubuntu-latest, target: x86_64, manylinux: "2_28", test: true }
           - { os: ubuntu-24.04-arm, target: aarch64, manylinux: "2_28", test: true }
-          - { os: macos-13, target: x86_64, test: true }
-          - { os: macos-14, target: aarch64, test: true }
+          # GitHub retired the macos-13 and macos-14 images (macos-13 jobs queue and never start;
+          # macos-14 ones are refused): macos-15-intel is its last x86_64 image, macos-15 arm64.
+          - { os: macos-15-intel, target: x86_64, test: true }
+          - { os: macos-15, target: aarch64, test: true }
           - { os: windows-latest, target: x64, test: true }
     runs-on: ${{ matrix.os }}
     steps:
