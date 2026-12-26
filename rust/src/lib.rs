@@ -68,6 +68,10 @@ trait V: Copy + Send + Sync {
     fn sw1(self) -> Self;
     /// lanes [2,3,0,1]
     fn sw2(self) -> Self;
+    /// Whether a group of two of these (`Pair`) fuses three bits a sweep of a tile, a half at
+    /// a time (`rot_halves`): eight halves and the six coefficients fit AVX2's sixteen
+    /// registers.
+    const FUSE3_HALVES: bool;
     fn zero() -> Self {
         Self::splat(0.0)
     }
@@ -76,6 +80,7 @@ trait V: Copy + Send + Sync {
 #[derive(Clone, Copy)]
 struct S4([f64; 4]);
 impl V for S4 {
+    const FUSE3_HALVES: bool = false;
     #[inline(always)]
     unsafe fn ld(p: *const f64) -> Self {
         S4([*p, *p.add(1), *p.add(2), *p.add(3)])
@@ -137,6 +142,7 @@ mod avx {
     unsafe impl Send for A4 {}
     unsafe impl Sync for A4 {}
     impl V for A4 {
+        const FUSE3_HALVES: bool = true;
         #[inline(always)]
         unsafe fn ld(p: *const f64) -> Self {
             A4(_mm256_loadu_pd(p))
@@ -194,10 +200,15 @@ mod avx {
 /// `H` is the half (re or im) as a 4-lane vector, for the diagonal and the reductions.
 trait G: Copy {
     type H: V;
-    /// Whether the forward rotations take three bits a sweep, in blocks and in tiles, rather
-    /// than two in blocks and one in tiles: eight groups held in registers, AVX-512's 32. Each
-    /// amplitude gets the same operations in the same order either way (`rot_groups`).
+    /// Whether the forward rotations take three bits a sweep in blocks rather than two: eight
+    /// groups held in registers (AVX-512's 32). Each amplitude gets the same operations in the
+    /// same order either way (`rot_groups`).
     const FUSE3: bool;
+    /// Whether they take three bits a sweep of a tile (then two) rather than one: AVX-512's,
+    /// and AVX2's eight halves at a time (`rot_halves`). On AMD (rust5-speed-amd, split
+    /// forward at 20 atoms) three a sweep cut the tiles' time; in blocks it didn't help the
+    /// blocks and slowed density_matrix's, so AVX2's blocks keep two (notes/rust-step5).
+    const FUSE3_TILES: bool;
     unsafe fn ld(p: *const f64) -> Self;
     unsafe fn st(self, p: *mut f64);
     fn splat(x: f64) -> Self;
@@ -214,6 +225,12 @@ trait G: Copy {
     fn sw2(self) -> Self;
     /// (re, im)
     fn halves(self) -> (Self::H, Self::H);
+    /// `rot_groups::<Self, M>`; a group type may run it another way that gives each amplitude
+    /// the same operations in the same order (`Pair`: eight groups a half at a time).
+    #[inline(always)]
+    unsafe fn rot<const M: usize>(p: [*mut f64; M], c: &[Self; 3], s: &[Self; 3]) {
+        rot_groups::<Self, M>(p, c, s)
+    }
 }
 
 /// A group as two 4-lane vectors: the scalar and AVX2 leaves' groups, the same operations as
@@ -223,6 +240,7 @@ struct Pair<T: V>(T, T);
 impl<T: V> G for Pair<T> {
     type H = T;
     const FUSE3: bool = false;
+    const FUSE3_TILES: bool = T::FUSE3_HALVES;
     #[inline(always)]
     unsafe fn ld(p: *const f64) -> Self {
         Pair(T::ld(p), T::ld(p.add(4)))
@@ -264,6 +282,17 @@ impl<T: V> G for Pair<T> {
     fn halves(self) -> (T, T) {
         (self.0, self.1)
     }
+    /// Eight groups (three bits) on `FUSE3_HALVES`: the re halves, then the im halves, each
+    /// under its own half of the coefficients, so every half gets `rot_groups`' operations.
+    #[inline(always)]
+    unsafe fn rot<const M: usize>(p: [*mut f64; M], c: &[Self; 3], s: &[Self; 3]) {
+        if M == 8 && T::FUSE3_HALVES {
+            rot_halves::<T, M>(p, 0, &[c[0].0, c[1].0, c[2].0], &[s[0].0, s[1].0, s[2].0]);
+            rot_halves::<T, M>(p, 4, &[c[0].1, c[1].1, c[2].1], &[s[0].1, s[1].1, s[2].1]);
+        } else {
+            rot_groups::<Self, M>(p, c, s)
+        }
+    }
 }
 
 /// A group in one AVX-512 register (the AVX-512 leaf's).
@@ -277,6 +306,7 @@ mod avx512 {
     impl G for G8 {
         type H = A4;
         const FUSE3: bool = true;
+        const FUSE3_TILES: bool = true;
         #[inline(always)]
         unsafe fn ld(p: *const f64) -> Self {
             G8(_mm512_loadu_pd(p))
@@ -746,6 +776,32 @@ unsafe fn rot_groups<W: G, const M: usize>(p: [*mut f64; M], c: &[W; 3], s: &[W;
     }
 }
 
+/// `rot_groups` on one half of each group (`at`: 0 the re half, 4 the im half), as 4-lane
+/// vectors: the same operations in the same order as `rot_groups` on `Pair`'s halves.
+#[inline(always)]
+unsafe fn rot_halves<T: V, const M: usize>(p: [*mut f64; M], at: usize, c: &[T; 3], s: &[T; 3]) {
+    let mut v = [T::ld(p[0].add(at)); M];
+    for e in 1..M {
+        v[e] = T::ld(p[e].add(at));
+    }
+    let mut h = 1;
+    let mut j = 0;
+    while h < M {
+        for e in 0..M {
+            if e & h == 0 {
+                let (a, b) = (v[e], v[e + h]);
+                v[e] = s[j].fnma(b, c[j].mul(a));
+                v[e + h] = s[j].fma(a, c[j].mul(b));
+            }
+        }
+        h *= 2;
+        j += 1;
+    }
+    for e in 0..M {
+        v[e].st(p[e].add(at));
+    }
+}
+
 /// The rotations of bits q, q+1, q+2 (the last of `bits` repeated past it) as splats.
 #[inline(always)]
 fn coefs<W: G>(rot: &[(f64, f64)], q: usize, bits: usize) -> ([W; 3], [W; 3]) {
@@ -775,7 +831,7 @@ unsafe fn hi_fused<W: G, const M: usize>(
             for e in 1..M {
                 p[e] = x.re(base + t + e * s);
             }
-            rot_groups::<W, M>(p, &c, &sn);
+            W::rot::<M>(p, &c, &sn);
             t += 4;
         }
         base += M * s;
@@ -849,7 +905,7 @@ unsafe fn tile_fused<W: G, const M: usize>(
                 for e in 1..M {
                     p[e] = x.re(base + ((rr + e * rs) << g0) + t);
                 }
-                rot_groups::<W, M>(p, &cv, &sv);
+                W::rot::<M>(p, &cv, &sv);
                 t += 4;
             }
         }
@@ -861,13 +917,13 @@ unsafe fn tile_fused<W: G, const M: usize>(
 unsafe fn tile_rot_g<W: G>(x: St, base: usize, g: (usize, usize, usize), rot: &[(f64, f64)]) {
     let (g0, g1, _) = g;
     let mut q = g0;
-    if W::FUSE3 {
+    if W::FUSE3_TILES {
         while q + 3 <= g1 {
             tile_fused::<W, 8>(x, base, g, q, rot);
             q += 3;
         }
     }
-    while W::FUSE3 && q + 2 <= g1 {
+    while W::FUSE3_TILES && q + 2 <= g1 {
         tile_fused::<W, 4>(x, base, g, q, rot);
         q += 2;
     }
@@ -1511,7 +1567,7 @@ enum Isa {
 /// portable path. COSMIQ_RUST_ISA caps it at a leaf by `isa_name`'s name ("scalar" or
 /// "avx2+fma"; another value caps nothing), and COSMIQ_RUST_SCALAR=1 is "scalar": the tests
 /// and benchmarks run every leaf the CPU has this way. Leaves without an AVX-512 table of their
-/// own (dense, density_matrix) run their AVX2 one under `Avx512`.
+/// own (dense, blockade, density_matrix's gradients) run their AVX2 one under `Avx512`.
 fn isa() -> Isa {
     let cap = std::env::var("COSMIQ_RUST_ISA").unwrap_or_default();
     if cap == "scalar" || std::env::var_os("COSMIQ_RUST_SCALAR").is_some_and(|v| v == "1") {

@@ -210,17 +210,25 @@ def test_native_u_is_bitwise_the_closed_form() -> None:
     assert (want_ph - got_ph).abs().max() < 1e-12
 
 
-@pytest.mark.parametrize("weighted", [False, True])
-def test_native_blockade_matches_torch(weighted: bool) -> None:
+@pytest.mark.parametrize(("atoms", "weighted"), [(7, False), (7, True), (18, True)])
+def test_native_blockade_matches_torch(atoms: int, weighted: bool) -> None:
     """The blockade fast mode's cells, forward and gradient, against the torch path (and with
-    every cell's input kept, or rebuilt by the exact reverse step)."""
+    every cell's input kept, or rebuilt by the exact reverse step); 18 atoms is above blk.rs's
+    parallel threshold (2^12 rows)."""
     from cosmiq.emulator import _blockade, _rust_blockade
 
-    pos = np.array([(4.8 * i, 0.0) for i in range(7)], dtype=np.float64)
-    weights = [1.0, 0.5, 1.0, 0.7, 1.0, 0.9, 1.0] if weighted else None
-    dloc = [0.0, -10.0, 0.0, 0.0, -2.0, 0.0, 3.0] if weighted else None
+    pos = np.array([(4.8 * i, 0.0) for i in range(atoms)], dtype=np.float64)
+    weights: Any = None
+    dloc: Any = None
+    if weighted and atoms == 7:
+        weights = [1.0, 0.5, 1.0, 0.7, 1.0, 0.9, 1.0]
+        dloc = [0.0, -10.0, 0.0, 0.0, -2.0, 0.0, 3.0]
+    elif weighted:
+        rng = np.random.default_rng(atoms)
+        weights, dloc = rng.uniform(0.5, 1.0, atoms), rng.uniform(-10.0, 3.0, atoms)
     geometry = _blockade.Geometry(pos, pos, 4.8, 4.8, 5420158.53, dloc=dloc, weights=weights)
     sub = _blockade.Subspace(geometry)
+    assert (sub.d1 >= 1 << 12) == (atoms == 18)
     torch.manual_seed(5)
     om0 = (torch.rand(6, dtype=torch.float64) * 8).requires_grad_()
     de0 = (torch.randn(6, dtype=torch.float64) * 20).requires_grad_()
