@@ -596,15 +596,13 @@ macro_rules! dense_kern {
 dense_kern!(k_scalar);
 #[cfg(target_arch = "x86_64")]
 dense_kern!(k_avx2, "avx2,fma");
-#[cfg(target_arch = "x86_64")]
-dense_kern!(k_avx512, "avx512f,avx2,fma");
 
+/// The leaf for the CPU. An AVX-512 build of these passes was slower than the AVX2 one on
+/// Ice Lake (dense gradients at 6 atoms, notes/rust-step5), so AVX-512 CPUs run AVX2's.
 fn kern() -> &'static Kern {
     match super::isa() {
         #[cfg(target_arch = "x86_64")]
-        super::Isa::Avx512 => &k_avx512::KERN,
-        #[cfg(target_arch = "x86_64")]
-        super::Isa::Avx2 => &k_avx2::KERN,
+        super::Isa::Avx2 | super::Isa::Avx512 => &k_avx2::KERN,
         super::Isa::Scalar => &k_scalar::KERN,
     }
 }

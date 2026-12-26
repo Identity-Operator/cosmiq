@@ -684,15 +684,13 @@ macro_rules! blk_kern {
 blk_kern!(b_scalar);
 #[cfg(target_arch = "x86_64")]
 blk_kern!(b_avx2, "avx2,fma");
-#[cfg(target_arch = "x86_64")]
-blk_kern!(b_avx512, "avx512f,avx2,fma");
 
+/// The leaf for the CPU. An AVX-512 build of the row passes gained nothing on Ice Lake in
+/// forward runs and was slower in gradients (notes/rust-step5), so AVX-512 CPUs run AVX2's.
 fn kern() -> &'static Kern {
     match super::isa() {
         #[cfg(target_arch = "x86_64")]
-        super::Isa::Avx512 => &b_avx512::KERN,
-        #[cfg(target_arch = "x86_64")]
-        super::Isa::Avx2 => &b_avx2::KERN,
+        super::Isa::Avx2 | super::Isa::Avx512 => &b_avx2::KERN,
         super::Isa::Scalar => &b_scalar::KERN,
     }
 }

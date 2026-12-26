@@ -1567,7 +1567,7 @@ enum Isa {
 /// portable path. COSMIQ_RUST_ISA caps it at a leaf by `isa_name`'s name ("scalar" or
 /// "avx2+fma"; another value caps nothing), and COSMIQ_RUST_SCALAR=1 is "scalar": the tests
 /// and benchmarks run every leaf the CPU has this way. Leaves without an AVX-512 table of their
-/// own (dense, density_matrix) run their AVX2 one under `Avx512`.
+/// own (dense, blockade, density_matrix's gradients) run their AVX2 one under `Avx512`.
 fn isa() -> Isa {
     let cap = std::env::var("COSMIQ_RUST_ISA").unwrap_or_default();
     if cap == "scalar" || std::env::var_os("COSMIQ_RUST_SCALAR").is_some_and(|v| v == "1") {
