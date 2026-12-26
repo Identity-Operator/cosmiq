@@ -584,6 +584,8 @@ dm_table!(d_avx512, crate::avx512::G8, "avx512f,avx2,fma");
 /// The leaf for a call; `wide`: whether the AVX-512 table may run. Only a forward run that
 /// keeps no checkpoints takes it: a gradient run's (its forward and `dm_backward`) was slower
 /// on it at N = 4 (rust4-perf, Ice Lake), so it runs the AVX2 table, with the same bits.
+/// Off x86_64 only the scalar table exists, so `wide` is unused there.
+#[cfg_attr(not(target_arch = "x86_64"), allow(unused_variables))]
 fn kern(wide: bool) -> &'static Kern {
     match crate::isa() {
         #[cfg(target_arch = "x86_64")]
