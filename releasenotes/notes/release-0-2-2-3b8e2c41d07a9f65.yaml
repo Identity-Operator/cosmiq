@@ -1,0 +1,4 @@
+---
+prelude: >
+  Version 0.2.2 is a bug-fix release: ``method="dense"`` gradients with respect to Ω are right
+  at cells where Ω is exactly 0.
