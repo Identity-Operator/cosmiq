@@ -1,12 +1,14 @@
 ---
 other:
   - |
-    ``space="tensor"`` runs faster: the local Lanczos reads its stopping estimate from the
-    compiled engine's tridiagonal exponential, a forward run builds its Krylov basis in place
-    with fewer small torch calls, and the effective Hamiltonian is applied in whichever
-    contraction order takes fewer operations at the bond dimensions in hand. Results and
-    gradients agree with the earlier path to rounding (checked against it in the tests).
-    Results still depend on the thread count, as torch's matrix products do.
+    Forward runs with ``space="tensor"`` are faster at every tested size: the local Lanczos
+    reads its stopping estimate from the compiled engine's tridiagonal exponential, a forward
+    run builds its Krylov basis in place with fewer small torch calls, and where the bond
+    dimensions are large the effective Hamiltonian is applied through the MPO's block
+    structure (every block but the single-atom term is diagonal in the atom's state), with
+    half the arithmetic. Results and gradients agree with the earlier path to rounding
+    (checked against it in the tests). Results still depend on the thread count, as torch's
+    matrix products do.
 fixes:
   - |
     ``method="krylov"`` on torch's path (complex64, CUDA, ``backend="torch-kron"`` or
