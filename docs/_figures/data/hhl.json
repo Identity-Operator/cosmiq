@@ -1,0 +1,60 @@
+{
+ "slug": "hhl",
+ "filename": "hhl_cosmiq.py",
+ "circuit": "OPENQASM 2.0;\ninclude \"qelib1.inc\";\nqreg b[1];\nqreg clock[2];\nqreg anc[1];\ncreg out[2];\ns b[0];\nh clock[0];\np(3*pi/4) clock[0];\ncx clock[0],b[0];\nu(pi/4,0,0) b[0];\ncx clock[0],b[0];\nu(-pi/4,-pi/2,0) b[0];\ns b[0];\nh clock[1];\np(3*pi/2) clock[1];\ncx clock[1],b[0];\nu(pi/2,0,0) b[0];\ncx clock[1],b[0];\nu(-pi/2,-pi/2,0) b[0];\ns b[0];\nswap clock[0],clock[1];\nh clock[0];\ncp(-pi/2) clock[1],clock[0];\nh clock[1];\nx clock[1];\np(0) clock[1];\np(0) clock[1];\np(0) anc[0];\ncx clock[1],anc[0];\nu(-pi/4,0,0) anc[0];\ncx clock[1],anc[0];\ncx clock[1],clock[0];\np(0) clock[0];\np(0) clock[0];\nu(pi/4,0,0) anc[0];\np(0) anc[0];\ncx clock[0],anc[0];\nu(pi/4,0,0) anc[0];\ncx clock[0],anc[0];\ncx clock[1],clock[0];\np(0) clock[0];\np(0) clock[0];\nx clock[1];\np(0) clock[1];\np(0) clock[1];\nu(-pi/4,0,0) anc[0];\np(0) anc[0];\ncx clock[0],anc[0];\nu(-pi/4,0,0) anc[0];\ncx clock[0],anc[0];\nx clock[0];\nu(pi/4,0,0) anc[0];\np(0) anc[0];\ncx clock[1],anc[0];\nu(-pi/12,0,0) anc[0];\ncx clock[1],anc[0];\ncx clock[1],clock[0];\np(0) clock[0];\np(0) clock[0];\nu(pi/12,0,0) anc[0];\np(0) anc[0];\ncx clock[0],anc[0];\nu(pi/12,0,0) anc[0];\ncx clock[0],anc[0];\ncx clock[1],clock[0];\np(0) clock[0];\np(0) clock[0];\nh clock[1];\nu(-pi/12,0,0) anc[0];\np(0) anc[0];\ncx clock[0],anc[0];\nu(-pi/12,0,0) anc[0];\ncx clock[0],anc[0];\nx clock[0];\ncp(pi/2) clock[1],clock[0];\nh clock[0];\nswap clock[0],clock[1];\ncx clock[1],b[0];\nu(-pi/2,0,0) b[0];\ncx clock[1],b[0];\nu(pi/2,-pi/2,0) b[0];\ns b[0];\ncx clock[0],b[0];\nu(-pi/4,0,0) b[0];\ncx clock[0],b[0];\nu(pi/4,-pi/2,0) b[0];\np(-3*pi/4) clock[0];\nh clock[0];\np(-3*pi/2) clock[1];\nh clock[1];\nu(pi/12,0,0) anc[0];\nmeasure b[0] -> out[0];\nmeasure anc[0] -> out[1];",
+ "counts": null,
+ "shots": null,
+ "charts": [
+  {
+   "id": "hhl-cosmiq",
+   "chart": {
+    "title": "The solution after post-selection",
+    "caption": "Exact, ideal emulator and noisy emulator, each keeping only the shots where the ancilla read 1. Noise pulls the solution towards a 50/50 mix.",
+    "kind": "bar",
+    "xLabel": "Solution register",
+    "yLabel": "Probability given ancilla = 1",
+    "series": [
+     {
+      "name": "Exact",
+      "points": [
+       {
+        "x": "$x = 0$",
+        "y": 0.9
+       },
+       {
+        "x": "$x = 1$",
+        "y": 0.1
+       }
+      ]
+     },
+     {
+      "name": "Ideal",
+      "points": [
+       {
+        "x": "$x = 0$",
+        "y": 0.9318
+       },
+       {
+        "x": "$x = 1$",
+        "y": 0.0682
+       }
+      ]
+     },
+     {
+      "name": "Noisy",
+      "points": [
+       {
+        "x": "$x = 0$",
+        "y": 0.7886
+       },
+       {
+        "x": "$x = 1$",
+        "y": 0.2114
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

@@ -1,0 +1,185 @@
+{
+ "slug": "hadamard-test",
+ "filename": "hadamard_test_cosmiq.py",
+ "circuit": null,
+ "counts": null,
+ "shots": null,
+ "charts": [
+  {
+   "id": "hadamard-test-cosmiq-phase",
+   "chart": {
+    "title": "Re and Im of $e^{i\\varphi}$ from Hadamard tests on the noisy emulator",
+    "caption": "The estimates follow the cosine and sine, slightly flattened: noise pulls every value towards 0.",
+    "kind": "line",
+    "xLabel": "Phase $\\varphi$ (degrees)",
+    "yLabel": "Value",
+    "series": [
+     {
+      "name": "$\\cos\\varphi$ (exact)",
+      "points": [
+       {
+        "x": 0,
+        "y": 1
+       },
+       {
+        "x": 45,
+        "y": 0.707
+       },
+       {
+        "x": 90,
+        "y": 0
+       },
+       {
+        "x": 135,
+        "y": -0.707
+       },
+       {
+        "x": 180,
+        "y": -1
+       },
+       {
+        "x": 225,
+        "y": -0.707
+       },
+       {
+        "x": 270,
+        "y": 0
+       },
+       {
+        "x": 315,
+        "y": 0.707
+       },
+       {
+        "x": 360,
+        "y": 1
+       }
+      ]
+     },
+     {
+      "name": "Re, noisy emulator",
+      "points": [
+       {
+        "x": 0,
+        "y": 0.985
+       },
+       {
+        "x": 45,
+        "y": 0.69
+       },
+       {
+        "x": 90,
+        "y": 0.013
+       },
+       {
+        "x": 135,
+        "y": -0.654
+       },
+       {
+        "x": 180,
+        "y": -0.97
+       },
+       {
+        "x": 225,
+        "y": -0.659
+       },
+       {
+        "x": 270,
+        "y": 0.014
+       },
+       {
+        "x": 315,
+        "y": 0.69
+       },
+       {
+        "x": 360,
+        "y": 0.985
+       }
+      ]
+     },
+     {
+      "name": "$\\sin\\varphi$ (exact)",
+      "points": [
+       {
+        "x": 0,
+        "y": 0
+       },
+       {
+        "x": 45,
+        "y": 0.707
+       },
+       {
+        "x": 90,
+        "y": 1
+       },
+       {
+        "x": 135,
+        "y": 0.707
+       },
+       {
+        "x": 180,
+        "y": 0
+       },
+       {
+        "x": 225,
+        "y": -0.707
+       },
+       {
+        "x": 270,
+        "y": -1
+       },
+       {
+        "x": 315,
+        "y": -0.707
+       },
+       {
+        "x": 360,
+        "y": 0
+       }
+      ]
+     },
+     {
+      "name": "Im, noisy emulator",
+      "points": [
+       {
+        "x": 0,
+        "y": 0.004
+       },
+       {
+        "x": 45,
+        "y": 0.679
+       },
+       {
+        "x": 90,
+        "y": 0.954
+       },
+       {
+        "x": 135,
+        "y": 0.683
+       },
+       {
+        "x": 180,
+        "y": 0.002
+       },
+       {
+        "x": 225,
+        "y": -0.673
+       },
+       {
+        "x": 270,
+        "y": -0.957
+       },
+       {
+        "x": 315,
+        "y": -0.67
+       },
+       {
+        "x": 360,
+        "y": 0.004
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

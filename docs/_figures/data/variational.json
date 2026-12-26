@@ -1,0 +1,90 @@
+{
+ "slug": "variational",
+ "filename": "vqe_cosmiq.py",
+ "circuit": null,
+ "counts": null,
+ "shots": null,
+ "charts": [
+  {
+   "id": "variational-cosmiq-steps",
+   "chart": {
+    "title": "Energy at each gradient-descent step",
+    "caption": "Big steps while the slope is steep, then a slow approach as the valley flattens: by step 9 the energy is within 2 millihartree of the exact $-1.857$ Ha.",
+    "kind": "line",
+    "xLabel": "Step",
+    "yLabel": "Energy (hartree)",
+    "series": [
+     {
+      "name": "Exact estimator, parameter-shift gradients",
+      "points": [
+       {
+        "x": 0,
+        "y": -0.545372
+       },
+       {
+        "x": 1,
+        "y": -0.777739
+       },
+       {
+        "x": 2,
+        "y": -1.088176
+       },
+       {
+        "x": 3,
+        "y": -1.407183
+       },
+       {
+        "x": 4,
+        "y": -1.643306
+       },
+       {
+        "x": 5,
+        "y": -1.770439
+       },
+       {
+        "x": 6,
+        "y": -1.824967
+       },
+       {
+        "x": 7,
+        "y": -1.845699
+       },
+       {
+        "x": 8,
+        "y": -1.853186
+       },
+       {
+        "x": 9,
+        "y": -1.855838
+       },
+       {
+        "x": 10,
+        "y": -1.856771
+       },
+       {
+        "x": 11,
+        "y": -1.857098
+       },
+       {
+        "x": 12,
+        "y": -1.857213
+       },
+       {
+        "x": 13,
+        "y": -1.857253
+       },
+       {
+        "x": 14,
+        "y": -1.857267
+       },
+       {
+        "x": 15,
+        "y": -1.857272
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

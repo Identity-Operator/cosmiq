@@ -1,0 +1,63 @@
+{
+ "slug": "quantum-pca",
+ "filename": "qpca_cosmiq.py",
+ "circuit": "OPENQASM 2.0;\ninclude \"qelib1.inc\";\nqreg feature[1];\nqreg index[2];\nqreg clock[4];\ncreg meas[5];\nu(pi/2,-2*pi,-pi/2) feature[0];\nu(pi/2,-2*pi,-pi/2) index[0];\nu(pi/2,pi,0) index[1];\ncx index[1],index[0];\nu(0.9272952180016121,-pi,pi) index[0];\ncx index[0],feature[0];\nu(pi/2,-3*pi/2,-pi/2) feature[0];\ncx index[1],feature[0];\nu(pi,-0.7445774837847461,0.8262188430101503) feature[0];\ncx index[0],feature[0];\nu(pi/2,pi/2,pi) feature[0];\nu(pi/2,pi/2,-pi/2) feature[0];\nh clock[0];\nu(pi,pi/2,-pi/2) clock[0];\ncx clock[0],feature[0];\nu(pi/2,pi/2,-pi/2) feature[0];\nh feature[0];\nu(pi,-15*pi/16,15*pi/16) clock[0];\nh clock[1];\nu(0,0,pi/4) clock[1];\nh clock[2];\nu(0,0,pi/2) clock[2];\nswap clock[1],clock[2];\nh clock[3];\nu(0,0,-pi) clock[3];\nswap clock[0],clock[3];\nh clock[0];\ncp(-pi/2) clock[1],clock[0];\nh clock[1];\ncp(-pi/4) clock[2],clock[0];\ncp(-pi/2) clock[2],clock[1];\nh clock[2];\ncp(-pi/8) clock[3],clock[0];\ncp(-pi/4) clock[3],clock[1];\ncp(-pi/2) clock[3],clock[2];\nh clock[3];\nmeasure feature[0] -> meas[0];\nmeasure clock[0] -> meas[1];\nmeasure clock[1] -> meas[2];\nmeasure clock[2] -> meas[3];\nmeasure clock[3] -> meas[4];",
+ "counts": null,
+ "shots": null,
+ "charts": [
+  {
+   "id": "qpca-cosmiq",
+   "chart": {
+    "title": "Eigenvalue and eigenvector together, ideal and noisy",
+    "caption": "On the ideal emulator the principal component always comes with $+$, the other with $-$. Noise lowers the right pairs and spreads the remaining shots over outcomes outside this chart.",
+    "kind": "bar",
+    "xLabel": "Eigenvalue from the clock, feature qubit in the $X$ basis",
+    "yLabel": "Fraction of shots",
+    "series": [
+     {
+      "name": "Ideal",
+      "points": [
+       {
+        "x": "$\\lambda = 0.9,\\ +$",
+        "y": 0.9219
+       },
+       {
+        "x": "$\\lambda = 0.9,\\ -$",
+        "y": 0
+       },
+       {
+        "x": "$\\lambda = 0.1,\\ +$",
+        "y": 0
+       },
+       {
+        "x": "$\\lambda = 0.1,\\ -$",
+        "y": 0.0781
+       }
+      ]
+     },
+     {
+      "name": "Noisy",
+      "points": [
+       {
+        "x": "$\\lambda = 0.9,\\ +$",
+        "y": 0.7051
+       },
+       {
+        "x": "$\\lambda = 0.9,\\ -$",
+        "y": 0.0078
+       },
+       {
+        "x": "$\\lambda = 0.1,\\ +$",
+        "y": 0.0371
+       },
+       {
+        "x": "$\\lambda = 0.1,\\ -$",
+        "y": 0.0664
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

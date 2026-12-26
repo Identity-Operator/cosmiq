@@ -1,0 +1,79 @@
+{
+ "slug": "qec",
+ "filename": "surface_code_cosmiq.py",
+ "circuit": null,
+ "counts": null,
+ "shots": null,
+ "charts": [
+  {
+   "id": "qec-surface-threshold",
+   "chart": {
+    "title": "Logical error rate of the surface code, $d = 3$ and $d = 5$",
+    "caption": "Below the crossing, the larger code is more reliable; above it, less. That crossing is the threshold.",
+    "kind": "line",
+    "xLabel": "Physical error rate $p$",
+    "yLabel": "Logical error rate",
+    "series": [
+     {
+      "name": "$d = 3$",
+      "points": [
+       {
+        "x": 0.001,
+        "y": 0.0009
+       },
+       {
+        "x": 0.002,
+        "y": 0.0012
+       },
+       {
+        "x": 0.004,
+        "y": 0.0104
+       },
+       {
+        "x": 0.006,
+        "y": 0.0222
+       },
+       {
+        "x": 0.009,
+        "y": 0.054
+       },
+       {
+        "x": 0.012,
+        "y": 0.0924
+       }
+      ]
+     },
+     {
+      "name": "$d = 5$",
+      "points": [
+       {
+        "x": 0.001,
+        "y": 0.0003
+       },
+       {
+        "x": 0.002,
+        "y": 0.0008
+       },
+       {
+        "x": 0.004,
+        "y": 0.0084
+       },
+       {
+        "x": 0.006,
+        "y": 0.0216
+       },
+       {
+        "x": 0.009,
+        "y": 0.0585
+       },
+       {
+        "x": 0.012,
+        "y": 0.1212
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

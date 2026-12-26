@@ -1,0 +1,63 @@
+{
+ "slug": "superdense-coding",
+ "filename": "superdense_coding_cosmiq.py",
+ "circuit": null,
+ "counts": null,
+ "shots": null,
+ "charts": [
+  {
+   "id": "superdense-coding-cosmiq-noise",
+   "chart": {
+    "title": "Share of shots decoded as the wrong message",
+    "caption": "The ideal emulator never errs. With noise, every message loses a similar small share of its shots to the other three.",
+    "kind": "bar",
+    "xLabel": "Message sent",
+    "yLabel": "Fraction of 1024 shots decoded wrongly",
+    "series": [
+     {
+      "name": "Ideal emulator",
+      "points": [
+       {
+        "x": "00",
+        "y": 0
+       },
+       {
+        "x": "01",
+        "y": 0
+       },
+       {
+        "x": "10",
+        "y": 0
+       },
+       {
+        "x": "11",
+        "y": 0
+       }
+      ]
+     },
+     {
+      "name": "Noisy emulator",
+      "points": [
+       {
+        "x": "00",
+        "y": 0.0254
+       },
+       {
+        "x": "01",
+        "y": 0.0273
+       },
+       {
+        "x": "10",
+        "y": 0.0283
+       },
+       {
+        "x": "11",
+        "y": 0.0322
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

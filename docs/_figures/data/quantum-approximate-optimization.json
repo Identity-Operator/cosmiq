@@ -1,0 +1,159 @@
+{
+ "slug": "quantum-approximate-optimization",
+ "filename": "qaoa_cosmiq.py",
+ "circuit": null,
+ "counts": null,
+ "shots": null,
+ "charts": [
+  {
+   "id": "qaoa-cosmiq-samples",
+   "chart": {
+    "title": "Depth-1 QAOA samples, ideal and noisy",
+    "caption": "The two perfect cuts, 0101 and 1010, tower over the rest at about 17/64 each; noise shaves them and lifts the poor colourings, pulling the average cut towards 2.",
+    "kind": "bar",
+    "xLabel": "Colouring (qubit 3, 2, 1, 0)",
+    "yLabel": "Fraction of 2000 shots",
+    "series": [
+     {
+      "name": "Ideal emulator",
+      "points": [
+       {
+        "x": "0000",
+        "y": 0.0145
+       },
+       {
+        "x": "0001",
+        "y": 0.0195
+       },
+       {
+        "x": "0010",
+        "y": 0.0195
+       },
+       {
+        "x": "0011",
+        "y": 0.073
+       },
+       {
+        "x": "0100",
+        "y": 0.018
+       },
+       {
+        "x": "0101",
+        "y": 0.262
+       },
+       {
+        "x": "0110",
+        "y": 0.0805
+       },
+       {
+        "x": "0111",
+        "y": 0.013
+       },
+       {
+        "x": "1000",
+        "y": 0.0165
+       },
+       {
+        "x": "1001",
+        "y": 0.0705
+       },
+       {
+        "x": "1010",
+        "y": 0.273
+       },
+       {
+        "x": "1011",
+        "y": 0.015
+       },
+       {
+        "x": "1100",
+        "y": 0.0835
+       },
+       {
+        "x": "1101",
+        "y": 0.0145
+       },
+       {
+        "x": "1110",
+        "y": 0.0145
+       },
+       {
+        "x": "1111",
+        "y": 0.0125
+       }
+      ]
+     },
+     {
+      "name": "Noisy emulator",
+      "points": [
+       {
+        "x": "0000",
+        "y": 0.015
+       },
+       {
+        "x": "0001",
+        "y": 0.0215
+       },
+       {
+        "x": "0010",
+        "y": 0.0275
+       },
+       {
+        "x": "0011",
+        "y": 0.074
+       },
+       {
+        "x": "0100",
+        "y": 0.0235
+       },
+       {
+        "x": "0101",
+        "y": 0.239
+       },
+       {
+        "x": "0110",
+        "y": 0.074
+       },
+       {
+        "x": "0111",
+        "y": 0.028
+       },
+       {
+        "x": "1000",
+        "y": 0.0215
+       },
+       {
+        "x": "1001",
+        "y": 0.066
+       },
+       {
+        "x": "1010",
+        "y": 0.247
+       },
+       {
+        "x": "1011",
+        "y": 0.0305
+       },
+       {
+        "x": "1100",
+        "y": 0.0775
+       },
+       {
+        "x": "1101",
+        "y": 0.0165
+       },
+       {
+        "x": "1110",
+        "y": 0.0265
+       },
+       {
+        "x": "1111",
+        "y": 0.012
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

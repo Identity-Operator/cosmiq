@@ -1,0 +1,159 @@
+{
+ "slug": "quantum-natural-gradient",
+ "filename": "qng_cosmiq.py",
+ "circuit": null,
+ "counts": null,
+ "shots": null,
+ "charts": [
+  {
+   "id": "qng-cosmiq-steps",
+   "chart": {
+    "title": "The cost $\\langle X \\rangle$ at each step, from the same start",
+    "caption": "Gradient descent drifts over the pole, where the cost is flat, before it finds the way down. The natural gradient first turns the state to the right side of the sphere and then descends.",
+    "kind": "line",
+    "xLabel": "Step",
+    "yLabel": "$\\langle X \\rangle$",
+    "series": [
+     {
+      "name": "Gradient descent, rate 0.4",
+      "points": [
+       {
+        "x": 0,
+        "y": 0.1071
+       },
+       {
+        "x": 1,
+        "y": 0.0414
+       },
+       {
+        "x": 2,
+        "y": 0.0118
+       },
+       {
+        "x": 3,
+        "y": -0.0033
+       },
+       {
+        "x": 4,
+        "y": -0.0161
+       },
+       {
+        "x": 5,
+        "y": -0.0345
+       },
+       {
+        "x": 6,
+        "y": -0.0673
+       },
+       {
+        "x": 7,
+        "y": -0.1262
+       },
+       {
+        "x": 8,
+        "y": -0.2266
+       },
+       {
+        "x": 9,
+        "y": -0.3794
+       },
+       {
+        "x": 10,
+        "y": -0.5721
+       },
+       {
+        "x": 11,
+        "y": -0.7573
+       },
+       {
+        "x": 12,
+        "y": -0.8865
+       },
+       {
+        "x": 13,
+        "y": -0.9537
+       },
+       {
+        "x": 14,
+        "y": -0.9825
+       },
+       {
+        "x": 15,
+        "y": -0.9936
+       }
+      ]
+     },
+     {
+      "name": "Natural gradient, rate 0.1",
+      "points": [
+       {
+        "x": 0,
+        "y": 0.1071
+       },
+       {
+        "x": 1,
+        "y": -0.1245
+       },
+       {
+        "x": 2,
+        "y": -0.2921
+       },
+       {
+        "x": 3,
+        "y": -0.6316
+       },
+       {
+        "x": 4,
+        "y": -0.8389
+       },
+       {
+        "x": 5,
+        "y": -0.9367
+       },
+       {
+        "x": 6,
+        "y": -0.9764
+       },
+       {
+        "x": 7,
+        "y": -0.9914
+       },
+       {
+        "x": 8,
+        "y": -0.9969
+       },
+       {
+        "x": 9,
+        "y": -0.9989
+       },
+       {
+        "x": 10,
+        "y": -0.9996
+       },
+       {
+        "x": 11,
+        "y": -0.9999
+       },
+       {
+        "x": 12,
+        "y": -0.9999
+       },
+       {
+        "x": 13,
+        "y": -1
+       },
+       {
+        "x": 14,
+        "y": -1
+       },
+       {
+        "x": 15,
+        "y": -1
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

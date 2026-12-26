@@ -1,0 +1,86 @@
+{
+ "slug": "bernstein-vazirani",
+ "filename": "bernstein_vazirani_cosmiq.py",
+ "circuit": "OPENQASM 2.0;\ninclude \"qelib1.inc\";\nqreg q[6];\ncreg c[5];\nh q[0];\nh q[0];\nh q[1];\nh q[2];\nh q[3];\nh q[3];\nh q[4];\nx q[5];\nh q[5];\ncx q[1],q[5];\nh q[1];\ncx q[2],q[5];\nh q[2];\ncx q[4],q[5];\nh q[4];\nmeasure q[0] -> c[0];\nmeasure q[1] -> c[1];\nmeasure q[2] -> c[2];\nmeasure q[3] -> c[3];\nmeasure q[4] -> c[4];",
+ "counts": {
+  "10010": 14,
+  "10011": 1,
+  "10100": 16,
+  "10110": 950,
+  "10111": 7,
+  "11010": 1,
+  "11100": 1,
+  "11110": 5,
+  "00000": 4,
+  "00010": 1,
+  "00011": 1,
+  "00100": 1,
+  "00110": 21,
+  "01110": 1
+ },
+ "shots": 1024,
+ "charts": [
+  {
+   "id": "bv-cosmiq-bits",
+   "chart": {
+    "title": "How often each qubit reads 1 (noisy emulator)",
+    "caption": "Each qubit lands on its bit of the secret in nearly every shot; noise shows up as small, independent per-bit errors.",
+    "kind": "bar",
+    "xLabel": "Input qubit",
+    "yLabel": "Fraction of shots",
+    "series": [
+     {
+      "name": "Secret bit",
+      "points": [
+       {
+        "x": "qubit 0",
+        "y": 0
+       },
+       {
+        "x": "qubit 1",
+        "y": 1
+       },
+       {
+        "x": "qubit 2",
+        "y": 1
+       },
+       {
+        "x": "qubit 3",
+        "y": 0
+       },
+       {
+        "x": "qubit 4",
+        "y": 1
+       }
+      ]
+     },
+     {
+      "name": "Measured fraction of 1s",
+      "points": [
+       {
+        "x": "qubit 0",
+        "y": 0.0088
+       },
+       {
+        "x": "qubit 1",
+        "y": 0.9785
+       },
+       {
+        "x": "qubit 2",
+        "y": 0.9785
+       },
+       {
+        "x": "qubit 3",
+        "y": 0.0078
+       },
+       {
+        "x": "qubit 4",
+        "y": 0.9717
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

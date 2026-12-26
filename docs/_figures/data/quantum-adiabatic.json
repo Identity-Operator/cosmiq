@@ -1,0 +1,54 @@
+{
+ "slug": "quantum-adiabatic",
+ "filename": "adiabatic_cosmiq.py",
+ "circuit": null,
+ "counts": null,
+ "shots": null,
+ "charts": [
+  {
+   "id": "adiabatic-cosmiq-duration",
+   "chart": {
+    "title": "Probability of the answer $rgr$ against sweep duration",
+    "caption": "Fast sweeps leave the atoms behind; slower ones follow the ground state. Past about 4 µs the sweep is adiabatic and the answer is almost certain.",
+    "kind": "line",
+    "xLabel": "Sweep duration (µs)",
+    "yLabel": "$P(rgr)$, ideal emulator",
+    "series": [
+     {
+      "name": "Three atoms, $\\Omega = 2\\pi \\times 1$ MHz, $\\Delta$ from $-2\\pi \\times 3$ to $+2\\pi \\times 3$ MHz",
+      "points": [
+       {
+        "x": 0.8,
+        "y": 0.0493
+       },
+       {
+        "x": 1,
+        "y": 0.1693
+       },
+       {
+        "x": 1.4,
+        "y": 0.4987
+       },
+       {
+        "x": 2,
+        "y": 0.7386
+       },
+       {
+        "x": 3,
+        "y": 0.8723
+       },
+       {
+        "x": 4,
+        "y": 0.9499
+       },
+       {
+        "x": 5,
+        "y": 0.9857
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

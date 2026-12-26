@@ -8,7 +8,8 @@
 #
 # The checkout is mounted at /work. Its environment lives in a docker volume of its own (one
 # per checkout, so parallel worktrees don't share one), set up by ci/setup.sh as CI's jobs are
-# (CPU-only torch) and set up again whenever uv.lock, pyproject.toml or ci/setup.sh change.
+# (CPU-only torch) and set up again whenever uv.lock, pyproject.toml, ci/setup.sh or the extras
+# and groups it syncs change.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 image=cosmiq-linux:$(shasum ci/linux.Dockerfile | cut -c1-10)  # rebuilt when it changes
@@ -26,11 +27,12 @@ exec docker run --rm ${tty[@]+"${tty[@]}"} \
   -v "cosmiq-pycache-$key":/tmp/pycache \
   "$image" bash -c '
     set -euo pipefail
-    want=$(cat uv.lock pyproject.toml ci/setup.sh | sha256sum | cut -c1-16)
+    sync=(--extra pennylane --extra qiskit --extra qec --group upstream --group plugin-test
+      --group qiskit-check --group qec-check --group examples)
+    want=$( (cat uv.lock pyproject.toml ci/setup.sh; echo "${sync[*]}") | sha256sum | cut -c1-16)
     if [ "$(cat /opt/venv/.cosmiq-setup 2>/dev/null)" != "$want" ]; then
       echo "setting up the Linux environment (ci/setup.sh) ..." >&2
-      ci/setup.sh 3.12 --extra pennylane --extra qiskit --extra qec --group upstream \
-        --group plugin-test --group qiskit-check --group qec-check >&2
+      ci/setup.sh 3.12 "${sync[@]}" >&2
       echo "$want" > /opt/venv/.cosmiq-setup
     fi
     exec "$@"

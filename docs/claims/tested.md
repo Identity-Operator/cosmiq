@@ -16,7 +16,8 @@ runs as written.
 | --- | --- | --- | --- |
 | A program is checked against a device's limits; a value outside one raises `ConstraintError`, naming the parameter behind it | `tests/test_check.py`, `tests/test_program.py`, `tests/test_fix_lines.py` | passes at every merge | [Quickstart](../quickstart.md#when-a-program-breaks-a-rule) |
 | The quickstart runs as written, and its first example is short, on the device's 4 ns grid | `tests/test_quickstart.py` | passes at every merge | [Quickstart](../quickstart.md) |
-| Every tutorial and the README's examples run as written | `tests/test_tutorials.py` (each in a fresh interpreter, warnings as errors, quick version); this site runs each tutorial in full at every build | passes at every merge and build | [Tutorials](../tutorials/index.md) |
+| Every getting-started tutorial and the README's examples run as written | `tests/test_tutorials.py` (each in a fresh interpreter, warnings as errors, quick version); this site runs each tutorial in full at every build | passes at every merge and build | [Tutorials](../tutorials/index.md) |
+| The Tutorials section's 25 runnable algorithm pages run as written | `tests/test_algorithms.py` (each page in full, in a fresh interpreter, warnings as errors; its code checked against the website's copy); this site runs each page in full at every build | passes at every merge and build | [Tutorials](../tutorials/index.md#basics) |
 
 ## The emulator: the full space
 
