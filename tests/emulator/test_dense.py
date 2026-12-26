@@ -365,13 +365,17 @@ def test_only_the_cpu_routes() -> None:
 
 def test_dense_that_does_not_fit_max_memory_keeps_split() -> None:
     p = chain(4, 200, batch=4)
-    native = _engine._dense_backend(p, EngineOptions())
+    # threads="torch": evolve runs at torch's count, the one _need reads here. The native need
+    # counts a buffer per thread, and under "auto" evolve sets its own count first: where that
+    # differed from the suite's (GitHub's runners; the boxes pin 1), dense - 1 still fit.
+    options = EngineOptions(threads="torch")
+    native = _engine._dense_backend(p, options)
     # routing counts the need of the engine that would run it (native on the CPU)
     dense = _engine._need(p, "dense", native, torch.complex128, False)
     split = _engine._need(p, "split", "torch-kron", torch.complex128, False, _split.FOURTH)
     assert split < dense
-    assert evolve(p, EngineOptions(max_memory=dense)).info.method == "dense"
-    info = evolve(p, EngineOptions(max_memory=dense - 1)).info
+    assert evolve(p, dataclasses.replace(options, max_memory=dense)).info.method == "dense"
+    info = evolve(p, dataclasses.replace(options, max_memory=dense - 1)).info
     assert info.method == "split"
     assert NOTE not in info.notes
 
