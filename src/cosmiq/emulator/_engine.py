@@ -17,6 +17,7 @@ from cosmiq.emulator import (
     _provenance,
     _rust,
     _rust_dense,
+    _rust_density,
     _split,
     _threads,
     _trajectory,
@@ -266,7 +267,7 @@ def memory_estimate(
     elif method == "auto":
         method = "split"
     backend = "torch-ref" if options.backend == "torch-ref" else "torch-kron"
-    if method == "density_matrix" and _rust.chosen(options.backend, device, torch.complex128):
+    if method == "density_matrix" and _rust_density.chosen(n_atoms, options.backend, device):
         backend = _rust.NAME  # the engine's own count (`_memory.native_density`)
     schemes = (_split.STRANG, _split.FOURTH)
     if requires_grad and options.gradient == "trajectory":
@@ -329,7 +330,7 @@ def _evolve_density(
         refuse("ENG_TOL_FLOOR", floor=finest_tol(C128), dtype="complex128", tol=tol)
     budget = _Memory.of(options, device)
     name = "torch-ref" if options.backend == "torch-ref" else "torch-kron"
-    if _rust.chosen(options.backend, device, C128):
+    if _rust_density.chosen(problem.n_atoms, options.backend, device):
         name = _rust.NAME
     atoms, cells = problem.n_atoms, problem.n_cells
     notes = [

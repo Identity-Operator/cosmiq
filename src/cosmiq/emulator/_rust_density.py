@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 import torch
 
 from cosmiq import _rs
+from cosmiq.emulator import _rust
 from cosmiq.emulator._hamiltonian import couplings
 from cosmiq.emulator._rust import opt, threads, view
 
@@ -32,6 +33,18 @@ C128, F64, I64 = torch.complex128, torch.float64, torch.int64
 
 Args = tuple[int, Any, int, int, float, Any, int, Any, Any, Any]
 """The engine's arguments after rho's row count and before `keep`."""
+
+
+MAX_ATOMS = 12
+"""The most atoms the engine's density kernels take (dm.rs's check): `_density.MAX_ATOMS`, so a
+run past it is one that only `unverified=` lets through (DM_SIZE), and it takes torch-kron's path,
+as every density_matrix run did before the engine."""
+
+
+def chosen(atoms: int, backend: str, device: torch.device) -> bool:
+    """Whether a density_matrix run of `atoms` atoms takes the engine: the `rust` backend
+    (`_rust.chosen`), up to `MAX_ATOMS` atoms."""
+    return _rust.chosen(backend, device, C128) and atoms <= MAX_ATOMS
 
 
 GROWTH = 16.0

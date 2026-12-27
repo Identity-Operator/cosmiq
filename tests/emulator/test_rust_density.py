@@ -416,3 +416,18 @@ def test_backward_boundary() -> None:
         _rs.dm_backward(lam, grad_u[:7], *rest, keep)
     with pytest.raises(ValueError, match="keep has"):
         _rs.dm_backward(lam, grad_u, *rest, keep[:4])
+
+
+def test_past_the_engines_size_runs_on_torch() -> None:
+    """The engine takes up to `_rust_density.MAX_ATOMS` atoms, the strict limit; a run past it
+    (only `unverified=` lets one through, DM_SIZE) takes torch-kron's path under "auto" and
+    "rust", in the run and in its memory estimate, instead of the engine's ValueError. Exit M's
+    N = 13 run (test_unverified_full.py) runs it end to end."""
+    cpu = torch.device("cpu")
+    assert _rust_density.MAX_ATOMS == _density.MAX_ATOMS
+    for backend in ("auto", "rust"):
+        assert _rust_density.chosen(_density.MAX_ATOMS, backend, cpu)
+        assert not _rust_density.chosen(_density.MAX_ATOMS + 1, backend, cpu)
+    assert not _rust_density.chosen(2, "torch-kron", cpu)
+    with pytest.raises(ValueError, match=r"n must be 1\.\.=12"):
+        _call(n=_rust_density.MAX_ATOMS + 1)
