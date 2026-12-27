@@ -1,0 +1,16 @@
+---
+features:
+  - |
+    ``method="krylov"`` runs on the compiled engine on the CPU in complex128 (under
+    ``backend="auto"`` or ``"rust"``): the same Lanczos, stopping rule, error estimate, cell
+    splitting and refusals as torch's path, in one call per run, with the same results at
+    every thread count. Its report's ``backend`` says ``rust``. Complex64, CUDA and
+    ``backend="torch-kron"`` or ``"torch-ref"`` keep torch's path.
+upgrade:
+  - |
+    Krylov states under ``backend="auto"`` on the CPU change in the last digits, since the
+    engine rounds differently from torch's kernels; ``backend="torch-kron"`` gives the
+    earlier values. The error estimate changes by more than rounding at small tolerances:
+    one of its factors is a small entry of a matrix exponential, which torch's path reads
+    off an eigendecomposition whose rounding is not small next to it; the engine evaluates
+    that entry to nearly full relative precision.

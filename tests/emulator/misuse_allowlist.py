@@ -95,10 +95,11 @@ MISUSE: dict[tuple[str, str, str], tuple[int, str]] = {
         "Problem.channels",
     ),
     ("_engine", "_check_options", "FormatError"): (
-        8,
+        9,
         "EngineOptions: a literal outside its set (cells among them), max_memory not positive, "
         "n_sub without order, n_sub not a positive int, order not 2 or 4, n_sub and order on "
-        "another method, n_sub with tol, threads not 'auto', 'torch' or an int >= 1",
+        "another method, n_sub with tol, threads not 'auto', 'torch' or an int >= 1, "
+        "backend='rust' with precision='single'",
     ),
     ("_engine", "_evolve_density", "FormatError"): (
         1,
@@ -109,6 +110,7 @@ MISUSE: dict[tuple[str, str, str], tuple[int, str]] = {
         "the engine's contract: channels outside density_matrix; gradient='trajectory' without "
         "an open problem; gradient='none' with inputs that require grad",
     ),
+    ("_engine", "check_rust_device", "FormatError"): (1, "backend='rust' off the CPU"),
     ("_hamiltonian", "couplings", "FormatError"): (1, "two atoms at one position"),
     ("_noise", "NoiseModel.__init__", "FormatError"): (
         4,

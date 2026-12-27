@@ -39,12 +39,14 @@ def chain(atoms: int, cells: int = 4, batch: int = 1, *, seed: int = 0) -> Probl
 
 def at(count: int, monkeypatch: pytest.MonkeyPatch) -> Iterator[int]:
     """torch at `count` threads, recorded as the count at import, none of ENV set: "auto"
-    chooses. torch's own count comes back afterwards."""
+    chooses. torch's own count comes back afterwards. The usable CPUs are held above any count
+    here (their cap is test_threads_usable.py's), so the table alone decides."""
     before = torch.get_num_threads()
     for name in _threads.ENV:
         monkeypatch.delenv(name, raising=False)
     torch.set_num_threads(count)
     monkeypatch.setattr(_threads_seen, "AT_IMPORT", count)
+    monkeypatch.setattr(_threads, "_usable", lambda: 1024)
     try:
         yield count
     finally:
@@ -207,12 +209,14 @@ class _Pool:
 
 
 def _stand_in(monkeypatch: pytest.MonkeyPatch, counts: _PerThread | _Pool) -> None:
-    """torch's get/set replaced by `counts`, 23 at import, none of ENV set."""
+    """torch's get/set replaced by `counts`, 23 at import, none of ENV set, the usable CPUs
+    above any count (as in `at`)."""
     for name in _threads.ENV:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(torch, "get_num_threads", counts.get)
     monkeypatch.setattr(torch, "set_num_threads", counts.set)
     monkeypatch.setattr(_threads_seen, "AT_IMPORT", 23)
+    monkeypatch.setattr(_threads, "_usable", lambda: 1024)
 
 
 @pytest.fixture

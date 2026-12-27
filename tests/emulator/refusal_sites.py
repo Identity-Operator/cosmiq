@@ -58,6 +58,7 @@ SITES: dict[tuple[str, str, str], int] = {
     ("DM_OPTIONS", "emulator._density", "check_options"): 3,
     ("DM_SIZE", "emulator._density", "check_size"): 1,
     ("ENG_CONVERGE", "emulator._krylov", "evolve_krylov"): 1,
+    ("ENG_CONVERGE", "emulator._rust_krylov", "evolve"): 1,
     ("ENG_CPU", "emulator._engine", "check_cpu"): 1,
     ("ENG_KRYLOV_GRAD", "emulator._engine", "evolve"): 1,
     ("ENG_MEMORY", "emulator._adjoint", "_backward"): 1,

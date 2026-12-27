@@ -1,0 +1,9 @@
+---
+prelude: >
+  Version 0.3.0 compiles cosmiq's CPU engine: the split engine's steps and reversible adjoint,
+  the uᵢ closed form, ``dense``, ``density_matrix``, ``method="krylov"`` and the blockade fast
+  mode run in Rust (``cosmiq._rs``), which ships inside every wheel, with kernels chosen for the
+  CPU at run time. Python stays the interface; torch still holds every tensor and runs every GPU
+  path. ``threads="auto"`` now keeps to the CPUs the process may use. The notes below list each
+  change, with the upgrade notes on per-platform wheels and on results that change in the last
+  digits.

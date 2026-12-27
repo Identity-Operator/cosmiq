@@ -1,0 +1,9 @@
+---
+features:
+  - |
+    On CPUs with AVX2 and FMA but without AVX-512, the compiled split engine's forward
+    rotations on the high atoms (from 14 atoms, where a row's state is swept in tiles) take
+    three atoms per pass over each tile rather than one, as the AVX-512 kernels already did
+    (one half of each group of amplitudes at a time, so that the work stays in AVX2's
+    registers). This applies to forward runs, to the forward part of gradient runs and to
+    ``noise="hardware"``'s record pass. Results are bitwise those of the other kernels.

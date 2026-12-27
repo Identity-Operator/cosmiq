@@ -87,7 +87,7 @@ NORM_TOLERANCE = 1e-5
 through a few gates, tight enough to catch one that was never normalised."""
 
 _METHODS = ("auto", "split", "krylov", "dense", "density_matrix")
-_BACKENDS = ("auto", "torch-ref", "torch-kron", "triton")
+_BACKENDS = ("auto", "torch-ref", "torch-kron", "triton", "rust")
 _PRECISIONS = ("auto", "single", "double")
 _GRADIENTS = ("auto", "adjoint", "checkpoint", "none", "trajectory")
 _SPACES = ("full", "blockade", "tensor")
@@ -190,8 +190,9 @@ class Emulator(torch.nn.Module):
       Magnus step (opt-in; full space only; not with noise="hardware", the density matrix or
       the trajectory gradient; the phase constant within each cell).
     - `threads`: the CPU's intra-op threads for each run: "auto" lowers torch's count for small
-      registers while no count was set by the user, and restores it afterwards; "torch" leaves
-      torch's count; an int k runs at k. Full space only; CUDA runs are left alone.
+      registers, and to the usable CPUs (the affinity mask and cgroup quota on Linux), while no
+      count was set by the user, and restores it afterwards; "torch" leaves torch's count; an
+      int k runs at k. Full space only; CUDA runs are left alone.
     - `unverified`: None, or the reason you run past refusals for lack of evidence (see
       "Running outside the tested range" in the Emulator guide): an untested or failed cell
       then warns (`cq.UnverifiedWarning`) and runs, and its report says `verified=False`. In
@@ -851,7 +852,11 @@ class Emulator(torch.nn.Module):
                 present = None if not varies else presence[r0:r1]
                 # A checkpointed run keeps every chunk's graph until the backward, so its bit
                 # blocks aren't kept on it (`KEEP_BITS_BYTES`).
-                reading = Readout(p, n_atoms, present, *readout, keep_bits=not checkpointed)
+                # A chunk the engine evolved is read on the engine too (`Readout.native`).
+                native = evolution.info.backend == "rust"
+                reading = Readout(
+                    p, n_atoms, present, *readout, keep_bits=not checkpointed, native=native
+                )
                 values = tuple(evaluate(reading) for _, evaluate in evaluators)
                 score = evolution.score
                 if score is not None:  # gradient="trajectory": its score-function term

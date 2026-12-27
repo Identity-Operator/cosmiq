@@ -386,16 +386,26 @@ else has set a count: setting `OMP_NUM_THREADS`, `MKL_NUM_THREADS` or `TORCH_NUM
 calling `torch.set_num_threads` after `import cosmiq` in the run's own thread, turns it off. A
 count set before `import cosmiq` can't be told from torch's default.
 
+- **The CPUs you can use.** `"auto"` also holds the count to the CPUs the process can use: on
+  Linux the CPUs it may run on (its affinity mask) and its cgroup's CPU quota (a container's
+  CPU limit), rounded down; elsewhere the CPU count. Above the small-register sizes, torch's
+  count is lowered to that number for the run when it is higher, as in a container whose
+  quota is below the CPUs it can see.
+- **`method="density_matrix"`** keeps torch's count at every size, held to the CPUs you can
+  use: each entry of a density matrix carries far more work than a state's amplitude, so
+  fewer threads didn't pay even on small registers.
 - `threads="torch"` leaves torch's count alone (cosmiq 0.1's behaviour); `threads=4` runs at
   exactly 4 threads.
 - **What it covers:** the run itself. The gradient's backward pass runs after the run returns,
   at torch's count, except when a batch was split to fit memory: each piece is recomputed on
-  the way back, at the count chosen for it.
+  the way back, at the count chosen for it. The compiled engine's part of the backward pass is
+  held to the usable CPUs while nobody has set a count.
 - **Each Python thread has its own count.** Runs started from several Python threads at once
   each run at their own count, and each thread gets its own back when its run ends. A
   `torch.set_num_threads` call turns `"auto"` off in the thread that made it. Use
   `threads="torch"` if you manage threads yourself.
-- GPU runs are left alone, and `threads=` is for `space="full"` only. Remote jobs and
+- GPU runs are left alone, and `threads=` is for `space="full"` only. `space="blockade"` runs
+  its compiled cells at `"auto"`'s count, chosen from the subspace's size. Remote jobs and
   `cq.remote.local()` don't carry it; they run at `"auto"`.
 
 A batch that doesn't fit in memory is split into pieces that do, and a gradient run recomputes

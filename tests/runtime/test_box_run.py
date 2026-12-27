@@ -199,16 +199,32 @@ def test_a_stop_asked_for_before_the_run_took_over(box: BoxRun, site: FakeRuntim
     """A SIGINT the interpreter-start guard held: the run stops at its first boundary, its
     end budget counting from the SIGINT."""
     rid, token = site.runtime()
+    # The budget counts from the earliest held time, so none may be left from another test: an
+    # earlier test's left-over time made this run's stop minutes old, its budget spent, and the
+    # run ended without waiting for the commit (final_commit False, on fresh 4-vCPU boxes).
+    # tests/runtime/conftest.py now clears the hold around every test.
+    assert not cosmiq._entry.held
+    assert not cosmiq._entry.held_at
     cosmiq._entry.held.append(signal.SIGINT)
-    cosmiq._entry.held_at.append(time.monotonic())
+    began = time.monotonic()
+    cosmiq._entry.held_at.append(began)
     try:
-        code, _, _ = box("ok", rid, token)
+        code, _, work = box("ok", rid, token)
     finally:
         cosmiq._entry.held.clear()
         cosmiq._entry.held_at.clear()
     assert code == 130
-    end = site.stored_events(rid)[-1]["body"]
-    assert (end["status"], end["final_commit"], end["last_save"]) == ("stopped", True, 0)
+    stored = site.stored_events(rid)
+    end = stored[-1]["body"]
+    # On a failure, say what the run did: its upload attempts, its events, the requests the site
+    # saw and how long it took (a commit wait cut to nothing shows as no PUT within the run).
+    evidence = {
+        "seconds": round(time.monotonic() - began, 3),
+        "uploads": (work / _box.UPLOADS).read_text(encoding="utf-8").splitlines(),
+        "events": [(e["type"], e["body"].get("step")) for e in stored],
+        "requests": [(r["method"], r["path"]) for r in site.requests],
+    }
+    assert (end["status"], end["final_commit"], end["last_save"]) == ("stopped", True, 0), evidence
     assert end["code"] is None  # a stop, not the deadline's: the site's STOPPED (L21)
     assert site.committed(rid) == [0]
     assert site.count("POST", r"/v1/runtimes/[^/]+/result") == 0

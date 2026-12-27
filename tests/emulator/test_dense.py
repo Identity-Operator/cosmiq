@@ -268,14 +268,14 @@ def test_auto_runs_dense_up_to_n_dense(atoms: int) -> None:
     info = evolution.info
     assert (info.method, info.backend, info.dtype, info.n_sub) == (
         "dense",
-        None,
+        "rust",
         "complex128",
         None,
     )
     assert info.notes == ("precision auto: complex128 on cpu", NOTE)
     assert info.error_estimate is None
     assert (info.probes, info.re_estimated, info.estimate_seconds) == ((), False, 0.0)
-    assert torch.equal(evolution.state, evolve_dense(p))
+    assert torch.equal(evolution.state, evolve_dense(p, native=True))
     split = evolve(p, EngineOptions(method="split", tol=1e-9)).state
     assert float((evolution.state - split).norm(dim=-1).max()) <= 1e-9 + 1e-12
     double = evolve(p, EngineOptions(precision="double", tol=1e-5, threads="torch")).info
@@ -312,7 +312,7 @@ def test_auto_runs_dense_with_gradient_none() -> None:
     info = evolution.info
     assert (info.method, info.error_estimate) == ("dense", None)
     assert info.notes == ("precision auto: complex128 on cpu", NOTE)
-    assert torch.equal(evolution.state, evolve_dense(p))
+    assert torch.equal(evolution.state, evolve_dense(p, native=True))
     # Its other exclusions still hold: a named backend keeps split.
     named = evolve(p, EngineOptions(gradient="none", backend="torch-kron")).info
     assert named.method == "split"
@@ -365,11 +365,17 @@ def test_only_the_cpu_routes() -> None:
 
 def test_dense_that_does_not_fit_max_memory_keeps_split() -> None:
     p = chain(4, 200, batch=4)
-    dense = _engine._need(p, "dense", "", torch.complex128, False)
+    # threads="torch": evolve runs at torch's count, the one _need reads here. The native need
+    # counts a buffer per thread, and under "auto" evolve sets its own count first: where that
+    # differed from the suite's (GitHub's runners; the boxes pin 1), dense - 1 still fit.
+    options = EngineOptions(threads="torch")
+    native = _engine._dense_backend(p, options)
+    # routing counts the need of the engine that would run it (native on the CPU)
+    dense = _engine._need(p, "dense", native, torch.complex128, False)
     split = _engine._need(p, "split", "torch-kron", torch.complex128, False, _split.FOURTH)
     assert split < dense
-    assert evolve(p, EngineOptions(max_memory=dense)).info.method == "dense"
-    info = evolve(p, EngineOptions(max_memory=dense - 1)).info
+    assert evolve(p, dataclasses.replace(options, max_memory=dense)).info.method == "dense"
+    info = evolve(p, dataclasses.replace(options, max_memory=dense - 1)).info
     assert info.method == "split"
     assert NOTE not in info.notes
 

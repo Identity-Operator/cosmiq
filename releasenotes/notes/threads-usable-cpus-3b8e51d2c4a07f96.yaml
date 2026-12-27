@@ -1,0 +1,20 @@
+---
+features:
+  - |
+    ``threads="auto"`` holds the CPU thread count to the CPUs the process can use: on Linux,
+    the CPUs it may run on (its affinity mask) and its cgroup's CPU quota (a container's CPU
+    limit, cgroup v2 or v1), rounded down and at least 1; elsewhere the CPU count. Above the
+    sizes where cosmiq lowers torch's count for small registers, torch's count is lowered to
+    the usable CPUs for the run when it is higher, and the report notes it. The engine's calls
+    in a gradient's backward pass, which run after the run returns, are held to them too. Only
+    while you haven't set a count: an ``OMP_NUM_THREADS``, ``MKL_NUM_THREADS`` or
+    ``TORCH_NUM_THREADS`` variable, ``torch.set_num_threads`` after ``import cosmiq``,
+    ``threads=k`` and ``threads="torch"`` keep their meaning.
+  - |
+    ``space="blockade"``'s compiled cells, forward and gradient, run at ``threads="auto"``'s
+    count, chosen from the subspace's size and held to the usable CPUs, instead of torch's
+    count as it is.
+fixes:
+  - |
+    ``method="density_matrix"`` under ``threads="auto"`` no longer drops to fewer threads on
+    small registers, where it ran slower: it keeps torch's count, held to the usable CPUs.

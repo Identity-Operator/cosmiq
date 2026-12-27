@@ -275,7 +275,10 @@ def test_the_record_pass_and_the_replay_are_strang(monkeypatch: pytest.MonkeyPat
             dataclasses.replace(fresh, omega=fresh.omega.detach(), record=None),
             EngineOptions(n_sub=int(evolution.info.n_sub or 0), order=2),
         )
-    assert float((evolution.state.detach() - plain.state).abs().max()) < 1e-14
+    # The replay is Strang's run to rounding: on x86 they were 2.2e-15 apart, on macOS on arm64
+    # (whose torch cos and sin round some angles apart from the engine's, tests/emulator/_libm.py)
+    # 1.2e-14; an order-4 run of the same problem lands 1.43 away, so 1e-13 still tells them apart.
+    assert float((evolution.state.detach() - plain.state).abs().max()) < 1e-13
     with pytest.raises(FormatError, match="order=4 is refused"):
         _engine.evolve(problem, EngineOptions(gradient="trajectory", n_sub=1, order=4))
     with pytest.raises(FormatError, match="tested on CPU only"):
@@ -376,6 +379,42 @@ def test_gradcheck_of_the_replay(backend: str) -> None:
         problem.detuning.detach().clone().requires_grad_(True),
     )
     assert gradcheck(f, inputs, eps=1e-6, atol=1e-6)
+
+
+def test_the_replays_checkpoint_against_plain_autograd(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`_Cell` (each cell run without a graph, recomputed in the backward pass) against the
+    same cells under plain autograd: the gradient in Ω's scale and in ψ₀'s angle a
+    (ψ₀ = cos a|gg⟩ + sin a|rr⟩), and the second order in a (through ψ₀, as
+    torch.utils.checkpoint allowed), within 1e-12."""
+    problem, _ = recorded(rows=4, cells=10)
+    options = EngineOptions(gradient="trajectory", backend="torch-kron", n_sub=1, order=2)
+    info = _engine.evolve(problem, options).info
+    base = problem.omega.detach()
+    weights = torch.arange(4, dtype=F64)
+
+    def gradient(create_graph: bool = False) -> torch.Tensor:
+        scale = torch.tensor(1.0, dtype=F64, requires_grad=True)
+        a = torch.tensor(0.4, dtype=F64, requires_grad=True)
+        initial = torch.zeros(4, 4, dtype=torch.complex128)
+        initial = initial + torch.stack([torch.cos(a), 0 * a, 0 * a, torch.sin(a)])
+        p = dataclasses.replace(problem, omega=base * scale, initial=initial)
+        state, score = _trajectory.replay(p, info)
+        loss = ((state.real**2 + state.imag**2) @ weights).sum() + (score**2).sum()
+        first = torch.stack(torch.autograd.grad(loss, (scale, a), create_graph=create_graph))
+        if create_graph:
+            (second,) = torch.autograd.grad(first[1], a)
+            return torch.cat([first.detach(), second[None]])
+        return first
+
+    checkpointed = gradient()
+    checkpointed_second = gradient(create_graph=True)
+    monkeypatch.setattr(
+        _trajectory._Cell, "apply", lambda x, u, lam, replayed, cell: replayed.cell(x, u, lam, cell)
+    )
+    plain = gradient()
+    torch.testing.assert_close(checkpointed, plain, rtol=0, atol=1e-12)
+    torch.testing.assert_close(checkpointed_second, gradient(create_graph=True), rtol=0, atol=1e-12)
+    assert float(checkpointed_second.abs().min()) > 0
 
 
 def test_the_estimator() -> None:

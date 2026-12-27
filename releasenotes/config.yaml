@@ -11,3 +11,7 @@ sections:
   - [fixes, Bug fixes]
   - [security, Security]
   - [other, Other notes]
+# The release branches are merged into main (0.2.2 through a merge whose second parent is the
+# tagged commit): reno's default skips the tags such a merge brings in as "null merges", which
+# dropped 0.2.2's section and put its notes nowhere.
+ignore_null_merges: false

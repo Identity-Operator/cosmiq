@@ -1,0 +1,11 @@
+---
+fixes:
+  - |
+    A run on the native engine reads ``density()``, ``correlation()`` and ``diagonal(...)`` on
+    the engine too, in a summation order fixed by the problem's size, so its results are the
+    same bit for bit at every thread count. Before, the readout went through the BLAS library's
+    matrix products, which on some CPUs (Intel's AVX-512 code paths) split a long sum by thread
+    count, so the same run could differ in its last bits between ``threads=1`` and
+    ``threads=4``. Values agree with the previous readout to rounding; gradients of any order
+    go through the engine's readout as well. Runs on ``backend="torch-kron"`` or
+    ``"torch-ref"`` keep the previous readout.

@@ -24,6 +24,7 @@ import numpy as np
 import torch
 
 from cosmiq._errors import FormatError, refuse
+from cosmiq.emulator import _rust_obs
 from cosmiq.emulator._noise import Value
 
 LARGE_BYTES = 2 * 2**30
@@ -55,6 +56,7 @@ class Readout:
         false_positive: Value = 0.0,
         false_negative: Value = 0.0,
         keep_bits: bool = True,
+        native: bool = False,
     ) -> None:
         self.probabilities = probabilities
         self.n_atoms = n_atoms
@@ -65,6 +67,10 @@ class Readout:
         """Whether a gradient's bit blocks may be kept for the backward pass, under
         `KEEP_BITS_BYTES`: False where the graph outlives the chunk (a checkpointed run keeps
         every chunk's graph until the backward)."""
+        self.native = native and _rust_obs.fits(probabilities)
+        """Whether the sums over the basis run on the engine (`_rust_obs`): for a chunk the
+        engine evolved, float64 on the CPU, so its readout doesn't depend on the thread count.
+        Other runs keep 0.1.0's arithmetic (`_reduce`)."""
 
     @property
     def maps(self) -> bool:
@@ -74,12 +80,29 @@ class Readout:
     @functools.cached_property
     def raw_density(self) -> torch.Tensor:
         """[R, N]: P(atom i in r), before the readout map."""
+        if self.native:
+            return _rust_obs.sums(self._contiguous(), self.n_atoms, pairs=False)
         return _reduce(self._contiguous(), self.n_atoms, pairs=False, keep=self.keep_bits)
 
     @functools.cached_property
     def raw_pairs(self) -> torch.Tensor:
         """[R, N, N]: P(atoms i and j both in r), before the readout map."""
+        if self.native:
+            return _rust_obs.sums(self._contiguous(), self.n_atoms, pairs=True)
         return _reduce(self._contiguous(), self.n_atoms, pairs=True, keep=self.keep_bits)
+
+    def weighted(self, weights: torch.Tensor) -> torch.Tensor:
+        """[R]: the read distribution's sum against `weights` [D] (a diagonal's readout), on
+        the engine when this readout is native, the weights float64 and constant."""
+        mapped = self.mapped
+        if (
+            self.native
+            and _rust_obs.fits(mapped)
+            and weights.dtype == torch.float64
+            and not weights.requires_grad
+        ):
+            return _rust_obs.dot(mapped, weights)
+        return mapped @ weights
 
     def _contiguous(self) -> torch.Tensor:
         """|ψ|², which must be contiguous: each block is a slice of it, and 0.1.0's numbers
@@ -287,7 +310,7 @@ class _Diagonal(Observable):
         if callable(self.weights):
             return _FunctionWeights(self.weights, n_atoms, device)
         weights = _weights_tensor(self.weights, 2**n_atoms).to(device)
-        return lambda readout: (readout.mapped @ weights, None)
+        return lambda readout: (readout.weighted(weights), None)
 
 
 class _FunctionWeights:
@@ -316,7 +339,7 @@ class _FunctionWeights:
         return self.weights
 
     def __call__(self, readout: Readout) -> tuple[torch.Tensor, torch.Tensor | None]:
-        return readout.mapped @ self.prepare(), None
+        return readout.weighted(self.prepare()), None
 
 
 def prepare(evaluate: Evaluate) -> None:

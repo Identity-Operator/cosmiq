@@ -1,0 +1,9 @@
+---
+features:
+  - |
+    ``space="blockade"``'s native cells build each cell's effective Hamiltonian (its
+    second- and third-order terms and its spectral interval) on all of the run's threads
+    rather than on one, take each Chebyshev term in a single pass over the subspace, read the
+    drive's terms without storing their values per cell, and keep their buffers from cell to
+    cell instead of allocating them anew. Each entry's terms are summed in the same order as
+    before, so forward runs and gradients give the same bits as before, at every thread count.

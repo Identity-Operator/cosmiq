@@ -8,7 +8,6 @@ import enum
 import gc
 import hashlib
 import io
-import itertools
 import json
 import math
 import random
@@ -505,33 +504,51 @@ def timed_load(data: bytes) -> float:
             gc.enable()
 
 
-LINEAR = 6
-"""M4's rule (c): a file 4 times larger loads in at most 6 times the time (the least of 5 CPU
-times each); a quadratic decoder takes 16 times."""
+def timed_rounds(files: list[bytes], rounds: int = 5) -> list[list[float]]:
+    """Each file's CPU times (`timed_load`), loaded in turn: round after round, every file once,
+    so each file's least time is taken over the same stretch of the host's load (they were
+    timed file by file: five ¼-MiB loads, then five 4-MiB)."""
+    times: list[list[float]] = [[] for _ in files]
+    for _ in range(rounds):
+        for timed, data in zip(times, files, strict=True):
+            timed.append(timed_load(data))
+    return times
+
+
+LINEAR = 64
+"""M4's rule (c) over a 16-times span: the 4-MiB file loads in at most 64 times the ¼-MiB
+file's time (the least of 5 CPU times each, `timed_rounds`). Linear is 16 times, quadratic
+256; 64 is half-way between them on a log scale."""
 
 
 def linear(times: list[list[float]]) -> None:
-    """Each file's least time is at most LINEAR times the previous one's (files ¼, 1 and 4 MiB).
+    """The 4-MiB file's least time is at most LINEAR times the ¼-MiB file's.
 
     Rule (a) was an absolute "the 1-MiB file loads in under 2.0 s, each of 5 times". That bound
     is the host's, not the decoder's: beside 7 xdist workers the gate boxes measured 1.95-2.09
-    s a load (0.2.0 base and agent 3 boxes, 8 Dec), and 0.73 s alone. So since 0.2.0 it is
-    restated as linear scaling from a ¼-MiB file to the 1-MiB file, under the same factor as
-    rule (c); a quadratic decoder still breaks both, whatever the host's speed."""
-    least = [min(t) for t in times]
-    for small, large in itertools.pairwise(least):
-        assert large <= LINEAR * small, times
+    s a load (0.2.0 base and agent 3 boxes, 8 Dec), and 0.73 s alone. So since 0.2.0 it was
+    restated as linear scaling, 6 times at most from each file to the next of ¼, 1 and 4 MiB.
+
+    That broke on linear loads too, under the full suite on 8 vCPUs (Rust core steps 3 and 4: 3
+    of 6 runs, 6.0 to 7.7). On a loaded host every size ran several times slower than alone,
+    and unevenly: five ¼-MiB loads spread over 2.2 times (0.36 to 0.81 s, 0.09 s alone), five
+    4-MiB loads within 9% (10.3 to 11.2 s, 1.44 s alone). Under a load that comes and goes, the
+    least of 5 short loads finds a quieter moment than a long load can, which a 4-times step
+    can't absorb under a 6-times bound. Over the 16-times span those runs measured 28 to 34
+    times, under 64, while a quadratic decoder still takes 4 times more than 64."""
+    small, large = (min(t) for t in times)
+    assert large <= LINEAR * small, times
 
 
 def test_a_long_key_over_a_long_list_loads_in_linear_time() -> None:
-    """M4's rules (a) and (c), fixed before the fix, with (a) restated as linear scaling
-    (`linear`): the ¼-, 1- and 4-MiB files load (or are refused by name) each in at most 6 times
-    the previous one's time. CPU time, the least of 5 (8.6 code audit M1; was 3)."""
-    files = [long_key_over_a_long_list(scale) for scale in (0.25, 1, 4)]
+    """M4's rules (a) and (c), fixed before the fix, restated as linear scaling (`linear`): the
+    4-MiB file loads (or is refused by name) in at most 64 times the ¼-MiB file's time, 16 times
+    its size. CPU time, the least of 5 (8.6 code audit M1; was 3)."""
+    files = {scale: long_key_over_a_long_list(scale) for scale in (0.25, 1, 4)}
     loaded = load_checkpoint(files[1])  # untimed, under coverage if it's on
     assert len(loaded.state["k" * (1 << 20)]) == 524_288
     with untraced():
-        times = [[timed_load(data) for _ in range(5)] for data in files]
+        times = timed_rounds([files[0.25], files[4]])
     linear(times)
 
 
@@ -551,14 +568,13 @@ def long_key_over_containers(scale: float, kind: str) -> bytes:
 @pytest.mark.parametrize("kind", ["lists", "pairs"])
 def test_a_long_key_over_containers_loads_in_linear_time(kind: str) -> None:
     """m24: M4's rules (a) and (c) on items that are containers (a list of lists, a `$dict` of
-    pairs), with (a) restated as linear scaling (`linear`): the ¼-, 1- and 4-MiB files each
-    load in at most 6 times the previous one's least time. CPU time, the least of 5 (8.6 audit
-    M1)."""
-    files = [long_key_over_containers(scale, kind) for scale in (0.25, 1, 4)]
+    pairs), restated as linear scaling (`linear`): the 4-MiB file loads in at most 64 times the
+    ¼-MiB file's least time. CPU time, the least of 5 (8.6 audit M1)."""
+    files = {scale: long_key_over_containers(scale, kind) for scale in (0.25, 1, 4)}
     loaded = load_checkpoint(files[1])  # untimed, under coverage if it's on
     assert len(loaded.state["k" * (1 << 20)]) == (131_072 if kind == "lists" else 65_536)
     with untraced():
-        times = [[timed_load(data) for _ in range(5)] for data in files]
+        times = timed_rounds([files[0.25], files[4]])
     linear(times)
 
 

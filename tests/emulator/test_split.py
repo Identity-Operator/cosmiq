@@ -347,7 +347,7 @@ def test_the_rounding_rate_is_the_precision_model() -> None:
     fourth = _split.rounding_rate(4, 3000, C64, _split.FOURTH, backend="torch-kron")
     assert fourth == pytest.approx(_precision.ROUNDING_FOURTH * 2 * eps * 3000 * 6)  # 6 layers
     # torch-ref and Triton's forward round each atom's complex64 factor, and add up more.
-    assert (_split.RefBackend.name, _triton.TritonBackend.name) == _split.PER_ATOM_BACKENDS
+    assert (_split.RefBackend.name, _triton.TritonBackend.name, "rust") == _split.PER_ATOM_BACKENDS
     for backend in _split.PER_ATOM_BACKENDS:
         rate = _split.rounding_rate(4, 3000, C64, backend=backend)
         assert rate == pytest.approx(_precision.PER_ATOM_ROUNDING * 2 * eps * 3000)

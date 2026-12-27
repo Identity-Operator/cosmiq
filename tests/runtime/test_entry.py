@@ -187,6 +187,7 @@ def test_an_early_sigint_asks_the_run_to_stop(run: Run) -> None:
         code, events = run("ok")
     finally:
         cosmiq._entry.held.clear()
+        cosmiq._entry.held_at.clear()
     assert (code, status(events)["status"]) == (130, "stopped")
     assert not cosmiq._entry.held
 
@@ -201,6 +202,7 @@ def test_the_early_hold_is_the_runtime_childs_only() -> None:
     finally:
         signal.signal(signal.SIGINT, before)
         cosmiq._entry.held.clear()
+        cosmiq._entry.held_at.clear()
 
 
 def test_outside_the_function_a_sigint_only_asks_for_a_stop(
@@ -212,6 +214,7 @@ def test_outside_the_function_a_sigint_only_asks_for_a_stop(
         assert cosmiq._entry.held == [signal.SIGINT]
     finally:
         cosmiq._entry.held.clear()
+        cosmiq._entry.held_at.clear()
     made = Run(tmp_path, monkeypatch, 0)
     process = _context.Process(made.dir, Events(None), _NoUpload())
     _context.install(process)

@@ -78,7 +78,7 @@ import torch
 from cosmiq._errors import FormatError
 
 Method = Literal["auto", "split", "krylov", "dense", "density_matrix"]
-Backend = Literal["auto", "torch-ref", "torch-kron", "triton"]
+Backend = Literal["auto", "torch-ref", "torch-kron", "triton", "rust"]
 Precision = Literal["auto", "single", "double"]
 Gradient = Literal["auto", "adjoint", "checkpoint", "none", "trajectory"]
 Cells = Literal["midpoint", "cf4"]
@@ -288,9 +288,12 @@ class EngineOptions:
     """"auto": `split` whenever a gradient may be needed (D36); otherwise `split` unless the
     error control needs more than the device class's `n_sub_max` substeps, then `krylov`.
     "density_matrix" evolves rho, with `Problem.channels` (`_density`): N ≤ 12, gradients
-    N ≤ 10, complex128, Strang only, on torch-kron or torch-ref."""
+    N ≤ 10, complex128, Strang only, on rust, torch-kron or torch-ref."""
     backend: Backend = "auto"
-    """For `split`. "auto": `torch-kron`, or `triton` when it has proved itself (plan §4.5)."""
+    """"auto": on the CPU in complex128, `rust`, the compiled engine (`cosmiq._rs`), for split,
+    dense, density_matrix, krylov and uᵢ; elsewhere `torch-kron`, or `triton` when it has proved
+    itself (plan §4.5). "rust" asks for the engine (the CPU and complex128 only);
+    "torch-kron" and "torch-ref" run torch's path everywhere, as 0.2.0 did."""
     precision: Precision = "auto"
     """"auto": double on the CPU; single storage with float64 phases and reductions on CUDA."""
     gradient: Gradient = "auto"
@@ -319,8 +322,9 @@ class EngineOptions:
     density_matrix, gradient="trajectory", an open problem) and `memory_estimate`'s `sub_cells`."""
     threads: Threads = "auto"
     """CPU intra-op threads for this call (`_threads`). "auto": cosmiq lowers torch's count from
-    2^N·B by its table, only while no count was set by the user; "torch": torch's own (0.1.0);
-    an int k >= 1: exactly k. CUDA runs are untouched."""
+    2^N·B by its table, and to the usable CPUs (affinity, cgroup quota), only while no count
+    was set by the user; "torch": torch's own (0.1.0); an int k >= 1: exactly k. CUDA runs are
+    untouched."""
 
 
 @dataclass(frozen=True)
@@ -360,8 +364,9 @@ class EngineInfo:
     certificate: float | None = None
     """‖ψ₀^rebuilt - ψ₀‖₂ from the adjoint's backward sweep."""
     gradient_mode: str | None = None
-    """"adjoint" or "checkpoint" ("autograd" for `density_matrix`, "trajectory" for its replay),
-    once a backward pass has run."""
+    """"adjoint" or "checkpoint" ("trajectory" for its replay; for `density_matrix`, "adjoint" on
+    the rust backend and "autograd" on torch's, or for a second-order gradient), once a backward
+    pass has run."""
     order: int | None = None
     """The split order (2 for Strang, 4 for the fourth-order scheme), None otherwise."""
     probes: tuple[Probe, ...] = ()

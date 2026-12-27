@@ -382,7 +382,7 @@ def test_adjoint_and_checkpoint_agree_at_a_fine_at_one_keep(
     ]
     gap = float(row_norms(states[0] - states[1]).max())
     assert gap * 16 / 15 <= _split.ASYMPTOTIC  # a trusted pair
-    rounding = _split.rounding_rate(3, 6, C128, _split.FOURTH, backend="torch-kron")
+    rounding = _split.rounding_rate(3, 6, C128, _split.FOURTH, backend="rust")  # what runs
     coarse = _split.TRUNCATION_MARGIN[4] * gap * 16 / 15 + rounding
     fine = _split.FINE_AT_ONE[4] * gap / 15 + 2 * rounding
     tol = math.sqrt(coarse * fine)
