@@ -34,6 +34,11 @@ jobs:
           - { os: windows-latest, target: x64, test: true }
     runs-on: ${{ matrix.os }}
     steps:
+      # Windows runners check out with core.autocrlf=true, so maturin packed CRLF copies of
+      # src/ into the wheel, which release.yml refuses (its files must be the tag's, byte for
+      # byte): v0.3.0's first Windows wheel. Checked out as the repository stores them instead.
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
@@ -46,6 +51,21 @@ jobs:
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux || 'auto' }}
           args: --release --out dist
+      - name: The wheel's Python files are the commit's src/, byte for byte (as release.yml checks)
+        shell: bash
+        run: |
+          # Against git's own objects, not the checkout: a CRLF checkout would match a CRLF wheel.
+          python - dist/*.whl <<'EOF'
+          import subprocess, sys, zipfile
+          for path in sys.argv[1:]:
+              wheel = zipfile.ZipFile(path)
+              names = [n for n in wheel.namelist() if n.startswith("cosmiq/") and n.endswith(".py")]
+              for name in names:
+                  blob = subprocess.run(["git", "show", f"HEAD:src/{name}"], capture_output=True, check=True).stdout
+                  if wheel.read(name) != blob:
+                      sys.exit(f"{path}: {name} isn't the commit's src/{name}")
+              print(f"{path}: {len(names)} Python files are the commit's src/")
+          EOF
       - name: The wheel installs and runs, with its gradient
         if: matrix.test
         shell: bash
