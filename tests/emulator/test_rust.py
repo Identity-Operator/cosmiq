@@ -14,6 +14,7 @@ import torch
 from cosmiq import _rs
 from cosmiq.emulator import _adjoint, _engine, _rust, _split
 from cosmiq.emulator._hamiltonian import interaction_diagonal, occupation_diagonal
+from emulator import _libm
 
 C128 = torch.complex128
 
@@ -183,7 +184,16 @@ def test_native_u_is_bitwise_the_closed_form() -> None:
     omega[0, 0] = 0.0
     taus = [0.002 * w for w in _split.FOURTH.rotation_weights]
     reference = _split._u_piece(omega, phase, detuning, 0.002, _split.FOURTH)
-    assert torch.equal(_rust.scheme_u(omega, phase, detuning, taus), reference)
+    native = _rust.scheme_u(omega, phase, detuning, taus)
+    # uᵢ's angles: √s (`_cos_sinc`), φ and Δτ/2. Where torch's cos and sin are the C library's
+    # there, as the engine's are, uᵢ is the engine's bit for bit; where they aren't (macOS on
+    # arm64), its entries (each at most 1) agree to a few roundings.
+    roots = [((omega**2 + detuning**2) / 4 * t**2).sqrt() for t in taus]
+    angles = torch.cat([a.reshape(-1) for a in [*roots, phase, *(detuning / 2 * t for t in taus)]])
+    if _libm.trig_is_libm(angles):
+        assert torch.equal(native, reference)
+    else:
+        assert float((native - reference).abs().max()) <= 8 * torch.finfo(torch.float64).eps
     inputs = [t.clone().requires_grad_() for t in (omega, phase, detuning)]
     g = torch.randn_like(reference)
     want = torch.autograd.grad(

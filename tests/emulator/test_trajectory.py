@@ -44,6 +44,7 @@ from cosmiq.emulator._contracts import (
     Record,
 )
 from cosmiq.formats import _jobs
+from emulator import _libm
 from emulator.test_density import below
 from reference._lindblad import hamiltonian
 
@@ -275,7 +276,10 @@ def test_the_record_pass_and_the_replay_are_strang(monkeypatch: pytest.MonkeyPat
             dataclasses.replace(fresh, omega=fresh.omega.detach(), record=None),
             EngineOptions(n_sub=int(evolution.info.n_sub or 0), order=2),
         )
-    assert float((evolution.state.detach() - plain.state).abs().max()) < 1e-14
+    # Bitwise uᵢ on both sides leaves 1e-14; where torch's cos and sin aren't the C library's
+    # (macOS on arm64, tests/emulator/_libm.py), the two sides' uᵢ differ in the last bits.
+    bound = 1e-14 if _libm.trig_is_libm() else 1e-13
+    assert float((evolution.state.detach() - plain.state).abs().max()) < bound
     with pytest.raises(FormatError, match="order=4 is refused"):
         _engine.evolve(problem, EngineOptions(gradient="trajectory", n_sub=1, order=4))
     with pytest.raises(FormatError, match="tested on CPU only"):
