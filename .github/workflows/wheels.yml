@@ -13,8 +13,6 @@ on:
         description: "The release's tag, e.g. v0.3.0"
         required: true
         type: string
-  push:
-    branches: [rust-core]  # the engine branch's wheels on every platform, until it merges (no tag)
 
 permissions:
   contents: read
