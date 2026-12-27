@@ -29,7 +29,7 @@ within the hardware's limits. It works inside PennyLane and Qiskit, and exports 
 Pulser and Amazon Braket.
 
 > [!IMPORTANT]
-> **Status: alpha (v0.1).** The API may still change between minor releases, always with a
+> **Status: alpha.** The API may still change between minor releases, always with a
 > deprecation first ([CONTRIBUTING.md](https://github.com/Identity-Operator/cosmiq/blob/main/CONTRIBUTING.md)). `cosmic` (with a c) on PyPI is a
 > different, unrelated package.
 

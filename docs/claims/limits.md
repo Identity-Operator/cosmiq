@@ -10,8 +10,9 @@ What cosmiq doesn't do, doesn't claim, or hasn't measured, collected from the gu
 - **Only the tested cells run.** Sizes, programs, precisions and devices outside them are
   refused by name ([Refusal codes](refusals.md)). A result that bypassed a refusal
   (`unverified=`) carries no accuracy claim of any kind.
-- **Operating systems.** Tested on Linux at every release; macOS less often; Windows never.
-- **Bitwise pins.** 0.2.0's results are pinned bitwise on Linux (torch 2.14.1, AMD); macOS isn't
+- **Operating systems.** Tested on Linux at every release; macOS less often; on Windows, only
+  the wheel's install and a small program with a gradient.
+- **Bitwise pins.** 0.3.0's results are pinned bitwise on Linux (torch 2.14.1, AMD); macOS isn't
   re-measured.
 - **Intel Macs** take PyTorch 2.2 and NumPy 1, on Python 3.11 or 3.12, so the `pennylane`,
   `qiskit` and `qec` extras aren't available there ([Installation](../get-started/install.md)).

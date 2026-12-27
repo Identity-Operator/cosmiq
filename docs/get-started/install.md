@@ -7,7 +7,7 @@ pip install cosmiq   # cosmiq, with a q
 cosmiq needs Python 3.11, 3.12 or 3.13, and brings PyTorch, NumPy and pydantic with it.
 `cosmic`, with a c, is a different, unrelated package.
 
-**Status: alpha (v0.1).** The API may still change between minor releases, always with a
+**Status: alpha.** The API may still change between minor releases, always with a
 deprecation first ([Deprecations](../release/deprecations.md)).
 
 ## The extras
