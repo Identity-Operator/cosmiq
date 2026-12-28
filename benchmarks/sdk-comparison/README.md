@@ -299,6 +299,9 @@ Rows: `results/gpu-3090-a/t7.jsonl`, `results/gpu-3090-b/t7.jsonl`.
 
 ### Related numbers
 
+- cosmiq 0.3.0 and every other SDK measured again on the CPU, on two Google Cloud machines with
+  this harness: [`../0.3.0/`](../0.3.0/README.md). The page's CPU numbers come from there since
+  0.3.0.
 - cosmiq 0.1.0's GPU gradient at 20 to 26 atoms, and its accuracy on the CPU at 10 to 16 atoms:
   [`../0.1.0/`](../0.1.0/README.md).
 - cosmiq 0.1.1's memory at 26 and 27 atoms with a gradient on one 24 GB GPU:
