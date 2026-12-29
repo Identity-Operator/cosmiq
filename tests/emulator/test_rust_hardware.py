@@ -85,8 +85,10 @@ def run(
     threshold: float | None = None,
     threads: int = 1,
     still: int = 0,
+    wrapped: bool = False,
 ) -> tuple[torch.Tensor, _hardware.Trajectories, Any]:
-    """One chunk's record pass on `backend`: (ψ(T), its Trajectories, the engine's info)."""
+    """One chunk's record pass on `backend`: (ψ(T), its Trajectories, the engine's info);
+    `wrapped`, with its callback behind a wrapper (the per-cell path)."""
     lost = None
     if lose:
         g = torch.Generator().manual_seed(seed + 1)
@@ -116,6 +118,12 @@ def run(
         initial=initial,
         still=still,
     )
+    if wrapped:
+
+        def boundary(k: int, s: torch.Tensor, d: torch.Tensor | None, r: Any) -> None:
+            jumps.boundary(k, s, d, r)
+
+        problem = dataclasses.replace(problem, boundary=boundary)
     options = EngineOptions(n_sub=2, order=2, backend=backend, threads=threads)  # type: ignore[arg-type]
     evolution = _engine.evolve(problem, options)
     return evolution.state, jumps, evolution.info
@@ -298,6 +306,21 @@ def test_another_callback_runs_cell_by_cell() -> None:
     assert _rust_hardware.trajectories(problem.boundary) is None
     assert _rust_hardware.trajectories(jumps.boundary) is jumps
     assert _rust_hardware.trajectories(jumps.masked) is None
+
+
+def test_a_wrapped_callback_reruns_cells_natively() -> None:
+    """A Trajectories' `boundary` behind a wrapper runs cell by cell on rust (per-row
+    positions: the rerun's phases are the rows' own), and a cell whose jump lands at its start
+    runs again natively: the same records as the one-call engine's."""
+    case: dict[str, Any] = {"rates": _hardware.Rates(2.0, 3.0), "cells": 30, "rows": 8}
+    _, fused, _ = run("auto", own_positions=True, **case)
+    _, mine, info = run("auto", own_positions=True, wrapped=True, **case)
+    assert info.backend == "rust"
+    assert mine.record is not None
+    assert fused.record is not None
+    assert {EARLY_RELAXATION, EARLY_DEPHASING} & set(kinds(mine))
+    assert mine.record.events == fused.record.events
+    assert (mine.relaxations, mine.dephasings) == (fused.relaxations, fused.dephasings)
 
 
 def _arrays(rows: int = 2, atoms: int = 2, cells: int = 2, kp: int = 1) -> dict[str, Any]:

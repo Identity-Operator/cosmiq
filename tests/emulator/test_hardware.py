@@ -485,6 +485,19 @@ def test_a_row_with_nothing_in_r_postpones_its_jump() -> None:
     assert torch.equal(state[:, 0].real, torch.ones(2, dtype=F64))
 
 
+def test_a_jump_at_a_cells_start_needs_the_engines_rerun() -> None:
+    """A row kept at a cell's start whose clock crosses in the first half of the cell jumps
+    there, which only the engine's `rerun` can carry on from: a call without one is refused."""
+    jumps = trajectories(range(1), 1, 3)
+    state = torch.zeros(1, 4, dtype=torch.complex128)
+    state[0, 3] = 1.0
+    jumps.threshold[:] = 0.0  # kept: within reach of the threshold
+    jumps.boundary(0, state, None, None)
+    assert jumps.kept.tolist() == [0]
+    with pytest.raises(RuntimeError, match="needs the engine's rerun"):
+        jumps.boundary(1, state, torch.full((1,), 0.01, dtype=F64), None)
+
+
 def test_t2_off_moves_no_other_draw() -> None:
     """The noise and shots streams, the loss decisions and the loss times are the same with
     T2 on and off: switching it off only stops the jumps."""
