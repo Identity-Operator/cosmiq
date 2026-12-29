@@ -35,6 +35,7 @@ from torch.autograd.function import once_differentiable
 
 from cosmiq._errors import refuse
 from cosmiq.emulator import _kron
+from cosmiq.emulator._contracts import Boundary, Rerun
 from cosmiq.emulator._hamiltonian import phase_factor, single_atom_u
 from cosmiq.emulator._precision import (
     PER_ATOM_ROUNDING,
@@ -240,6 +241,21 @@ class Phases:
 
     def to(self, dtype: torch.dtype) -> "Phases":
         return Phases({c: a.to(dtype) for c, a in self.arrays.items()})
+
+    def rows(self, index: torch.Tensor) -> "Phases":
+        """These phases for rows `index` of the batch (shared ones, P = 1, as they are): lazy
+        ones stay lazy, with the native operands when they're made."""
+
+        def pick(a: torch.Tensor) -> torch.Tensor:
+            return a if a.shape[0] == 1 else a.index_select(0, index.to(a.device))
+
+        arrays = None if self._arrays is None else {c: pick(a) for c, a in self._arrays.items()}
+        source = None if self.source is None else self.source._replace(v=pick(self.source.v))
+        out = Phases(arrays, source)
+        if self.native is not None:
+            couplings, gamma = self.native
+            out.native = (pick(couplings), gamma)
+        return out
 
     def conj(self) -> "Phases":
         return Phases({c: a.conj_physical() for c, a in self.arrays.items()})
@@ -925,6 +941,15 @@ class Steps:
         steps = itertools.chain.from_iterable(itertools.repeat(substep, self.n_sub))
         return itertools.islice(steps, first, last)
 
+    def rows(self, rows: torch.Tensor, cell: int) -> "Steps":
+        """Cell `cell` alone for rows `rows` (int64) of the batch, as steps of their own: the
+        cell run again from other states (`integrate_cells`'s `rerun`). Each row's operands
+        and phases are its own, so its steps are those of the whole batch's cell."""
+        index = rows.to(self.u.device)
+        u = self.u.index_select(1, index)[:, :, cell : cell + 1]
+        phases = self.__dict__["phases"]
+        return Steps(self.backend, u, phases.rows(index), self.n_sub, self.dtype, self.scheme)
+
     def cell(self, runner: Runner, cell: int) -> None:
         """Cell `cell`'s steps on `runner`, whole: its first phase before them and its last
         after, merged with neither neighbour, so a callback may act between cells
@@ -962,16 +987,17 @@ def integrate_cells(
     phases: Phases,
     n_sub: int,
     scheme: Scheme,
-    boundary: Callable[[int, torch.Tensor, torch.Tensor | None], None] | None,
+    boundary: Boundary | None,
     *,
     renormalise: bool,
 ) -> torch.Tensor:
     """ψ(T) from ψ₀ [B, D], without autograd, a cell at a time (an open-system `Problem`,
-    `_contracts`): `boundary(k, state, decay)` at every cell boundary k = 0..n_t. With
+    `_contracts`): `boundary(k, state, decay, rerun)` at every cell boundary k = 0..n_t. With
     `renormalise` (damped phases), each cell's rows are renormalised to ψ₀'s norms, and `decay`
     is the cell's -ln(‖ψ̃_end‖²/‖ψ̃_start‖²) per row, float64, before that (None at k = 0, and
-    without damping). On the native engine, a `_hardware.Trajectories` callback runs inside
-    it, every cell and boundary in one call (`_rust_hardware`)."""
+    without damping). `rerun` runs the cell just ended again for some rows from other states
+    (`Steps.rows`), the same way. On the native engine, a `_hardware.Trajectories` callback
+    runs inside it, every cell and boundary in one call (`_rust_hardware`)."""
     steps = Steps(backend, u, phases, n_sub, psi0.dtype, scheme)
     norms = row_norms(psi0)
     from cosmiq.emulator import _rust
@@ -989,19 +1015,35 @@ def integrate_cells(
         runner = backend.runner(psi0.clone())
         if native:
             state = runner.state.contiguous()
+
+        def rerun(cell: int) -> Rerun:
+            def again(rows: torch.Tensor, x: torch.Tensor) -> tuple[torch.Tensor, Any]:
+                sub = steps.rows(rows, cell)
+                if native:
+                    x = x.contiguous()
+                    _rust.forward_cell(sub, x, 0)
+                else:
+                    again_runner = backend.runner(x)
+                    sub.cell(again_runner, 0)
+                    x = again_runner.state
+                own = norms.index_select(0, rows.to(norms.device))
+                return x, _rescale(x, own) if renormalise else None
+
+            return again
+
         if boundary is not None:
-            boundary(0, state if native else runner.state, None)
+            boundary(0, state if native else runner.state, None, None)
         for cell in range(steps.n_cells):
             if native:
                 _rust.forward_cell(steps, state, cell)
                 decay = _rescale(state, norms) if renormalise else None
                 if boundary is not None:
-                    boundary(cell + 1, state, decay)
+                    boundary(cell + 1, state, decay, rerun(cell))
                 continue
             steps.cell(runner, cell)
             decay = _rescale(runner.state, norms) if renormalise else None
             if boundary is not None:
-                boundary(cell + 1, runner.state, decay)
+                boundary(cell + 1, runner.state, decay, rerun(cell))
         return finish(state if native else runner.state, norms)
 
 

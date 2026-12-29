@@ -8,9 +8,14 @@ per cell, and the clock after m cells is
 - `clock="start"` (5a's first build): Λₘ = Σ_{j<m} (Γ₁ + 2Γ₂)·⟨n⟩ⱼ·dt, ⟨n⟩ⱼ of the normalised
   state at cell j's start.
 
-With E ~ Exp(1), the next jump lands at the end of cell m with probability e^{-Λₘ₋₁} - e^{-Λₘ},
-relaxation with probability Γ₁/(Γ₁ + 2Γ₂) (for one atom the channel weights' ⟨n⟩ cancels).
-Summing over the last reset gives E[⟨n⟩(T)] exactly, in O(n_t²).
+With E ~ Exp(1), the next jump falls in cell m (from the reset) when Λₘ₋₁ ≤ E < Λₘ. Under
+`rule="nearest"` (0.4.0) it's placed at the cell's start (lag m - 1) when E < (Λₘ₋₁ + Λₘ)/2,
+with probability e^{-Λₘ₋₁} - e^{-(Λₘ₋₁ + Λₘ)/2}, and at its end (lag m) otherwise, unless the
+start has nothing in r (from g, m = 1: it goes to the end); a jump at the start of cell m runs
+cell m again from the reset state, so it's a reset at lag m - 1, possibly at lag 0. Under
+`rule="end"` (0.2.0 to 0.3.0) it lands at the end of cell m with probability
+e^{-Λₘ₋₁} - e^{-Λₘ}. Relaxation with probability Γ₁/(Γ₁ + 2Γ₂) (for one atom the channel
+weights' ⟨n⟩ cancels). Summing over the last reset gives E[⟨n⟩(T)] exactly, in O(n_t²).
 """
 
 import math
@@ -20,6 +25,7 @@ import numpy as np
 import numpy.typing as npt
 
 Clock = Literal["norm", "start"]
+Rule = Literal["nearest", "end"]
 
 
 def _cell(omega: float, delta: float, total: float, dt: float) -> npt.NDArray[np.complex128]:
@@ -40,6 +46,7 @@ def expected_density(
     duration: float,
     dt: float,
     clock: Clock = "norm",
+    rule: Rule = "nearest",
 ) -> float:
     """E[⟨n⟩(T)] of the scheme for one atom from g, under constant Ω and Δ (rad/µs), with
     relaxation Γ₁ = 1/T1 and the dephasing rate Γ₂ (L₂ = √(2Γ₂)·n), on cells of dt."""
@@ -63,12 +70,34 @@ def expected_density(
             ns[m] = norms[m] * n / weight
             state = step @ state
         survive[name], rydberg[name] = norms, ns
-    hazard = {name: survive[name][:-1] - survive[name][1:] for name in starts}  # m = 1..n_t
+    # hazards by lag (the jump's boundary less the reset's): at a cell's start, at its end
+    early = {name: np.zeros(cells + 1) for name in starts}
+    late = {name: np.zeros(cells + 1) for name in starts}
+    for name in starts:
+        s = survive[name]
+        for m in range(1, cells + 1):
+            if rule == "end":
+                late[name][m] = s[m - 1] - s[m]
+                continue
+            middle = math.sqrt(s[m - 1] * s[m])
+            if rydberg[name][m - 1] > 0:
+                early[name][m - 1], late[name][m] = s[m - 1] - middle, middle - s[m]
+            else:
+                late[name][m] = s[m - 1] - s[m]
     share = {"g": relaxation / total, "r": 2 * dephasing / total}
     resets = {name: np.zeros(cells + 1) for name in starts}
-    resets["g"][0] = 1.0
-    for c in range(1, cells + 1):
-        arriving = sum(float(np.dot(resets[name][:c][::-1], hazard[name][:c])) for name in starts)
+    for c in range(cells + 1):
+        # the jumps arriving at boundary c from resets before it (one at a cell's start needs
+        # that cell: c < n_t), then those at lag 0, solved for: X = Σ h₀·R, R = base + share·X
+        arriving = 0.0
         for name in starts:
-            resets[name][c] += share[name] * arriving
+            lags = c - np.arange(c)
+            hazard = late[name][lags] + (early[name][lags] if c < cells else 0.0)
+            arriving += float(np.dot(resets[name][:c], hazard))
+        base = {name: share[name] * arriving for name in starts}
+        base["g"] += 1.0 if c == 0 else 0.0
+        h0 = {name: early[name][0] if c < cells else 0.0 for name in starts}
+        x = sum(h0[n] * base[n] for n in starts) / (1 - sum(h0[n] * share[n] for n in starts))
+        for name in starts:
+            resets[name][c] = base[name] + share[name] * x
     return float(sum(np.dot(resets[name], rydberg[name][::-1]) for name in starts))

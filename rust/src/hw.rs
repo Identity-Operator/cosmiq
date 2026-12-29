@@ -6,9 +6,15 @@
 //!
 //! * a cell: split's steps as a run of one cell (its first phase before them and its last
 //!   after), the same kernels and the same diagonals as `_rs.forward` on that cell alone, so a
-//!   cell's bits are those of the per-cell path;
-//! * with `norms`, the row rescaled to its norm (rows of norm 0 left alone) and the clock
-//!   gaining the decay max(2 ln(norm / now), 0), all in float64;
+//!   cell's bits are those of the per-cell path. With `rates`, a row whose clock c0 at the
+//!   cell's start is within `reach` of its threshold keeps the state it starts from (standard
+//!   layout) and that state's cumulative rates;
+//! * with `norms`, the row rescaled to its norm (rows of norm 0 left alone) and its decay
+//!   max(2 ln(norm / now), 0), all in float64. With `rates`, a kept row whose start has
+//!   something in r and whose threshold - c0 < decay / 2 jumps at the cell's start: the kept
+//!   state back, the jump on it (kinds EARLY_*, recorded at the cell's own boundary), the clock
+//!   to 0 and the next threshold, and the cell again from there (kept again, by the same rule).
+//!   Then the clock is c0 + decay;
 //! * at boundary k > 0, with `rates`, a jump when clock >= threshold: the marginals (float64),
 //!   the cumulative (Gamma_1 n, 2 Gamma_2 n), the choice as torch's searchsorted(right=True)
 //!   clamped to 2N - 1, the jump and the renormalisation to 1, the clock to 0 and the drawn
@@ -18,11 +24,12 @@
 //!   below the marginal, put in g, renormalised to 1.
 //!
 //! The draws stay in Python: each row brings `kp` (channel uniform, next threshold) pairs, the
-//! next ones of its own stream, in order. A row that is due a jump with none left stops at that
-//! boundary (`at` = k, nothing of the boundary's events applied); the caller draws more and
-//! calls again, and the row resumes there. Rows are independent, so each runs to its end or to
-//! its stop on its own. Every number a row gets depends only on that row's inputs, so results
-//! don't depend on the thread count.
+//! next ones of its own stream, in order. A row that is due a jump with none left stops: at a
+//! boundary, `at` = k with nothing of the boundary's events applied; at a cell's start, `at` =
+//! the cell with its start state back and `begun` = 1 (the boundary's events done). The caller
+//! draws more and calls again, and the row resumes there. Rows are independent, so each runs to
+//! its end or to its stop on its own. Every number a row gets depends only on that row's
+//! inputs, so results don't depend on the thread count.
 
 use super::arr::{check, ro, rw};
 use super::{C, Diag, Kern, P, PAR_D, Plan, Sizes, St, diag_all, from_aosoa, kern, layer_fwd};
@@ -35,6 +42,8 @@ const RELAXATION: i64 = 0;
 const DEPHASING: i64 = 1;
 const MEASURED_R: i64 = 2;
 const MEASURED_G: i64 = 3;
+const EARLY_RELAXATION: i64 = 4;
+const EARLY_DEPHASING: i64 = 5;
 
 /// What every row shares.
 struct Ctx<'a> {
@@ -48,6 +57,7 @@ struct Ctx<'a> {
     loss: &'a [i64],
     measure: &'a [f64],
     rates: Option<(f64, f64)>,
+    reach: f64,
 }
 
 /// One row's state and outputs.
@@ -61,6 +71,7 @@ struct Row<'a> {
     events: &'a mut [i64],
     count: &'a mut i64,
     deferred: &'a mut i64,
+    begun: &'a mut i64,
 }
 
 /// Cell `cell` of row b on x (AoSoA) in place: `forward_row` on a plan of that cell alone.
@@ -178,34 +189,60 @@ fn push(row: &mut Row, k: usize, atom: usize, kind: i64) {
     *row.count += 1;
 }
 
+/// The cumulative rates (Gamma_1 n, 2 Gamma_2 n) of a row (standard layout) into `cum` [2N],
+/// atom by atom; returns their total.
+fn cumulative(
+    ctx: &Ctx,
+    x: &[C],
+    (relax, dephase): (f64, f64),
+    marg: &mut [f64],
+    cum: &mut [f64],
+) -> f64 {
+    let n = ctx.n;
+    marginals(x, n, marg);
+    let mut acc = 0.0;
+    for c in 0..2 * n {
+        acc += if c < n { relax } else { dephase } * marg[c % n];
+        cum[c] = acc;
+    }
+    cum[2 * n - 1]
+}
+
+/// A jump on a row (standard layout) from its next pair, with `cum` its cumulative rates:
+/// the choice, the jump and the renormalisation, the event (recorded at boundary k as
+/// `kinds`' relaxation or dephasing), the clock to 0 and the next threshold.
+fn take(ctx: &Ctx, row: &mut Row, k: usize, cum: &[f64], kinds: (i64, i64)) {
+    let n = ctx.n;
+    let total = cum[2 * n - 1];
+    let used = *row.used as usize;
+    let pair = &ctx.pairs[2 * (row.r * ctx.kp + used)..];
+    *row.used += 1;
+    let target = pair[0] * total;
+    let choice = cum.iter().filter(|&&c| c <= target).count().min(2 * n - 1);
+    let relax = choice < n;
+    apply(
+        row.x,
+        n,
+        choice % n,
+        if relax { RELAXATION } else { DEPHASING },
+    );
+    push(row, k, choice % n, if relax { kinds.0 } else { kinds.1 });
+    *row.clock = 0.0;
+    *row.threshold = pair[1];
+}
+
 /// Boundary k's events on a row (standard layout); false when a jump is due with no pair left
 /// (nothing applied).
 fn events(ctx: &Ctx, row: &mut Row, k: usize, marg: &mut [f64], cum: &mut [f64]) -> bool {
     let (n, r) = (ctx.n, row.r);
-    if let (Some((relax, dephase)), Some(_)) = (ctx.rates, ctx.norms)
+    if let (Some(rates), Some(_)) = (ctx.rates, ctx.norms)
         && *row.clock >= *row.threshold
     {
-        marginals(row.x, n, marg);
-        let mut acc = 0.0;
-        for c in 0..2 * n {
-            acc += if c < n { relax } else { dephase } * marg[c % n];
-            cum[c] = acc;
-        }
-        let total = cum[2 * n - 1];
-        if total > 0.0 {
-            let used = *row.used as usize;
-            if used == ctx.kp {
+        if cumulative(ctx, row.x, rates, marg, cum) > 0.0 {
+            if *row.used as usize == ctx.kp {
                 return false;
             }
-            let pair = &ctx.pairs[2 * (r * ctx.kp + used)..];
-            *row.used += 1;
-            let target = pair[0] * total;
-            let choice = cum.iter().filter(|&&c| c <= target).count().min(2 * n - 1);
-            let kind = if choice < n { RELAXATION } else { DEPHASING };
-            apply(row.x, n, choice % n, kind);
-            push(row, k, choice % n, kind);
-            *row.clock = 0.0;
-            *row.threshold = pair[1];
+            take(ctx, row, k, cum, (RELAXATION, DEPHASING));
         } else {
             *row.deferred = 1;
         }
@@ -231,15 +268,23 @@ fn eventful(ctx: &Ctx, row: &Row, k: usize) -> bool {
     due || (0..ctx.n).any(|i| ctx.loss[row.r * ctx.n + i] == k as i64 - 1)
 }
 
-/// A row from boundary `at` to its end (`at` = t + 1) or to a stop (`at` = the boundary).
+/// A row from boundary `at` (with `begun`, from cell `at`) to its end (`at` = t + 1) or to a
+/// stop (the module docstring).
 unsafe fn run_row(ctx: &Ctx, row: &mut Row, par: bool) {
     let t = ctx.plan.t;
     let mut k = *row.at as usize;
+    let mut begun = *row.begun != 0;
+    *row.begun = 0;
     let (mut rot, mut bits) = (Vec::with_capacity(ctx.n), Vec::with_capacity(ctx.n));
     let (mut marg, mut cum) = (vec![0.0; ctx.n], vec![0.0; 2 * ctx.n]);
+    let rates = match (ctx.rates, ctx.norms) {
+        (Some(rates), Some(_)) => Some(rates),
+        _ => None,
+    };
+    let mut saved: Vec<C> = Vec::new();
     let mut aos = false;
-    while k <= t {
-        if k > 0 && eventful(ctx, row, k) {
+    'cells: while k <= t {
+        if k > 0 && !begun && eventful(ctx, row, k) {
             if aos {
                 from_aosoa(row.x.as_mut_ptr() as *mut f64, ctx.d);
                 aos = false;
@@ -248,21 +293,49 @@ unsafe fn run_row(ctx: &Ctx, row: &mut Row, par: bool) {
                 break;
             }
         }
+        begun = false;
         if k == t {
             k += 1;
             break;
         }
-        if !aos {
-            to_aosoa(row.x.as_mut_ptr() as *mut f64, ctx.d);
-            aos = true;
-        }
-        let x = St(P(row.x.as_mut_ptr() as *mut f64));
-        cell_row(ctx, x, row.r, k, par, &mut rot, &mut bits);
-        if let Some(norms) = ctx.norms {
-            let decay = rescale(row.x, norms[row.r]);
-            if ctx.rates.is_some() {
-                *row.clock += decay;
+        let mut start = *row.clock;
+        let mut decay = 0.0;
+        loop {
+            let mut able = false;
+            let kept = rates.is_some() && *row.threshold - start < ctx.reach;
+            if let (true, Some(rates)) = (kept, rates) {
+                if aos {
+                    from_aosoa(row.x.as_mut_ptr() as *mut f64, ctx.d);
+                    aos = false;
+                }
+                saved.clear();
+                saved.extend_from_slice(row.x);
+                able = cumulative(ctx, row.x, rates, &mut marg, &mut cum) > 0.0;
             }
+            if !aos {
+                to_aosoa(row.x.as_mut_ptr() as *mut f64, ctx.d);
+                aos = true;
+            }
+            let x = St(P(row.x.as_mut_ptr() as *mut f64));
+            cell_row(ctx, x, row.r, k, par, &mut rot, &mut bits);
+            if let Some(norms) = ctx.norms {
+                decay = rescale(row.x, norms[row.r]);
+            }
+            if !(able && *row.threshold - start < 0.5 * decay) {
+                break;
+            }
+            // the jump at the cell's start, on the state it started from
+            row.x.copy_from_slice(&saved);
+            aos = false;
+            if *row.used as usize == ctx.kp {
+                *row.begun = 1;
+                break 'cells;
+            }
+            take(ctx, row, k, &cum, (EARLY_RELAXATION, EARLY_DEPHASING));
+            start = 0.0;
+        }
+        if rates.is_some() {
+            *row.clock = start + decay;
         }
         k += 1;
     }
@@ -278,11 +351,13 @@ unsafe fn run_row(ctx: &Ctx, row: &mut Row, par: bool) {
 /// renormalisation and no clock); clock, threshold [B] float64; pairs [B, kp, 2] float64 (the
 /// channel uniform, the next threshold); loss [B, N] int64 (the cell at whose end the atom is
 /// lost, or -1); measure [B, N] float64 (the loss measurements' uniforms); rates (Gamma_1, the
-/// L2'L2 rate) or None (no jumps). Out: used [B] (pairs taken), events [B, kp + N, 3] int64
-/// (boundary, atom, kind) and counts [B], deferred [B] (1: a due jump waited).
+/// L2'L2 rate) or None (no jumps); reach, the most threshold - clock at a cell's start for
+/// which the row keeps its start state. In and out: at [B], begun [B] (the resume point).
+/// Out: used [B] (pairs taken), events [B, kp + N, 3] int64 (boundary, atom, kind) and counts
+/// [B], deferred [B] (1: a due jump waited).
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-#[pyo3(signature = (x, n, w, b, t, weight, post, start_phase, end_phase, n_sub, u, thetas, j, j_rows, gamma, norms, clock, threshold, pairs, kp, loss, measure, rates, used, at, events, counts, deferred))]
+#[pyo3(signature = (x, n, w, b, t, weight, post, start_phase, end_phase, n_sub, u, thetas, j, j_rows, gamma, norms, clock, threshold, pairs, kp, loss, measure, rates, reach, used, at, begun, events, counts, deferred))]
 pub(crate) fn hw_forward(
     py: Python<'_>,
     mut x: PyReadwriteArrayDyn<'_, C>,
@@ -308,8 +383,10 @@ pub(crate) fn hw_forward(
     loss: PyReadonlyArrayDyn<'_, i64>,
     measure: PyReadonlyArrayDyn<'_, f64>,
     rates: Option<(f64, f64)>,
+    reach: f64,
     mut used: PyReadwriteArrayDyn<'_, i64>,
     mut at: PyReadwriteArrayDyn<'_, i64>,
+    mut begun: PyReadwriteArrayDyn<'_, i64>,
     mut events: PyReadwriteArrayDyn<'_, i64>,
     mut counts: PyReadwriteArrayDyn<'_, i64>,
     mut deferred: PyReadwriteArrayDyn<'_, i64>,
@@ -359,6 +436,14 @@ pub(crate) fn hw_forward(
         ats.iter().all(|k| (0..=t as i64 + 1).contains(k)),
         "at must be in [0, t + 1]",
     )?;
+    check(!reach.is_nan(), "reach must be a number")?;
+    let bgs = rw(&mut begun, "begun", b)?;
+    check(
+        bgs.iter()
+            .zip(ats.iter())
+            .all(|(g, k)| *g == 0 || (*g == 1 && *k < t as i64)),
+        "begun must be 0, or 1 at a cell",
+    )?;
     let es = rw(&mut events, "events", b * (kp + n) * 3)?;
     let cns = rw(&mut counts, "counts", b)?;
     let dfs = rw(&mut deferred, "deferred", b)?;
@@ -377,6 +462,7 @@ pub(crate) fn hw_forward(
         loss: ls,
         measure: ms,
         rates,
+        reach,
     };
     let mut jobs: Vec<Row> = xs
         .chunks_exact_mut(d)
@@ -387,18 +473,22 @@ pub(crate) fn hw_forward(
         .zip(es.chunks_exact_mut((kp + n) * 3))
         .zip(cns.iter_mut())
         .zip(dfs.iter_mut())
+        .zip(bgs.iter_mut())
         .enumerate()
         .map(
-            |(r, (((((((x, clock), threshold), used), at), events), count), deferred))| Row {
-                r,
-                x,
-                clock,
-                threshold,
-                used,
-                at,
-                events,
-                count,
-                deferred,
+            |(r, ((((((((x, clock), threshold), used), at), events), count), deferred), begun))| {
+                Row {
+                    r,
+                    x,
+                    clock,
+                    threshold,
+                    used,
+                    at,
+                    events,
+                    count,
+                    deferred,
+                    begun,
+                }
             },
         )
         .collect();

@@ -36,6 +36,9 @@ from cosmiq.emulator import (
 )
 from cosmiq.emulator._contracts import (
     DEPHASING,
+    EARLY,
+    EARLY_DEPHASING,
+    EARLY_RELAXATION,
     MEASURED_G,
     MEASURED_R,
     RELAXATION,
@@ -88,6 +91,7 @@ def recorded(
         seed,
         atoms=atoms,
         cells=cells,
+        dt=DT,
         rates=rates,
         lost=lost,
         device=CPU,
@@ -215,12 +219,13 @@ def test_a_deferred_jump_is_refused() -> None:
     problem, jumps = recorded(rows=2, cells=4)
     original = jumps.boundary
 
-    def boundary(k: int, state: torch.Tensor, decay: torch.Tensor | None) -> None:
-        if k == 2:  # all in g, with a clock past its threshold
+    def boundary(k: int, state: torch.Tensor, decay: torch.Tensor | None, rerun: Any) -> None:
+        if k == 2:  # all in g, with a clock past its threshold, due at the cell's end
             state.zero_()
             state[:, 0] = 1.0
             jumps.threshold[:] = 0.0
-        original(k, state, decay)
+            jumps.kept = jumps.kept[:0]
+        original(k, state, decay, rerun)
 
     problem = dataclasses.replace(problem, boundary=boundary)
     with pytest.raises(FormatError, match="deferral rule"):
@@ -233,15 +238,16 @@ def test_a_deferred_jump_is_refused() -> None:
 
 
 def test_the_record_and_the_replay() -> None:
-    """The record holds 5a's jumps and measurements (its counts); the replay reproduces the
-    record pass's states; its score is a per-row float64."""
+    """The record holds the jumps (at a cell's end or start) and measurements (its counts);
+    the replay reproduces the record pass's states; its score is a per-row float64."""
     problem, jumps = recorded()
     evolution = _engine.evolve(problem, EngineOptions(gradient="trajectory", n_sub=2, order=2))
     record = jumps.record
     assert record is not None
     kinds = [kind for events in record.events for _, _, kind in events]
-    assert kinds.count(RELAXATION) == jumps.relaxations > 0
-    assert kinds.count(DEPHASING) == jumps.dephasings > 0
+    assert kinds.count(RELAXATION) + kinds.count(EARLY_RELAXATION) == jumps.relaxations > 0
+    assert kinds.count(DEPHASING) + kinds.count(EARLY_DEPHASING) == jumps.dephasings > 0
+    assert kinds.count(EARLY_RELAXATION) + kinds.count(EARLY_DEPHASING) > 0
     assert kinds.count(MEASURED_R) + kinds.count(MEASURED_G) == 64
     assert {MEASURED_R, MEASURED_G} <= set(kinds)
     for events in record.events:  # at a boundary, the jump first, then the measurements
@@ -311,36 +317,60 @@ def test_the_score_is_the_records_log_probability() -> None:
         events: dict[int, list[tuple[int, int]]] = {}
         for k, a, kind in record.events[row]:
             events.setdefault(k, []).append((a, kind))
+
+        def jumped(psi: Any, a: int, kind: int) -> Any:
+            view = psi.reshape(1 << a, 2, -1).copy()
+            if kind in (RELAXATION, MEASURED_R):
+                view[:, 0] = view[:, 1]
+            if kind == DEPHASING:
+                view[:, 0] = 0
+            else:
+                view[:, 1] = 0
+            psi = view.reshape(-1)
+            return psi / np.linalg.norm(psi)
+
+        def choice(psi: Any, a: int, kind: int) -> float:
+            p = np.abs(psi) ** 2
+            n = [p[2] + p[3], p[1] + p[3]]
+            rate = rates.relaxation if kind == RELAXATION else rates.dephasing
+            return math.log(rate * n[a]) - math.log(rates.total * sum(n))
+
         for c in range(problem.n_cells):
             omega = problem.omega[row, c].detach().numpy()
             h = hamiltonian(omega, [1.0, 1.0], 0.0, atoms, C6) - 0.5j * rates.total * (n0 + n1)
-            psi = _expm(-1j * DT * h) @ psi
-            squares = float(np.vdot(psi, psi).real)
-            decay, psi = -math.log(squares), psi / math.sqrt(squares)
+            step = _expm(-1j * DT * h)
+
+            def run(psi: Any, step: Any = step) -> tuple[Any, float]:
+                psi = step @ psi
+                squares = float(np.vdot(psi, psi).real)
+                return psi / math.sqrt(squares), -math.log(squares)
+
+            end, decay = run(psi)
+            for a, kind in events.get(c, []):
+                if kind in EARLY:  # placed at this cell's start: E - c in [0, λ/2)
+                    out += -lam + math.log(-math.expm1(-decay / 2))
+                    out += choice(psi, a, EARLY[kind])
+                    psi, lam = jumped(psi, a, EARLY[kind]), 0.0
+                    end, decay = run(psi)
+            start, psi = psi, end
             before, lam = lam, lam + decay
             for a, kind in events.get(c + 1, []):
-                p = np.abs(psi) ** 2
-                n = [p[2] + p[3], p[1] + p[3]]
-                view = psi.reshape(1 << a, 2, -1).copy()
+                if kind in EARLY:
+                    continue
                 if kind in (RELAXATION, DEPHASING):
-                    rate = rates.relaxation if kind == RELAXATION else rates.dephasing
-                    out += -before + math.log(-math.expm1(-decay))
-                    out += math.log(rate * n[a]) - math.log(rates.total * sum(n))
+                    p = np.abs(start) ** 2  # the second half, or all of it from nothing in r
+                    width = decay / 2 if p[1:].sum() > 0 else decay
+                    out += -(before + decay - width) + math.log(-math.expm1(-width))
+                    out += choice(psi, a, kind)
                     lam = 0.0
-                    if kind == RELAXATION:
-                        view[:, 0] = view[:, 1]
-                        view[:, 1] = 0
-                    else:
-                        view[:, 0] = 0
                 else:
+                    p = np.abs(psi) ** 2
+                    n = [p[2] + p[3], p[1] + p[3]]
                     out += math.log(n[a] if kind == MEASURED_R else 1 - n[a])
-                    if kind == MEASURED_R:
-                        view[:, 0] = view[:, 1]
-                    view[:, 1] = 0
-                psi = view.reshape(-1)
-                psi = psi / np.linalg.norm(psi)
+                psi = jumped(psi, a, kind)
         return out - lam
 
+    assert any(kind in EARLY for events in record.events for _, _, kind in events)
     exact = np.array([log_p(r) for r in range(8)])
     errors = []
     for n_sub in (2, 8, 32):
@@ -639,12 +669,20 @@ def test_the_memory_term() -> None:
     operands = 8 * (256 * 16 + (16 + 64) * 16)
     kron = fixed + 2 * 1 * state + operands
     assert _memory.trajectory(4, 8, backend="torch-kron", events=[], **kw) == kron + 2 * state
-    # Events: 2 rows kept per event, 3 states and 2.5 rows per row of the largest group, at
-    # the boundary where that's most; none known (the front end), one in every row.
-    events = [(3, 2), (5, 1)]
+    # Events: 2 rows kept per event, 3 states and 2.5 rows per row of the largest group, and
+    # per jump at the next cell's start its row's run of the cell again (2 layers, 2 states,
+    # its operands), at the boundary where that's most; none known (the front end), one of
+    # each in every row.
+    events = [(3, 2, 0), (5, 1, 0)]
     worst = max(2 * 3 * row + 5 * 2 * row // 2, 2 * 5 * row + 5 * 1 * row // 2) + 3 * state
     assert _memory.trajectory(4, 8, backend="torch-kron", events=events, **kw) == kron + worst
-    every = 2 * 8 * row + 3 * state + 5 * 8 * row // 2
+    again = (2 + 2) * row + operands // 8
+    early = [(3, 2, 0), (2, 1, 2)]
+    worst = max(2 * 3 * row + 5 * 2 * row // 2, 2 * 2 * row + 5 * 1 * row // 2 + 2 * again)
+    assert _memory.trajectory(4, 8, backend="torch-kron", events=early, **kw) == (
+        kron + worst + 3 * state
+    )
+    every = 2 * 8 * row + 3 * state + 5 * 8 * row // 2 + 8 * again
     assert _memory.trajectory(4, 8, backend="torch-kron", **kw) == kron + every == a
 
 
@@ -655,13 +693,13 @@ def test_the_boundaries_count_each_boundarys_events_and_largest_group() -> None:
         1.0,
         1.0,
         [
-            [(1, 0, RELAXATION), (2, 3, MEASURED_G)],
+            [(1, 0, RELAXATION), (2, 3, MEASURED_G), (2, 1, EARLY_RELAXATION)],
             [(1, 3, MEASURED_G), (2, 3, MEASURED_G)],
             [(2, 3, MEASURED_R)],
             [],
         ],
     )
-    assert _trajectory.boundaries(record) == [(2, 1), (3, 2)]
+    assert _trajectory.boundaries(record) == [(2, 1, 0), (4, 2, 1)]
     assert _trajectory.boundaries(Record(1.0, 1.0, [[], []])) == []
 
 
@@ -684,8 +722,8 @@ atoms, rows, cells = cfg["atoms"], cfg["rows"], cfg["cells"]
 lost = torch.zeros(rows, atoms, dtype=torch.bool)
 lost[:, atoms - 1] = True
 jumps = _hardware.Trajectories(
-    range(rows), rows, 7, atoms=atoms, cells=cells, rates=_hardware.Rates(1 / 0.2, 2.0),
-    lost=lost, device=CPU, recording=True,
+    range(rows), rows, 7, atoms=atoms, cells=cells, dt=ref.timing.clock_period,
+    rates=_hardware.Rates(1 / 0.2, 2.0), lost=lost, device=CPU, recording=True,
 )
 omega = jumps.masked(torch.full((rows, cells, atoms), 2 * math.pi * 1.5, dtype=F64))
 p = Problem(

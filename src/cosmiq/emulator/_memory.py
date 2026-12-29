@@ -391,7 +391,7 @@ def trajectory(
     steps: int,
     phase_arrays: int,
     rotation_weights: int,
-    events: Sequence[tuple[int, int]] | None = None,
+    events: Sequence[tuple[int, int, int]] | None = None,
 ) -> int:
     """`gradient="trajectory"`'s replay (`_trajectory.replay`), in bytes with OVERHEAD: what
     autograd holds while the backward pass recomputes one cell (the last one holds the most):
@@ -410,10 +410,13 @@ def trajectory(
       renormalisation keeps), three states (the state the events start from, the copy being
       written and the next copy) and 2.5 rows per row of the largest group moved at once (its
       rows, their zero half and their renormalised copy; a bound over the events' moments and
-      orders), at the boundary where that's most.
-      `events` are (events, the largest group's rows) per boundary, from the record
-      (`_trajectory.boundaries`); None, before the record exists (the front end), assumes one
-      event in every row at a boundary, as one group;
+      orders), at the boundary where that's most;
+    - a cell run again after jumps placed at its start: per such jump, its row's layers, the
+      state before its renormalisation and its renormalised copy, and its row's operands.
+      `events` are (events, the largest group's rows, the jumps placed at the next cell's start)
+      per boundary, from the record (`_trajectory.boundaries`); None, before the record exists
+      (the front end), assumes one event in every row at a boundary, as one group, and one jump
+      at the next cell's start in every row;
     - V and the damped phases, and the per-cell arrays with a gradient.
 
     Exit M (6c-2) measured N = 10, K = 4,096 (2 cells, n_sub 5) at 1,425,015,102 bytes, above
@@ -439,8 +442,9 @@ def trajectory(
     kept = ((n_cells or 1) + 1) * state
     cotangent = norm = state
     boundary = 2 * state
-    for count, largest in [(batch, batch)] if events is None else events:
-        boundary = max(boundary, 2 * count * row + 3 * state + 5 * largest * row // 2)
+    for count, largest, early in [(batch, batch, batch)] if events is None else events:
+        again = early * (steps * layers + 2) * row + operands * early // batch
+        boundary = max(boundary, 2 * count * row + 3 * state + 5 * largest * row // 2 + again)
     recompute = steps * layers * state + operands + norm + boundary
     entries = max(_split.U_PIECE, rotation_weights * batch * n_atoms)
     per_cell = (n_cells or 0) * rotation_weights * batch * n_atoms * U_BYTES[1]

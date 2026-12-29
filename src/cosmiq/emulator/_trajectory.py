@@ -4,20 +4,27 @@ jump record and a score-function term over the records.
 
 **The record pass** is the unchanged 5a forward, without autograd: the callback
 (`_hardware.Trajectories`) writes each row's events into `Problem.record` (`_contracts.Record`):
-per jump (boundary, atom, channel), per loss measurement (boundary, atom, outcome).
+per jump (boundary, atom, channel, and whether it's placed at its cell's start or end), per
+loss measurement (boundary, atom, outcome).
 
 **The replay** (`replay`) evolves the same rows again, with autograd, each cell checkpointed
 (`_Cell`: run without a graph, recomputed with one in the backward pass): the same n_sub,
 scheme, backend and dtype as the record pass, H_eff's
 damping on the phases, every row renormalised at the end of every cell (differentiably), and
 the recorded events applied at their recorded boundaries, ignoring the thresholds, so the replay
-can't diverge from the record. Along the way it accumulates each row's log p(record),
-differentiably:
+can't diverge from the record. A cell with jumps placed at its start runs first from the state
+it starts from (for its decay), then, after each such jump, again from the jumped state, as
+the record pass ran it. Along the way it accumulates each row's log p(record),
+differentiably, with c the clock at the cell's start (the sum of the norm decays
+-ln‖ψ̃_end‖² since the last jump: it resets after each, as the threshold does) and λ the cell's
+own decay from that start:
 
-- the clock: with Λ the sum of the cells' norm decays -ln‖ψ̃_end‖² since the last jump (it
-  resets after each, as the threshold does), log(e^{-Λ_{k-1}} - e^{-Λ_k}) for the cell whose
-  end has a jump, and -Λ_end for the tail after the last one;
-- the channel and atom: log(Γ_c·⟨nᵢ⟩ / Σ_{c,j} Γ_c·⟨nⱼ⟩) at the jump, Γ_c the channel's rate;
+- the clock: log(e^{-c} - e^{-(c + λ/2)}) for a jump placed at the cell's start;
+  log(e^{-(c + λ/2)} - e^{-(c + λ)}) for one at its end, or log(e^{-c} - e^{-(c + λ)}) when the
+  cell's start had nothing in r (no jump can be placed there); -Λ_end for the tail after the
+  last one;
+- the channel and atom: log(Γ_c·⟨nᵢ⟩ / Σ_{c,j} Γ_c·⟨nⱼ⟩) in the state the jump is applied to,
+  Γ_c the channel's rate;
 - each loss measurement's Born probability: log⟨nᵢ⟩ (read r) or log(1 - ⟨nᵢ⟩).
 
 **The estimator** (`surrogate`, the front end's): per trajectory k of a batch row,
@@ -41,6 +48,8 @@ from cosmiq._errors import STRICT, Accepted, FormatError, Gate, refuse
 from cosmiq.emulator import _density, _kron, _split
 from cosmiq.emulator._contracts import (
     DEPHASING,
+    EARLY,
+    JUMPS,
     MEASURED_R,
     RELAXATION,
     EngineInfo,
@@ -135,17 +144,20 @@ def surrogate(value: torch.Tensor, score: torch.Tensor, batch: int, k: int) -> t
     return out.reshape(value.shape)
 
 
-def boundaries(record: Record) -> list[tuple[int, int]]:
-    """Per boundary with events, (its events, the most rows the replay moves at once there):
-    what `_memory.trajectory` sizes a boundary's events by. The rows moved at once are one
-    (atom, kind) group's, as `_apply` moves them."""
+def boundaries(record: Record) -> list[tuple[int, int, int]]:
+    """Per boundary with events, (its events, the most rows the replay moves at once there, its
+    jumps placed at the next cell's start): what `_memory.trajectory` sizes a boundary's events
+    by. The rows moved at once are one (atom, kind) group's, as `_apply` moves them; each jump
+    at a cell's start runs that row's cell again."""
     groups = Counter((k, atom, kind) for events in record.events for k, atom, kind in events)
     totals: Counter[int] = Counter()
+    early: Counter[int] = Counter()
     largest: dict[int, int] = {}
-    for (k, _, _), rows in groups.items():
+    for (k, _, kind), rows in groups.items():
         totals[k] += rows
+        early[k] += rows if kind in EARLY else 0
         largest[k] = max(largest.get(k, 0), rows)
-    return [(totals[k], largest[k]) for k in sorted(totals)]
+    return [(totals[k], largest[k], early[k]) for k in sorted(totals)]
 
 
 def _events(record: Record) -> Events:
@@ -248,41 +260,65 @@ class _Replay:
     def cell(
         self, x: torch.Tensor, u: torch.Tensor, lam: torch.Tensor, cell: int
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Cell `cell` from x [B, D] (norm 1) with u [W, B, N, 2, 2], then boundary cell + 1:
-        (x, Λ, the cell's log p terms)."""
-        layers = [self._rotation(u[w]) for w in range(u.shape[0])]
-        stages = self.scheme.stages
-        x = x * self.start
-        for j in range(self.per_cell):
-            stage = j % stages
-            x = layers[self.weight[stage]](x)
-            x = x * (self.end if j == self.per_cell - 1 else self.post[stage])
-        squares = _squares(x)
-        decay = -torch.log(squares)
-        x = x * squares.rsqrt().to(x.real.dtype)[:, None]
-        before, lam = lam, lam + decay
+        """Cell `cell` from x [B, D] (norm 1) with u [W, B, N, 2, 2]: its jumps placed at its
+        start, round by round (each row's next one, then the cell again from the jumped
+        state), then boundary cell + 1: (x, Λ, the cell's log p terms)."""
+        y, decay = self._run(x, u)
         logp = torch.zeros_like(lam)
+        early = [(r, a, EARLY[kind]) for r, a, kind in self.events.get(cell, []) if kind in EARLY]
+        while early:
+            now: list[tuple[int, int, int]] = []
+            rest: list[tuple[int, int, int]] = []
+            seen: set[int] = set()
+            for event in early:
+                (rest if event[0] in seen else now).append(event)
+                seen.add(event[0])
+            rows = torch.tensor([r for r, _, _ in now], device=x.device)
+            half = decay.index_select(0, rows) / 2
+            clock = -lam.index_select(0, rows) + torch.log(-torch.expm1(-half))
+            logp = logp.index_add(0, rows, clock + self._choice(now, x))
+            x = _apply(x, now)
+            lam = lam.index_fill(0, rows, 0.0)
+            again, decays = self._run(x.index_select(0, rows), u, rows)
+            y, decay = y.index_copy(0, rows, again), decay.index_copy(0, rows, decays)
+            early = rest
+        before, lam = lam, lam + decay
         events = self.events.get(cell + 1, [])
         jumps = [(r, a, kind) for r, a, kind in events if kind in (RELAXATION, DEPHASING)]
         if jumps:
-            x, lam, logp = self._jump(jumps, x, before, decay, lam, logp)
-        measured = sorted({a for _, a, kind in events if kind not in (RELAXATION, DEPHASING)})
+            y, lam, logp = self._jump(jumps, y, x, before, decay, lam, logp)
+        measured = sorted({a for _, a, kind in events if kind not in JUMPS})
         for atom in measured:
-            outcomes = [(r, kind) for r, a, kind in events if a == atom and kind >= MEASURED_R]
-            x, logp = self._measure(atom, outcomes, x, logp)
-        return x, lam, logp
+            outcomes = [(r, kind) for r, a, kind in events if a == atom and kind not in JUMPS]
+            y, logp = self._measure(atom, outcomes, y, logp)
+        return y, lam, logp
 
-    def _jump(
-        self,
-        jumps: list[tuple[int, int, int]],
-        x: torch.Tensor,
-        before: torch.Tensor,
-        decay: torch.Tensor,
-        lam: torch.Tensor,
-        logp: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """One jump in each of its rows (at most one a row and boundary): the clock's and the
-        choice's log p, then the jump and the renormalisation; Λ resets."""
+    def _run(
+        self, x: torch.Tensor, u: torch.Tensor, rows: torch.Tensor | None = None
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """The cell's steps on x (rows `rows` of the batch, or all of them), then the
+        renormalisation: (x, the decay -ln‖ψ̃_end‖²)."""
+        start, end, post = self.start, self.end, self.post
+        if rows is not None:
+            u = u.index_select(1, rows)
+
+            def pick(a: torch.Tensor) -> torch.Tensor:
+                return a if a.shape[0] == 1 else a.index_select(0, rows)
+
+            start, end, post = pick(start), pick(end), [pick(p) for p in post]
+        layers = [self._rotation(u[w]) for w in range(u.shape[0])]
+        stages = self.scheme.stages
+        x = x * start
+        for j in range(self.per_cell):
+            stage = j % stages
+            x = layers[self.weight[stage]](x)
+            x = x * (end if j == self.per_cell - 1 else post[stage])
+        squares = _squares(x)
+        return x * squares.rsqrt().to(x.real.dtype)[:, None], -torch.log(squares)
+
+    def _choice(self, jumps: list[tuple[int, int, int]], x: torch.Tensor) -> torch.Tensor:
+        """The channel's and atom's log p of each jump (row, atom, kind) in its row of x, the
+        state it's applied to."""
         record = self.record
         rows = torch.tensor([r for r, _, _ in jumps], device=x.device)
         atom = torch.tensor([a for _, a, _ in jumps], device=x.device)
@@ -293,10 +329,31 @@ class _Replay:
         )
         n = _marginals(x.index_select(0, rows))
         chosen = n.gather(1, atom[:, None])[:, 0]
-        gap = decay.index_select(0, rows)
-        clock = -before.index_select(0, rows) + torch.log(-torch.expm1(-gap))
         total = (record.relaxation + record.dephasing) * n.sum(1)
-        logp = logp.index_add(0, rows, clock + torch.log(rate * chosen) - torch.log(total))
+        out: torch.Tensor = torch.log(rate * chosen) - torch.log(total)
+        return out
+
+    def _jump(
+        self,
+        jumps: list[tuple[int, int, int]],
+        x: torch.Tensor,
+        start: torch.Tensor,
+        before: torch.Tensor,
+        decay: torch.Tensor,
+        lam: torch.Tensor,
+        logp: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """The jump at the cell's end in each of its rows (at most one a row and boundary),
+        `start` the state the cell (last) ran from: the clock's and the choice's log p, then the
+        jump and the renormalisation; Λ resets."""
+        rows = torch.tensor([r for r, _, _ in jumps], device=x.device)
+        gap = decay.index_select(0, rows)
+        # the clock's interval: its second half, or the whole cell when its start has
+        # nothing in r; a where() over the gaps, both finite, keeps the gradient finite
+        able = _marginals(start.index_select(0, rows)).sum(1) > 0
+        width = torch.where(able, gap / 2, gap)
+        clock = -(before.index_select(0, rows) + gap - width) + torch.log(-torch.expm1(-width))
+        logp = logp.index_add(0, rows, clock + self._choice(jumps, x))
         x = _apply(x, [(r, a, kind) for r, a, kind in jumps])
         return x, lam.index_fill(0, rows, 0.0), logp
 

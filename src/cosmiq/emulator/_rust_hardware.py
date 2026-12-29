@@ -9,8 +9,10 @@ trajectory's jumps stream is its own `torch.Generator`, its head is drawn when `
 is made, and every jump takes the next `torch.rand(2)` of that stream (the channel uniform,
 then the next threshold's). Those calls are made ahead, the same calls in the same order on
 the same generator (nothing else draws from it), so each jump gets the values it gets on the
-torch path; a trajectory that runs out stops at its due boundary, gets more and resumes. A
-pair drawn and never used only advances a stream that nothing reads afterwards.
+torch path, in the same order: the jumps placed at a cell's start, then the one at its end. A
+trajectory that runs out stops where its jump is due (a boundary, or a cell's start), gets more
+and resumes there. A pair drawn and never used only advances a stream that nothing reads
+afterwards.
 
 `Trajectories` ends as the torch path leaves it: its clock and thresholds, the jump counts,
 the record's events in order, and `Record.deferred`.
@@ -19,7 +21,7 @@ the record's events in order, and `Record.deferred`.
 import torch
 
 from cosmiq import _rs
-from cosmiq.emulator._contracts import DEPHASING, RELAXATION
+from cosmiq.emulator._contracts import DEPHASING, EARLY_DEPHASING, EARLY_RELAXATION, RELAXATION
 from cosmiq.emulator._hardware import Trajectories
 from cosmiq.emulator._rust import _plan, opt, threads, view
 from cosmiq.emulator._split import Steps
@@ -66,7 +68,7 @@ def integrate(
     rates = None if jumps.rates is None else (jumps.rates.relaxation, jumps.rates.dephasing)
     loss = torch.where(jumps.lost, jumps.loss_cell, -1).to(I64).contiguous()
     measure = jumps.measure.to(F64).contiguous()
-    at = torch.zeros(rows, dtype=I64)
+    at, begun = torch.zeros(rows, dtype=I64), torch.zeros(rows, dtype=I64)
     used, counts, deferred = (torch.zeros(rows, dtype=I64) for _ in range(3))
     count = PAIRS if rates is not None else 0
     pairs = _pairs(jumps, list(range(rows)), count)
@@ -84,8 +86,10 @@ def integrate(
             view(loss),
             view(measure),
             rates,
+            jumps.reach,
             view(used),
             view(at),
+            view(begun),
             view(events),
             view(counts),
             view(deferred),
@@ -106,7 +110,7 @@ def _absorb(jumps: Trajectories, events: torch.Tensor, counts: torch.Tensor) -> 
         if not n:
             continue
         mine = [(k, a, kind) for k, a, kind in events[r, :n].tolist()]
-        jumps.relaxations += sum(kind == RELAXATION for _, _, kind in mine)
-        jumps.dephasings += sum(kind == DEPHASING for _, _, kind in mine)
+        jumps.relaxations += sum(kind in (RELAXATION, EARLY_RELAXATION) for _, _, kind in mine)
+        jumps.dephasings += sum(kind in (DEPHASING, EARLY_DEPHASING) for _, _, kind in mine)
         if jumps.record is not None:
             jumps.record.events[r].extend(mine)

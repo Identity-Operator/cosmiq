@@ -15,16 +15,18 @@ The trajectories run Strang at one substep a cell (`n_sub=1`, `order=2`): the ce
 split error is then at most about 1e-5 here (`test_the_splitting_is_far_below_the_gate`), and
 the run costs one u-build instead of the error control's three.
 
-**The bias budget.** The jump scheme is first order in the cell: a jump lands at the end of
-the cell in which its clock (each cell's norm decay, contracts §A9) passes its threshold, about
-dt/2 late. Its exact expectation for one atom (`reference._scheme`, no sampling noise) puts that
-bias, on the 4 ns clock, at -0.0013 (relaxation alone, T1 = 0.8 µs), +0.0014 (dephasing alone,
-0.5/µs) and +0.0003 (both) in a density: at most 0.0014 of the gate's 0.005, against effects of
-the rates of 0.045 to 0.11. That leaves at least 0.0036 for the statistics, whose 4·SE here is
-0.0034 to 0.0043, so a fixed seed fails by chance with a probability of order 1e-4. The bias
-halves with dt (`test_the_schemes_bias_is_first_order_in_the_cell`): +0.0025 at a dephasing
-rate of 1/µs; +0.0005 at cosmiq-ref-1's own rates on a detuned 2π·2.5 MHz drive over 4 µs, about
-1.5% of T2's effect there. The independent check against QuTiP is in
+**The bias budget.** The jump scheme is second order in the cell: a jump is placed at the cell
+boundary nearer to where its clock (each cell's norm decay, contracts §A9) passes its threshold,
+and a cell whose jump lands at its start runs again from the jumped state. Its exact expectation
+for one atom (`reference._scheme`, no sampling noise) puts that bias, on the 4 ns clock, at
+-1.6e-6 (relaxation alone, T1 = 0.8 µs), +3.9e-6 (dephasing alone, 0.5/µs) and +2.2e-6 (both)
+in a density: under 0.1% of the gate's 0.005, against effects of the rates of 0.045 to 0.11, so
+the gate is the statistics' (4·SE here is 0.0034 to 0.0043, so a fixed seed fails by chance with
+a probability of order 1e-4). The bias falls as dt²
+(`test_the_schemes_bias_is_second_order_in_the_cell`): +5.5e-6 at a dephasing rate of 1/µs;
++5.3e-6 at cosmiq-ref-1's own rates on a detuned 2π·2.5 MHz drive over 4 µs. The first-order
+rule of 0.2.0 to 0.3.0 (every jump at the end of its cell, about dt/2 late) had -0.0013, +0.0014
+and +0.0003 there, halving with dt. The independent check against QuTiP is in
 `tests_upstream/test_hardware_qutip.py`.
 """
 
@@ -183,32 +185,35 @@ def test_the_reference_is_the_master_equation() -> None:
         (2 * math.pi * 2.5, 2 * math.pi * 2.0, 1 / 80, 0.05, 4.0),  # cosmiq-ref-1's rates
     ],
 )
-def test_the_schemes_bias_is_first_order_in_the_cell(
+def test_the_schemes_bias_is_second_order_in_the_cell(
     omega: float, delta: float, relaxation: float, dephasing: float, duration: float
 ) -> None:
     """The scheme's exact expectation (one atom, no sampling noise) against Lindblad on the
-    same cells: the bias halves with the cell, and stays within the budget above."""
-    biases, old = [], 0.0
+    same cells: the bias quarters as the cell halves, stays within the budget above, and is
+    far below the first-order rule's (0.2.0 to 0.3.0), which halves."""
+    biases, olds = [], []
     for dt in (0.004, 0.002, 0.001):
         cells = [([omega], [delta], 0.0)] * round(duration / dt)
         rho = _lindblad.evolve(cells, dt, [(0.0, 0.0)], C6, relaxation, dephasing)
         exact = float(_lindblad.densities(rho)[0][0])
         scheme = _scheme.expected_density(omega, delta, relaxation, dephasing, duration, dt)
         biases.append(scheme - exact)
-        if dt == 0.004:  # 5a's first clock, the start-of-cell rate x dt, was worse
-            start = _scheme.expected_density(
-                omega, delta, relaxation, dephasing, duration, dt, "start"
-            )
-            old = start - exact
-    assert abs(biases[0]) <= 0.0026
-    assert abs(old) > 1.4 * abs(biases[0])
+        end = _scheme.expected_density(
+            omega, delta, relaxation, dephasing, duration, dt, rule="end"
+        )
+        olds.append(end - exact)
+    assert abs(biases[0]) <= 1e-5
+    assert abs(olds[0]) > 50 * abs(biases[0])
     for coarse, fine in itertools.pairwise(biases):
+        assert fine / coarse == pytest.approx(0.25, abs=0.01)  # second order: dt/2, bias/4
+    for coarse, fine in itertools.pairwise(olds):
         assert fine / coarse == pytest.approx(0.5, abs=0.03)  # first order: dt/2, bias/2
 
 
 def test_the_trajectories_are_the_scheme() -> None:
-    """The emulator's trajectories average to the scheme's exact expectation, bias included
-    (dephasing at 1/µs, where the bias is +0.0025): within 4 standard errors."""
+    """The emulator's trajectories average to the scheme's exact expectation (dephasing at
+    1/µs, where its bias is +5.5e-6 and the first-order rule's was +0.0025): within 4 standard
+    errors."""
     duration, dephasing = 0.8, 1.0
     result = strang().run(
         schedule([(0.0, 0.0)], duration),

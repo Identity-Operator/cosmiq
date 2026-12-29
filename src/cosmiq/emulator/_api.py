@@ -832,7 +832,14 @@ class Emulator(torch.nn.Module):
 
             def piece(r0: int, r1: int, index: int = index) -> tuple[Any, ...]:
                 jumps = hardware.chunk(
-                    r0, r1, k, 0 if root is None else root, n_atoms, device, trajectory and grad
+                    r0,
+                    r1,
+                    k,
+                    0 if root is None else root,
+                    n_atoms,
+                    device,
+                    trajectory and grad,
+                    dt=cell_dt,
                 )
                 problem = cells.problem(r0, r1, cell_dt, spec.species.c6, jumps, density=density)
                 # A checkpoint's backward recomputes this chunk, but the engine's backward
@@ -1213,9 +1220,11 @@ class _Hardware:
         atoms: int,
         device: torch.device,
         recording: bool = False,
+        *,
+        dt: float,
     ) -> _hardware.Trajectories | None:
-        """Rows [r0, r1)'s jumps and losses, or None when neither T2 nor the loss acts;
-        `recording` (gradient="trajectory") keeps their record."""
+        """Rows [r0, r1)'s jumps and losses on cells of `dt`, or None when neither T2 nor the
+        loss acts; `recording` (gradient="trajectory") keeps their record."""
         if self.rates is None and self.lost is None:
             return None
         return _hardware.Trajectories(
@@ -1224,6 +1233,7 @@ class _Hardware:
             root,
             atoms=atoms,
             cells=self.cells,
+            dt=dt,
             rates=self.rates,
             lost=None if self.lost is None else self.lost[r0:r1],
             device=device,
@@ -1246,8 +1256,9 @@ class _Hardware:
         elif self.rates is not None:
             out.append(
                 "noise='hardware': T2 by quantum jumps (relaxation sqrt(1/T1)·|g><r|, dephasing "
-                "sqrt(2·dephasing_rate)·n), first order in the cell (a jump lands at the end of "
-                "the cell where its clock, the norm's decay, passes the threshold); the "
+                "sqrt(2·dephasing_rate)·n), second order in the cell (a jump lands at the "
+                "boundary nearer to where its clock, the norm's decay, passes the threshold, "
+                "and a cell whose jump lands at its start runs again from the jumped state); the "
                 "engine's error estimate is the noiseless discretisation's, and the jumps' part "
                 "is statistical (over the "
                 f"trajectories): {self.relaxations} relaxation and {self.dephasings} dephasing "
