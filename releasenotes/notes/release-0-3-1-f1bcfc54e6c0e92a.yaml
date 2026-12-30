@@ -1,0 +1,6 @@
+---
+prelude: >
+  Version 0.3.1 is a bug-fix release: ``noise="hardware"`` trajectories place each quantum jump
+  at the cell boundary nearer to where it falls due, so their averages are second order in the
+  cell, as the rest of the split method is. Runs with T1 or T2 give different results at the
+  same seeds; every other run is unchanged.

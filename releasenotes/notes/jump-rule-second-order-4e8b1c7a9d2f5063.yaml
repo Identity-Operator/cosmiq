@@ -4,11 +4,10 @@ fixes:
     ``noise="hardware"`` trajectories (``method="split"`` with T1 or T2) placed every quantum
     jump at the end of the cell in which it fell due, on average half a cell late, so their
     averages carried a bias proportional to ``dt`` (a Rydberg population too high under
-    dephasing, too low under relaxation; for one atom on cosmiq-ref-1's 4 ns clock, about
-    0.001 in a density at rates near 1/µs). A jump now goes to the cell boundary nearer to where
+    dephasing, too low under relaxation). A jump now goes to the cell boundary nearer to where
     it falls due: when that's the cell's start, the jump acts on the state the cell started
     from and the cell runs again from the jumped state, so a cell can hold more than one jump.
-    The scheme is now second order in the cell, and its bias falls as ``dt²`` (2e-6 to 6e-6
-    in the same cases). Results of runs with T1 or T2 change at the same seeds; runs with only
-    mid-sequence loss, ``noise="device"`` and ``method="density_matrix"`` are unchanged.
+    The scheme is now second order in the cell, and its bias falls as ``dt²``. Results of runs
+    with T1 or T2 change at the same seeds; runs with only mid-sequence loss,
+    ``noise="device"`` and ``method="density_matrix"`` are unchanged.
     ``gradient="trajectory"`` replays the new rule and its log-probabilities.
