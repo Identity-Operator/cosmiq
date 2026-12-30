@@ -23,8 +23,9 @@
 //!   four amplitudes) for the call and back after, so every gate is a pure FMA stream on full
 //!   vectors; bits 0 and 1 use in-register lane swaps.
 //! * Memory traffic: low bits run on contiguous cache-resident blocks with the diagonal fused
-//!   in, high bits on L2-sized tiles, so a layer is one or two sweeps whatever N is. Backward,
-//!   one pass undoes the diagonal, reduces G_i and applies R^T to (psi_bar, lambda).
+//!   in, high bits on L2-sized tiles: a layer is one sweep up to 13 atoms, two up to 22 and
+//!   three up to 30. Backward, one pass undoes the diagonal, reduces G_i and applies R^T to
+//!   (psi_bar, lambda).
 //!
 //! The reductions are taken after the step's D_l is undone (G' = D_l^-1 G D_l^-H), corrected
 //! per atom when a cell's cotangent is written: G = D_l G' D_l^H, grad_u = G u.

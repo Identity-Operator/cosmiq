@@ -9,7 +9,7 @@ per cell, and the clock after m cells is
   state at cell j's start.
 
 With E ~ Exp(1), the next jump falls in cell m (from the reset) when Λₘ₋₁ ≤ E < Λₘ. Under
-`rule="nearest"` (0.4.0) it's placed at the cell's start (lag m - 1) when E < (Λₘ₋₁ + Λₘ)/2,
+`rule="nearest"` (0.3.1) it's placed at the cell's start (lag m - 1) when E < (Λₘ₋₁ + Λₘ)/2,
 with probability e^{-Λₘ₋₁} - e^{-(Λₘ₋₁ + Λₘ)/2}, and at its end (lag m) otherwise, unless the
 start has nothing in r (from g, m = 1: it goes to the end); a jump at the start of cell m runs
 cell m again from the reset state, so it's a reset at lag m - 1, possibly at lag 0. Under
