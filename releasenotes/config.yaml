@@ -3,8 +3,9 @@
 # change, created with `reno new <slug>`, in the sections below.
 encoding: utf8
 default_branch: main
+# No prelude entry: reno renders the prelude itself, and listing it here as well printed it a
+# second time, one character per line.
 sections:
-  - [prelude, Prelude]
   - [features, New features]
   - [upgrade, Upgrade notes]
   - [deprecations, Deprecations]

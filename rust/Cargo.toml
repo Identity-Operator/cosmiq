@@ -1,6 +1,6 @@
 [package]
 name = "cosmiq-engine"
-version = "0.3.1"
+version = "0.4.0-dev0"
 edition = "2024"
 license = "Apache-2.0"
 description = "cosmiq's CPU engine: the split, dense, density-matrix and blockade kernels"
