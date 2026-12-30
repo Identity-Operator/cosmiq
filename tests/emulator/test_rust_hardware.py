@@ -19,6 +19,8 @@ from cosmiq.devices import get
 from cosmiq.emulator import Emulator, _engine, _hardware, _rust_hardware, density
 from cosmiq.emulator._contracts import (
     DEPHASING,
+    EARLY_DEPHASING,
+    EARLY_RELAXATION,
     MEASURED_G,
     MEASURED_R,
     RELAXATION,
@@ -83,8 +85,10 @@ def run(
     threshold: float | None = None,
     threads: int = 1,
     still: int = 0,
+    wrapped: bool = False,
 ) -> tuple[torch.Tensor, _hardware.Trajectories, Any]:
-    """One chunk's record pass on `backend`: (ψ(T), its Trajectories, the engine's info)."""
+    """One chunk's record pass on `backend`: (ψ(T), its Trajectories, the engine's info);
+    `wrapped`, with its callback behind a wrapper (the per-cell path)."""
     lost = None
     if lose:
         g = torch.Generator().manual_seed(seed + 1)
@@ -95,6 +99,7 @@ def run(
         seed,
         atoms=atoms,
         cells=cells,
+        dt=dt,
         rates=rates,
         lost=lost,
         device=CPU,
@@ -113,6 +118,12 @@ def run(
         initial=initial,
         still=still,
     )
+    if wrapped:
+
+        def boundary(k: int, s: torch.Tensor, d: torch.Tensor | None, r: Any) -> None:
+            jumps.boundary(k, s, d, r)
+
+        problem = dataclasses.replace(problem, boundary=boundary)
     options = EngineOptions(n_sub=2, order=2, backend=backend, threads=threads)  # type: ignore[arg-type]
     evolution = _engine.evolve(problem, options)
     return evolution.state, jumps, evolution.info
@@ -144,12 +155,21 @@ def kinds(jumps: _hardware.Trajectories) -> list[int]:
 
 
 def test_t2_only_several_jumps_per_trajectory_and_refills() -> None:
-    mine, _ = agree(rates=_hardware.Rates(2.0, 3.0), cells=40)
+    mine, _ = agree(rates=_hardware.Rates(2.0, 3.0), cells=40, rows=12)
     assert mine.record is not None
     per_row = [len(e) for e in mine.record.events]
     # A row past PAIRS jumps has stopped for more pairs and resumed; past 3 * PAIRS, twice.
     assert max(per_row) > 3 * _rust_hardware.PAIRS, per_row
-    assert {RELAXATION, DEPHASING} <= set(kinds(mine))
+    assert {RELAXATION, DEPHASING, EARLY_RELAXATION, EARLY_DEPHASING} <= set(kinds(mine))
+    # Some row stopped at a cell's start (its pairs ran out on a jump placed there) and
+    # resumed from that cell: the jump after each call's pairs is placed at a cell's start.
+    firsts = {_rust_hardware.PAIRS * (2**c - 1) for c in range(1, 5)}
+    assert any(
+        events[i][2] in (EARLY_RELAXATION, EARLY_DEPHASING)
+        for events in mine.record.events
+        for i in firsts
+        if i < len(events)
+    )
 
 
 def test_loss_only() -> None:
@@ -165,11 +185,14 @@ def test_t2_and_loss() -> None:
 
 @pytest.mark.parametrize(
     ("rates", "kind"),
-    [(_hardware.Rates(3.0, 0.0), RELAXATION), (_hardware.Rates(0.0, 4.0), DEPHASING)],
+    [
+        (_hardware.Rates(3.0, 0.0), (RELAXATION, EARLY_RELAXATION)),
+        (_hardware.Rates(0.0, 4.0), (DEPHASING, EARLY_DEPHASING)),
+    ],
 )
-def test_one_channel(rates: _hardware.Rates, kind: int) -> None:
+def test_one_channel(rates: _hardware.Rates, kind: tuple[int, int]) -> None:
     mine, _ = agree(rates=rates, seed=7)
-    assert set(kinds(mine)) == {kind}
+    assert set(kinds(mine)) == set(kind)  # at a cell's end and at its start
 
 
 def test_a_deferred_jump_and_rows_of_norm_0() -> None:
@@ -248,7 +271,15 @@ def test_the_scalar_path_against_avx(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_complex64_takes_torchs_path() -> None:
     """precision="single": the engine runs only complex128, so the torch path runs."""
     jumps = _hardware.Trajectories(
-        range(2), 2, 1, atoms=2, cells=4, rates=_hardware.Rates(1.0, 1.0), lost=None, device=CPU
+        range(2),
+        2,
+        1,
+        atoms=2,
+        cells=4,
+        dt=0.05,
+        rates=_hardware.Rates(1.0, 1.0),
+        lost=None,
+        device=CPU,
     )
     problem = _problem(
         jumps, rows=2, atoms=2, cells=4, dt=0.05, seed=1, own_positions=False, initial=None
@@ -263,18 +294,33 @@ def test_another_callback_runs_cell_by_cell() -> None:
     """A callback that isn't a Trajectories' `boundary` keeps the per-cell path on rust."""
     seen: list[int] = []
     jumps = _hardware.Trajectories(
-        range(1), 1, 1, atoms=2, cells=3, rates=None, lost=None, device=CPU
+        range(1), 1, 1, atoms=2, cells=3, dt=0.05, rates=None, lost=None, device=CPU
     )
     problem = _problem(
         jumps, rows=1, atoms=2, cells=3, dt=0.05, seed=1, own_positions=False, initial=None
     )
-    problem = dataclasses.replace(problem, boundary=lambda k, s, d: seen.append(k))
+    problem = dataclasses.replace(problem, boundary=lambda k, s, d, r: seen.append(k))
     evolution = _engine.evolve(problem, EngineOptions(n_sub=1, order=2))
     assert evolution.info.backend == "rust"
     assert seen == [0, 1, 2, 3]
     assert _rust_hardware.trajectories(problem.boundary) is None
     assert _rust_hardware.trajectories(jumps.boundary) is jumps
     assert _rust_hardware.trajectories(jumps.masked) is None
+
+
+def test_a_wrapped_callback_reruns_cells_natively() -> None:
+    """A Trajectories' `boundary` behind a wrapper runs cell by cell on rust (per-row
+    positions: the rerun's phases are the rows' own), and a cell whose jump lands at its start
+    runs again natively: the same records as the one-call engine's."""
+    case: dict[str, Any] = {"rates": _hardware.Rates(2.0, 3.0), "cells": 30, "rows": 8}
+    _, fused, _ = run("auto", own_positions=True, **case)
+    _, mine, info = run("auto", own_positions=True, wrapped=True, **case)
+    assert info.backend == "rust"
+    assert mine.record is not None
+    assert fused.record is not None
+    assert {EARLY_RELAXATION, EARLY_DEPHASING} & set(kinds(mine))
+    assert mine.record.events == fused.record.events
+    assert (mine.relaxations, mine.dephasings) == (fused.relaxations, fused.dephasings)
 
 
 def _arrays(rows: int = 2, atoms: int = 2, cells: int = 2, kp: int = 1) -> dict[str, Any]:
@@ -308,8 +354,10 @@ def _arrays(rows: int = 2, atoms: int = 2, cells: int = 2, kp: int = 1) -> dict[
         "loss": np.full((rows, atoms), -1, dtype=np.int64),
         "measure": np.full((rows, atoms), 0.5),
         "rates": (1.0, 1.0),
+        "reach": 0.0,
         "used": np.zeros(rows, dtype=np.int64),
         "at": np.zeros(rows, dtype=np.int64),
+        "begun": np.zeros(rows, dtype=np.int64),
         "events": np.zeros((rows, kp + atoms, 3), dtype=np.int64),
         "counts": np.zeros(rows, dtype=np.int64),
         "deferred": np.zeros(rows, dtype=np.int64),
@@ -339,6 +387,10 @@ def test_the_boundary_runs_a_valid_call() -> None:
         ({"at": np.array([0, 4], dtype=np.int64)}, "at must be in"),
         ({"at": np.array([-1, 0], dtype=np.int64)}, "at must be in"),
         ({"used": np.zeros(1, dtype=np.int64)}, "used has 1 elements"),
+        ({"begun": np.zeros(3, dtype=np.int64)}, "begun has 3 elements"),
+        ({"begun": np.array([2, 0], dtype=np.int64)}, "begun must be 0, or 1 at a cell"),
+        ({"begun": np.ones(2, dtype=np.int64), "at": np.full(2, 2)}, "begun must be 0, or 1"),
+        ({"reach": math.nan}, "reach must be a number"),
         ({"events": np.zeros((2, 2, 3), dtype=np.int64)}, "events has 12 elements"),
         ({"counts": np.zeros(3, dtype=np.int64)}, "counts has 3 elements"),
         ({"deferred": np.zeros(1, dtype=np.int64)}, "deferred has 1 elements"),
@@ -391,7 +443,15 @@ def test_the_emulator_agrees_with_torch_kron() -> None:
 def test_damping_without_a_callback_runs_cell_by_cell() -> None:
     """Damping alone (no callback): rust's per-cell path, within STATE_TOL of torch-kron's."""
     jumps = _hardware.Trajectories(
-        range(3), 3, 4, atoms=3, cells=5, rates=_hardware.Rates(1.0, 2.0), lost=None, device=CPU
+        range(3),
+        3,
+        4,
+        atoms=3,
+        cells=5,
+        dt=0.05,
+        rates=_hardware.Rates(1.0, 2.0),
+        lost=None,
+        device=CPU,
     )
     problem = _problem(
         jumps, rows=3, atoms=3, cells=5, dt=0.05, seed=4, own_positions=False, initial=None

@@ -359,12 +359,13 @@ def deferred() -> tuple[Any, ...]:
     problem, jumps = recorded(rows=2, cells=4)
     original = jumps.boundary
 
-    def boundary(k: int, state: torch.Tensor, decay: torch.Tensor | None) -> None:
-        if k == 2:  # all in g, with a clock past its threshold
+    def boundary(k: int, state: torch.Tensor, decay: torch.Tensor | None, rerun: Any) -> None:
+        if k == 2:  # all in g, with a clock past its threshold, due at the cell's end
             state.zero_()
             state[:, 0] = 1.0
             jumps.threshold[:] = 0.0
-        original(k, state, decay)
+            jumps.kept = jumps.kept[:0]
+        original(k, state, decay, rerun)
 
     options = EngineOptions(gradient="trajectory", n_sub=1, order=2)
     return dataclasses.replace(problem, boundary=boundary), options

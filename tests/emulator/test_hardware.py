@@ -376,7 +376,7 @@ def test_a_boundary_callback_sees_every_cell_and_the_damping_decays_the_norm() -
     norm 1 at every boundary, k = 0..n_t, and each cell's norm decay, Γ·dt."""
     seen: list[tuple[int, float, float | None]] = []
 
-    def boundary(k: int, state: torch.Tensor, decay: torch.Tensor | None) -> None:
+    def boundary(k: int, state: torch.Tensor, decay: torch.Tensor | None, rerun: Any) -> None:
         lost = None if decay is None else float(decay[0])
         seen.append((k, float(torch.linalg.vector_norm(state[0])), lost))
 
@@ -403,7 +403,7 @@ def test_a_boundary_callback_sees_every_cell_and_the_damping_decays_the_norm() -
     assert _engine.evolve(lone, EngineOptions(n_sub=1, order=2)).state.shape == (1, 2)
     calls: list[int] = []
     callback = dataclasses.replace(
-        problem, damping=None, boundary=lambda k, s, d: calls.append(k if d is None else -1)
+        problem, damping=None, boundary=lambda k, s, d, r: calls.append(k if d is None else -1)
     )
     assert problem.initial is not None
     assert torch.equal(
@@ -432,6 +432,7 @@ def trajectories(rows: range, k: int, root: int, **options: Any) -> _hardware.Tr
     settings: dict[str, Any] = {
         "atoms": 2,
         "cells": 10,
+        "dt": 0.004,
         "rates": _hardware.Rates(1.0, 2.0),
         "lost": None,
         "device": torch.device("cpu"),
@@ -454,9 +455,9 @@ def test_the_jumps_stream_has_its_pinned_layout() -> None:
     # Force a jump in row 0 (in r: the state |rr⟩), then check its draws.
     state = torch.zeros(3, 4, dtype=torch.complex128)
     state[:, 3] = 1.0
-    jumps.boundary(0, state, None)
+    jumps.boundary(0, state, None, None)
     assert jumps.clock.tolist() == [0.0, 0.0, 0.0]
-    jumps.boundary(1, state, torch.tensor([1e9, 0.0, 0.0], dtype=F64))  # row 0's clock passes
+    jumps.boundary(1, state, torch.tensor([1e9, 0.0, 0.0], dtype=F64), None)  # row 0's passes
     stream = uniforms(child_seed(root, 0, 1, "jumps"), 2 * atoms + 3)
     assert jumps.threshold[0] == -math.log(float(stream[2 * atoms + 2]))
     channel = float(stream[2 * atoms + 1])
@@ -476,12 +477,25 @@ def test_a_row_with_nothing_in_r_postpones_its_jump() -> None:
     jumps = trajectories(range(2), 1, 3)
     state = torch.zeros(2, 4, dtype=torch.complex128)
     state[:, 0] = 1.0
-    jumps.boundary(0, state, None)
+    jumps.boundary(0, state, None, None)
     before = jumps.threshold.clone()
-    jumps.boundary(1, state, torch.full((2,), 1e9, dtype=F64))
+    jumps.boundary(1, state, torch.full((2,), 1e9, dtype=F64), None)
     assert torch.equal(jumps.threshold, before)  # nothing drawn
     assert jumps.relaxations == jumps.dephasings == 0
     assert torch.equal(state[:, 0].real, torch.ones(2, dtype=F64))
+
+
+def test_a_jump_at_a_cells_start_needs_the_engines_rerun() -> None:
+    """A row kept at a cell's start whose clock crosses in the first half of the cell jumps
+    there, which only the engine's `rerun` can carry on from: a call without one is refused."""
+    jumps = trajectories(range(1), 1, 3)
+    state = torch.zeros(1, 4, dtype=torch.complex128)
+    state[0, 3] = 1.0
+    jumps.threshold[:] = 0.0  # kept: within reach of the threshold
+    jumps.boundary(0, state, None, None)
+    assert jumps.kept.tolist() == [0]
+    with pytest.raises(RuntimeError, match="needs the engine's rerun"):
+        jumps.boundary(1, state, torch.full((1,), 0.01, dtype=F64), None)
 
 
 def test_t2_off_moves_no_other_draw() -> None:
@@ -712,6 +726,7 @@ def _held_in_r(rates: _hardware.Rates, rows: int, cells: int, dt: float) -> _har
         31,
         atoms=1,
         cells=cells,
+        dt=dt,
         rates=rates,
         lost=None,
         device=torch.device("cpu"),
@@ -731,18 +746,35 @@ def _held_in_r(rates: _hardware.Rates, rows: int, cells: int, dt: float) -> _har
     return jumps
 
 
+def _renewals(a: float, cells: int) -> float:
+    """The expected jumps of one row whose clock gains exactly `a` every cell, over `cells`
+    cells: from each jump (or the start), the next lands at lag round(E/a) boundaries, E ~
+    Exp(1), the nearer boundary to its crossing; a lag of 0 (E < a/2) needs a cell after it,
+    and at the last boundary only a crossing in the cell's second half lands."""
+    lag = [1 - math.exp(-a / 2)]
+    lag += [math.exp(-a * (j - 0.5)) - math.exp(-a * (j + 0.5)) for j in range(1, cells + 1)]
+    end = [0.0] + [math.exp(-a * (j - 0.5)) - math.exp(-a * j) for j in range(1, cells + 1)]
+    arrivals = [0.0] * (cells + 1)
+    for c in range(cells + 1):
+        hazard = lag if c < cells else end
+        base = (1.0 if c == 0 else 0.0) + sum(arrivals[b] * hazard[c - b] for b in range(c))
+        arrivals[c] = base / (1 - lag[0]) if c < cells else base
+    return sum(arrivals) - 1
+
+
 def test_dephasing_jump_counts_are_within_their_bounds() -> None:
     """An atom in r stays in r through dephasing jumps, so its clock (the norm's decay) gains
-    exactly a = 2Γ₂·dt every cell
-    against Exp(1) thresholds: each cell jumps with probability 1 - e^{-a}, independently, so
-    the count is Binomial(K·n_t, 1 - e^{-a}), Poisson(2Γ₂·T·K) to first order."""
+    exactly a = 2Γ₂·dt every cell against Exp(1) thresholds: the jumps are a renewal process
+    on the boundaries (`_renewals`, its exact mean), Poisson(2Γ₂·T·K) to second order (the
+    first-order rule of 0.2.0 to 0.3.0 lowered the rate by about a/2 relative)."""
     gamma, rows, cells, dt = 1.5, 4000, 100, 0.004
     jumps = _held_in_r(_hardware.Rates(0.0, 2 * gamma), rows, cells, dt)
-    p = 1 - math.exp(-2 * gamma * dt)
-    mean, sigma = rows * cells * p, math.sqrt(rows * cells * p * (1 - p))
+    a = 2 * gamma * dt
+    mean = rows * _renewals(a, cells)
     assert jumps.relaxations == 0
-    assert abs(jumps.dephasings - mean) <= 4 * sigma, (jumps.dephasings, mean, sigma)
+    assert abs(jumps.dephasings - mean) <= 4 * math.sqrt(mean), (jumps.dephasings, mean)
     poisson = 2 * gamma * cells * dt * rows
+    assert abs(poisson - mean) < 1e-3 * poisson  # second order: a²/24 relative, and the ends
     assert abs(jumps.dephasings - poisson) <= 4 * math.sqrt(poisson) + abs(poisson - mean)
 
 

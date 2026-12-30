@@ -111,6 +111,11 @@ MISUSE: dict[tuple[str, str, str], tuple[int, str]] = {
         "an open problem; gradient='none' with inputs that require grad",
     ),
     ("_engine", "check_rust_device", "FormatError"): (1, "backend='rust' off the CPU"),
+    ("_hardware", "Trajectories._cell", "RuntimeError"): (
+        1,
+        "internal: a jump placed at a cell's start without the engine's rerun (the engine "
+        "passes one at every boundary after the first; only a hand-made call can omit it)",
+    ),
     ("_hamiltonian", "couplings", "FormatError"): (1, "two atoms at one position"),
     ("_noise", "NoiseModel.__init__", "FormatError"): (
         4,

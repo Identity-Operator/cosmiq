@@ -28,13 +28,16 @@ turns the noise model into, so the engine still knows no calibration, channel or
   exp(-½·Σᵢ damping[i]·sᵢ·c·τ) for a phase stage of weight c, and renormalises every row to its
   initial norm at the end of every cell.
 - **A per-cell callback** (`Problem.boundary`): called at every cell boundary k = 0..n_t (k = 0
-  before the first cell, k = n_t after the last) as `boundary(k, state, decay)`, with the state
-  [B, D], in `CONVENTIONS.state_order`, normalised when there's damping. `decay` is each row's
-  norm decay over the cell just ended, -ln(‖ψ̃_end‖²/‖ψ̃_start‖²) in float64, taken before the
-  renormalisation (the integral of the damping's expectation over the cell: a jump clock's
+  before the first cell, k = n_t after the last) as `boundary(k, state, decay, rerun)`, with the
+  state [B, D], in `CONVENTIONS.state_order`, normalised when there's damping. `decay` is each
+  row's norm decay over the cell just ended, -ln(‖ψ̃_end‖²/‖ψ̃_start‖²) in float64, taken before
+  the renormalisation (the integral of the damping's expectation over the cell: a jump clock's
   exact step); None at k = 0 and without damping. The callback may change rows in place
   (quantum jumps, projective measurements), leaving each row with its initial norm: the next
-  cell starts from what it leaves.
+  cell starts from what it leaves. `rerun(rows, x)` (None at k = 0) runs the cell just ended
+  again for rows `rows` (CPU int64) of the batch from x [M, D] (rows of their initial norms)
+  and returns (the state after it, rescaled to those norms, and its decay or None), as the
+  engine runs a cell: a jump placed at the start of that cell (`_hardware`) starts it again.
 - **Per-row drive masks starting at a cell** are `omega` = 0 from that cell on, for that row and
   atom: the front end writes them into `omega`. With the callback having projected the atom on
   g at the boundary before, it then stays in g, doesn't interact, and isn't damped (nᵢ = 0).
@@ -85,7 +88,20 @@ Cells = Literal["midpoint", "cf4"]
 Threads = int | Literal["auto", "torch"]
 
 RELAXATION, DEPHASING, MEASURED_R, MEASURED_G = 0, 1, 2, 3
-"""A `Record` event's kinds: a relaxation or dephasing jump, a loss measurement's outcome."""
+"""A `Record` event's kinds: a relaxation or dephasing jump at the end of its cell, a loss
+measurement's outcome."""
+EARLY_RELAXATION, EARLY_DEPHASING = 4, 5
+"""A `Record` event's kinds: a relaxation or dephasing jump placed at the start of its cell
+(`_hardware`'s nearest-boundary rule); `EARLY` maps either to its jump."""
+EARLY = {EARLY_RELAXATION: RELAXATION, EARLY_DEPHASING: DEPHASING}
+JUMPS = (RELAXATION, DEPHASING, EARLY_RELAXATION, EARLY_DEPHASING)
+
+
+Rerun = Callable[[torch.Tensor, torch.Tensor], tuple[torch.Tensor, torch.Tensor | None]]
+"""`Problem.boundary`'s `rerun(rows, x)`: the cell just ended again for those rows (the module
+docstring)."""
+Boundary = Callable[[int, torch.Tensor, torch.Tensor | None, Rerun | None], None]
+"""`Problem.boundary`: `boundary(k, state, decay, rerun)` (the module docstring)."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -112,8 +128,9 @@ class Record:
     dephasing: float
     events: list[list[tuple[int, int, int]]]
     """Per row, (boundary k, atom, kind) in the order they happened: at boundary k (after cell
-    k - 1) its jump, then its measurements in increasing atom order (kind: `RELAXATION`,
-    `DEPHASING`, `MEASURED_R`, `MEASURED_G`)."""
+    k - 1) cell k - 1's jump at its end, then its measurements in increasing atom order, then
+    cell k's jumps placed at its start, in order (kind: `RELAXATION`, `DEPHASING`, `MEASURED_R`,
+    `MEASURED_G`, `EARLY_RELAXATION`, `EARLY_DEPHASING`)."""
     deferred: bool = False
     """True when a row was due a jump with nothing in r (it kept its clock): such a record's
     probability isn't the replay's, so the gradient is refused."""
@@ -144,9 +161,7 @@ class Problem:
     """[B, D] complex, normalised per row, or None for |g…g⟩. May require grad (Stage 3)."""
     damping: torch.Tensor | None = None
     """[N] float64, 1/µs, ≥ 0: each atom's damping rate (the module docstring), or None."""
-    boundary: Callable[[int, torch.Tensor, torch.Tensor | None], None] | None = field(
-        default=None, compare=False
-    )
+    boundary: Boundary | None = field(default=None, compare=False)
     """The per-cell callback (the module docstring), or None."""
     channels: Channels | None = None
     """`density_matrix`'s channels and losses (the module docstring), or None."""
@@ -208,7 +223,7 @@ class Problem:
                 raise FormatError("damping must be finite and >= 0")
             devices.add(damping.device)
         if self.boundary is not None and not callable(self.boundary):
-            raise FormatError("boundary must be a callable (cell, state, decay) -> None")
+            raise FormatError("boundary must be a callable (cell, state, decay, rerun) -> None")
         if self.channels is not None:
             devices |= _check_channels(self.channels, batch, cells, atoms)
         if self.record is not None:

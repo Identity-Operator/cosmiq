@@ -73,8 +73,10 @@ A calibration's `valid_from` and `valid_until` are ISO 8601 times with a time zo
 - **Decay and dephasing, by quantum jumps.** Per atom, relaxation $L_1 = \sqrt{1/T_1}\,|g\rangle\langle r|$
   (`coherence.t1_rydberg`) and dephasing $L_2 = \sqrt{2 \cdot \text{rate}}\; n$
   (`coherence.dephasing_rate`), as in Pulser's standard model. Each noisy run evolves under the
-  damped Hamiltonian and is renormalised at the end of every cell; a jump is applied at the end
-  of the cell in which it falls due, at most one per cell.
+  damped Hamiltonian and is renormalised at the end of every cell; a jump is applied at the cell
+  boundary nearer to where it falls due. A jump at a cell's start acts on the state the cell
+  started from, and the cell runs again from the jumped state, so a cell can hold more than one
+  jump.
 - **The lasers' rise time.** The global amplitude passes through a first-order low-pass filter
   whose time constant comes from the `ramp.rabi_correction_*` values, which must agree within
   2% (cosmiq-ref-1: $\tau \approx 24.9\,\mathrm{ns}$). For cosmiq-ref-1-future, a fraction
@@ -84,17 +86,18 @@ A calibration's `valid_from` and `valid_until` are ISO 8601 times with a time zo
   drawn time: at the end of that cell the atom is measured, put in g, and no longer driven. It
   reads as lost; expectation values leave it out.
 
-**Its bias.** Applying jumps at the end of a cell makes the scheme first order in the cell. The
-bias below was computed exactly for one atom on the 4 ns clock, with no sampling; it halves with
-the cell. Capping jumps at one per cell lowers the jump rate by at most about 0.5%, relative
-(all 20 atoms of cosmiq-ref-1 in r).
+**Its bias.** Placing each jump at the nearer cell boundary makes the scheme second order in
+the cell (the trapezoid rule's unravelling of the cell's jump term). The bias below was computed
+exactly for one atom on the 4 ns clock, with no sampling; it falls by 4 when the cell halves.
+Up to 0.3.0 every jump went to the end of its cell, which was first order, with a bias 100 to
+800 times larger in these cases.
 
 | Case | Bias in a density | The noise's own effect |
 | --- | --- | --- |
-| dephasing 0.5/µs, resonant $2\pi \cdot 1\,\mathrm{MHz}$ drive for 0.8 µs | +0.0014 | 0.045 |
-| dephasing 1/µs, the same drive | +0.0025 | 0.082 |
-| relaxation alone, $T_1 = 0.8\,\mathrm{\mu s}$ | −0.0013 | |
-| cosmiq-ref-1's own rates, $2\pi \cdot 2.5\,\mathrm{MHz}$ drive, $\Delta = 2\pi \cdot 2\,\mathrm{MHz}$, 4 µs | +0.0005 | 0.037 |
+| dephasing 0.5/µs, resonant $2\pi \cdot 1\,\mathrm{MHz}$ drive for 0.8 µs | +3.9e-6 | 0.045 |
+| dephasing 1/µs, the same drive | +5.5e-6 | 0.082 |
+| relaxation alone, $T_1 = 0.8\,\mathrm{\mu s}$ | −1.6e-6 | |
+| cosmiq-ref-1's own rates, $2\pi \cdot 2.5\,\mathrm{MHz}$ drive, $\Delta = 2\pi \cdot 2\,\mathrm{MHz}$, 4 µs | +5.3e-6 | 0.037 |
 
 The default simulator runs `"hardware"` forward only, with `method="split"` (`"auto"` resolves
 to it); `"krylov"`, `"dense"` and Triton are refused. Its error control runs on the problem
@@ -138,7 +141,7 @@ for one atom (`tests/emulator/test_trajectory.py`).
   term over the records, with a leave-one-out baseline.
 - **Where it runs:** `noise="hardware"` with decay or loss acting; the default method on the
   CPU, complex128, order 2; up to 6 atoms; in one memory chunk. 4,096 noisy runs by default.
-- **Its bias** is the jump scheme's (first order in the cell, above): it estimates the gradient
+- **Its bias** is the jump scheme's (second order in the cell, above): it estimates the gradient
   of what the jumps average to. The report doesn't give its variance.
 - **Refused:** a run in which a jump falls due with no atom in r, and gradients with respect to
   durations or `dt`. Memory grows with the number of cells. The job format refuses it.
