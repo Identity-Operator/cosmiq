@@ -24,7 +24,9 @@ install as usual.
 
 ## Does cosmiq run on Windows?
 
-It has never been tested there, so nothing is claimed ([Named limits](../claims/limits.md)).
+Yes, on x86-64: `pip install cosmiq` installs a pre-built wheel, and each release runs a small
+program with its gradient on it. The full test suite runs on Linux and on macOS (Apple silicon)
+([Named limits](../claims/limits.md)).
 
 ## Does cosmiq model a real quantum computer?
 

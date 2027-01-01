@@ -43,7 +43,13 @@ pip install cosmiq
 **macOS on Intel.** Use Python 3.11 or 3.12. The core works; the `pennylane`, `qiskit` and `qec`
 extras aren't available there.
 
-**Windows.** Windows isn't supported yet.
+**Linux (ARM64).** `pip install cosmiq` installs a pre-built wheel. Each release runs a small
+program with its gradient on it; the full test suite runs on Linux x86-64 and on macOS on Apple
+silicon ([Named limits](../claims/limits.md)).
+
+**Windows (x86-64).** `pip install cosmiq` installs a pre-built wheel. Each release runs a small
+program with its gradient on it; the full test suite runs on Linux x86-64 and on macOS on Apple
+silicon ([Named limits](../claims/limits.md)).
 
 **Code Studio.** The tutorials' Open in Code Studio buttons open them with cosmiq installed.
 
