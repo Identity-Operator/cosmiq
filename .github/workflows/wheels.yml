@@ -89,7 +89,7 @@ jobs:
           assert r.report.infos[0].backend == 'rust', r.report.infos[0].backend
           print('cosmiq', cq.__version__, 'runs on the engine,', _rs.isa_name())
           "
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: wheel-${{ matrix.os }}-${{ matrix.target }}
           path: dist/*.whl
@@ -106,7 +106,7 @@ jobs:
         with:
           command: sdist
           args: --out dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: sdist
           path: dist/*.tar.gz
@@ -124,7 +124,7 @@ jobs:
         run: |
           cd dist && sha256sum -- *.whl *.tar.gz | tee SHA256SUMS
           echo "SHA256SUMS sha256: $(sha256sum SHA256SUMS | cut -d' ' -f1)" | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist
           path: dist/
